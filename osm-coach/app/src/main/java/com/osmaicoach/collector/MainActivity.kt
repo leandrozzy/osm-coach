@@ -3125,7 +3125,11 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     4 -> SlotTactic(slot, data)
                     5 -> SlotResult(slot, data, goCharts = { onTab(9) }) { onTab(4) }
                     6 -> SlotHistory(slot, data)
-                    9 -> SlotChartsTab(slot) { r -> Route.resultRound = r; onTab(5) }
+                    9 -> SlotChartsTab(slot) { g ->
+                        val tg = ResultLink.target(g)
+                        if (tg == null) android.widget.Toast.makeText(ctx, "Este jogo não tem linha própria em Resultados (sem vínculo confiável).", android.widget.Toast.LENGTH_SHORT).show()
+                        else { Route.resultKey = tg.matchKey; Route.resultSlot = tg.slot; Route.slot = tg.slot; Route.tab = 5; Route.nonce++ }
+                    }
                     7 -> SlotDirector(slot, data)
                     else -> SlotLearning(slot, data)
                 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +36,7 @@ object SlotNav {
 
 /** Aba "Gráficos" (estilo BI, automática): o app escolhe o que mostrar; só dá para alternar "Este slot / Todos os slots" e, havendo mais de um tipo de competição, qual deles. */
 @Composable
-internal fun SlotChartsTab(slot: Int, onOpenResult: (Int) -> Unit) {
+internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     val ctx = LocalContext.current
     var all by remember(slot) { mutableStateOf(false) }
     var modeSel by remember(slot, all) { mutableStateOf<String?>(null) }
@@ -90,7 +91,7 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (Int) -> Unit) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (i in ev.rounds.indices) {
                 val r = ev.results[i]
-                Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(when (r) { "V" -> C.OK; "E" -> C.GOLD; else -> C.BAD }).clickable { onOpenResult(ev.rounds[i]) }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(when (r) { "V" -> C.OK; "E" -> C.GOLD; else -> C.BAD }).clickable { ev.games.getOrNull(i)?.let { onOpenResult(it) } }, contentAlignment = Alignment.Center) {
                     Text(r, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = androidx.compose.ui.graphics.Color(0xFF081A3C))
                 }
             }
@@ -128,17 +129,21 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (Int) -> Unit) {
         if (bs.size > 1) Panel { PanelTitle("Comparação entre slots"); for (r in bs) RowBar(r) }
     }
 
-    // gols e finalizações por jogo
+    // placar e finalizações por jogo: o placar é texto à parte; a barra e a escala usam SÓ finalizações lidas (nunca gols)
     val withR = g.filter { it.result != null && it.round != null && !all }.sortedBy { it.round }
     if (withR.isNotEmpty()) Panel {
-        PanelTitle("Gols e finalizações por jogo")
-        val maxS = (withR.flatMap { listOfNotNull(it.shotsFor, it.shotsAgainst, it.gf, it.ga) }.maxOrNull() ?: 1).coerceAtLeast(1)
+        PanelTitle("Placar e finalizações por jogo")
+        val maxS = ShotsView.scale(withR)
         for (x in withR) {
-            val score = if (x.gf != null && x.ga != null) "${x.gf}–${x.ga}" else "placar sem leitura"
-            val shots = if (x.hasStats) "remates ${x.shotsFor} × ${x.shotsAgainst}" else "remates sem leitura"
-            Bar("J${x.round} vs ${x.rival ?: "?"}: $score • $shots", (x.shotsFor ?: x.gf ?: 0).toDouble() / maxS, when (x.result) { "V" -> C.OK; "E" -> C.GOLD; else -> C.BAD }, "resultado ${x.result}") { onOpenResult(x.round!!) }
+            val v = ShotsView.of(x, maxS)
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpenResult(x) }) {
+                Text("J${x.round} vs ${x.rival ?: "?"} • placar ${v.scoreText} (${x.result})", fontSize = 12.sp, maxLines = 2)
+                v.forVal?.let { ShotBar("a favor", it, v.forFrac ?: 0f, C.PRIMARY) }
+                v.againstVal?.let { ShotBar("contra", it, v.againstFrac ?: 0f, C.INFO) }
+                v.missingLabel?.let { Text(it, fontSize = 11.5.sp, color = C.MUTED) }
+            }
         }
-        Text("Falta de leitura aparece como \"sem leitura\", nunca como zero.", color = C.MUTED, fontSize = 11.sp)
+        Text("Só \"remates\" totais são lidos. Sem leitura nunca vira barra nem zero; 0 só quando o 0 foi lido.", color = C.MUTED, fontSize = 11.sp)
     }
 
     // cobertura
@@ -188,5 +193,17 @@ private fun Bar(label: String, fraction: Double, color: androidx.compose.ui.grap
             Box(Modifier.fillMaxWidth(fraction.coerceIn(0.02, 1.0).toFloat()).height(10.dp).clip(RoundedCornerShape(5.dp)).background(color))
         }
         Text(value, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = C.MUTED)
+    }
+}
+
+
+@Composable
+private fun ShotBar(label: String, value: Int, frac: Float, color: androidx.compose.ui.graphics.Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        Text(label, fontSize = 11.sp, color = C.MUTED, modifier = Modifier.width(52.dp))
+        Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(C.BORDER)) {
+            if (frac > 0f) Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(color))
+        }
+        Text("$value", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
     }
 }

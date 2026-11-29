@@ -221,7 +221,11 @@ internal fun SlotResult(slot: Int, d: SlotData, goCharts: () -> Unit = {}, goTac
         }
         return
     }
-    var sel by remember { mutableIntStateOf(Route.resultRound.takeIf { r -> r > 0 && rows.any { it.round == r } }?.also { Route.resultRound = -1 } ?: rows.firstOrNull { it.result == null }?.round ?: rows.first().round) }
+    // vindo de um gráfico: abre EXATAMENTE a partida (slot + ID do Calendário); se não achar, avisa e não escolhe outra
+    val wanted = remember(slot) { Route.resultKey?.takeIf { Route.resultSlot == slot }.also { if (Route.resultSlot == slot) { Route.resultKey = null; Route.resultSlot = 0 } } }
+    val wantedRow = wanted?.let { k -> rows.firstOrNull { it.match?.mkey == k } }
+    var sel by remember { mutableIntStateOf(wantedRow?.round ?: rows.firstOrNull { it.result == null }?.round ?: rows.first().round) }
+    if (wanted != null && wantedRow == null) Text("⚠ Não achei esse jogo em Resultados (sem vínculo confiável com o Calendário).", color = C.GOLD, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 4.dp))
     val cur = rows.firstOrNull { it.round == sel } ?: rows.first()
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         for (r in rows.take(16)) {

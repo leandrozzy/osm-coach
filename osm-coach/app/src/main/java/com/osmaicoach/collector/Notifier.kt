@@ -29,8 +29,9 @@ object Route {
     /** Filtro de Gráficos vindo da bolha (JSON do confronto atual) e o slot dele. */
     var chartFilter: String? = null
     var chartSlot = 0
-    /** Rodada a abrir no Resultado (toque num ponto de gráfico); -1 = nenhuma. */
-    var resultRound = -1
+    /** Partida a abrir em Resultados (toque num ponto de gráfico): slot + ID do Calendário (`mkey`). */
+    var resultKey: String? = null
+    var resultSlot = 0
 }
 
 /** O horário do jogo vem do card do calendário ("22:18"), que é o horário real da partida. */
