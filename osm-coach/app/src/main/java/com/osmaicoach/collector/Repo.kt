@@ -399,7 +399,8 @@ class Repo(private val ctx: Context) {
      */
     private suspend fun newSeasonIfNeeded(slot: Int, roundRead: Int?, now: Long): Boolean {
         val r = roundRead ?: return false
-        val done = Fixtures.lastDone(dao.matchesOf(slot), scoredRounds(slot)) ?: return false
+        val storedDone = dao.fieldsOf(slot).firstOrNull { it.fkey == K.ROUND_DONE }?.fvalue?.toIntOrNull() ?: 0
+        val done = maxOf(Fixtures.lastDone(dao.matchesOf(slot), scoredRounds(slot)) ?: 0, storedDone).takeIf { it > 0 } ?: return false
         if (r <= 3 && done >= r + 5) {
             archiveSeason(slot, now, false)
             learn(slot, "temporada", "Competição nova (rodada $r depois da $done): calendário e relatórios antigos arquivados; o aprendizado das táticas continua.", now)
@@ -448,6 +449,15 @@ class Repo(private val ctx: Context) {
         val compChanged = oldComp != null && c.subtitle.isNotBlank() && Txt.sim(Txt.key(oldComp), Txt.key(Txt.titleCase(c.subtitle))) < 0.6
         val totalChanged = oldTotal != null && c.roundTotal != null && oldTotal != c.roundTotal
         val strong = (titleChanged && (compChanged || totalChanged)) || (compChanged && totalChanged)
+        // MESMO clube e MESMA liga recomeçando (nome e nº de rodadas iguais): só a rodada volta ao começo. A rodada nunca volta na mesma competição,
+        // então "central mostra ≤6 rodadas jogadas depois de 5+ a mais" (2 leituras iguais) = temporada nova: arquiva a anterior, mantém o clube.
+        if (!strong && !titleChanged) {
+            val newDone = c.roundDone
+            val oldDone = maxOf(f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0, Fixtures.lastDone(dao.matchesOf(c.slot), scoredRounds(c.slot)) ?: 0)
+            if (newDone != null && Fixtures.seasonRestarted(newDone, oldDone)) {
+                return if (confirmSwitch(c.slot, "HR$newDone|$oldDone", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 2)) 1 else 0
+            }
+        }
         if (!strong && !titleChanged) {
             dao.deletePlan(c.slot, "compswitch")
             return 0
