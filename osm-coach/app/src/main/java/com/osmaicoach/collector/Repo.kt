@@ -474,7 +474,9 @@ class Repo(private val ctx: Context) {
      */
     /** O que só vale DENTRO de uma competição (suspensões, tática montada, leituras do rival, forma, listas): apaga; o aprendizado (tlog arquivado, lições, histórico de treino) fica. */
     private suspend fun clearCompetitionState(slot: Int) {
-        for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis"))
+        for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis",
+            // resultados lidos e classificação são DESTA competição: liga nova com o mesmo nome/nº de rodadas não pode herdar os placares da anterior
+            "lres", "lres2", "league"))
             dao.deletePlan(slot, k)
         for (k in listOf(K.MY_FORM, K.RIVAL_FORM)) dao.deleteField(slot, k)
         dao.deleteRivalFields(slot)

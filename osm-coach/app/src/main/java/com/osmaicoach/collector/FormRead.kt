@@ -52,7 +52,9 @@ object FormRead {
     fun rivalForm(games: List<LeagueResults.Stored>, rival: String?, roundDone: Int?, dots: String?, dotsFresh: Boolean, cupOrBattle: Boolean): RivalForm? {
         val d = dots?.takeIf { it.isNotEmpty() && dotsFresh }
         if (cupOrBattle) return d?.let { RivalForm(it, "prejogo", null, false, "Bolinhas do Pré-jogo (não são placares confirmados; Copa/Batalha não usam a tabela da liga)") }
-        val (res, last) = LeagueResults.formRun(games, rival)
+        // placar de rodada ALÉM da rodada jogada (+1) não existe na mesma temporada: é de uma liga anterior com o mesmo nome/nº de rodadas; nunca vale como forma
+        val sameSeason = if (roundDone == null) games else games.filter { it.round <= roundDone + 1 }
+        val (res, last) = LeagueResults.formRun(sameSeason, rival)
         // placares confirmados cobrindo a rodada MAS com menos jogos que as bolinhas lidas agora no Pré-jogo (que mostram os últimos 5 do próprio OSM): vale a leitura mais completa
         val current = res.isNotEmpty() && (roundDone == null || last >= roundDone) && (d == null || res.length >= d.length)
         return when {
