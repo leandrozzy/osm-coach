@@ -53,7 +53,8 @@ object Live {
         recent.addFirst("${hour.format(Date())}  ${e.label}${note?.let { " — $it" } ?: ""}  (${if (ms >= 1000) "%.1f s".format(ms / 1000.0) else "$ms ms"})")
         while (recent.size > 40) recent.removeLast()
     }
-    fun labels(): List<String> = active.values.sortedBy { it.at }.map { it.label }
+    /** Cópia segura: `values.sortedBy` consulta o tamanho e depois lê o 1º item; se outra thread remove o evento entre as duas coisas, `next()` lança NoSuchElementException (travamento de 01/12). `ArrayList(values)` usa toArray(), que tolera alteração concorrente. */
+    fun labels(): List<String> = ArrayList(active.values).sortedBy { it.at }.map { it.label }
     fun history(n: Int = 12): List<String> = synchronized(recent) { recent.take(n) }
 }
 
