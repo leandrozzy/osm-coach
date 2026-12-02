@@ -1018,7 +1018,8 @@ object Parsers {
             val others = o.lines.filter { it !== mn && it.xc in 0.42f..0.58f && RX_MINUTE.find(it.text.trim()) != null }
             val cand = o.lines.filter { it !== mn && abs(it.yc - mn.yc) <= 0.045f && it.xc !in 0.42f..0.58f && Txt.letters(it.text) >= 2 &&
                 others.none { m -> abs(it.yc - m.yc) < abs(it.yc - mn.yc) } }
-            val near = cand.minByOrNull { abs(it.yc - mn.yc) } ?: continue
+            val near = cand.minByOrNull { abs(it.yc - mn.yc) }
+            if (near == null) { runCatching { Diag.log("Resultado: minuto ${mm.groupValues[1]}' sem texto do lance ao lado (nada lido dentro de 0,045 de altura)") }; continue }
             val band = cand.filter { (it.xc < 0.5f) == (near.xc < 0.5f) }.sortedBy { it.yc }
             if (band.isEmpty()) continue
             val side = if (band[0].xc < 0.5f) "casa" else "visitante"
@@ -1074,6 +1075,8 @@ object Parsers {
             }
         }
 
+        runCatching { Diag.log("Resultado: lances lidos nesta página: ${events.joinToString(" | ")}") }
+
         // Notas dos jogadores: bolinhas à esquerda (time da casa) e à direita (visitante).
         val ratingsHome = ArrayList<Pair<String, Int>>()
         val ratingsAway = ArrayList<Pair<String, Int>>()
@@ -1083,7 +1086,7 @@ object Parsers {
             var t = raw.trim()
             var n = 0
             if (!home) Regex("^[\\(\\[]?\\s*([2-9])\\s+(\\d{1,2}\\.\\s*.+)$").find(t)?.let { m -> n = m.groupValues[1].toInt(); t = m.groupValues[2] }
-            else Regex("^(\\d{1,2}\\.\\s*.*\\p{L}.*?)\\s+([2-9])$").find(t)?.let { m -> n = m.groupValues[2].toInt(); t = m.groupValues[1] }
+            else Regex("^(\\d{1,2}\\.\\s*.*\\p{L}.*?)\\s+([2-9])(?:\\s*[^\\p{L}\\d\\s]{0,2})?$").find(t)?.let { m -> n = m.groupValues[2].toInt(); t = m.groupValues[1] }
             val name = t.replace(RX_SHIRT, "").trim()
             if (n >= 2 && Txt.letters(name) >= 3) listGoals.add(Triple(home, name, n))
             return name
