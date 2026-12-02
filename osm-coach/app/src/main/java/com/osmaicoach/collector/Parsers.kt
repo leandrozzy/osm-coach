@@ -931,6 +931,9 @@ object Parsers {
 
     private val RX_MINUTE = Regex("^(\\d{1,3})\\s*['’′]$")
     private val RX_SHIRT = Regex("^\\d{1,2}\\.\\s*")
+    private val RX_EV_NAME = Regex("^[^\\p{L}\\d]{0,3}\\s*\\d{1,2}\\s*\\.\\s*\\p{L}{2,}")
+    /** "( 27. Luis Henrique" (a bola do gol lida como parêntese) → "Luis Henrique". */
+    private fun cleanEventName(raw: String): String = raw.trim().replace(Regex("^[^\\p{L}\\d]+"), "").replace(RX_SHIRT, "").trim()
 
     fun matchResult(o: OcrResult, img: PixelProbe.Img? = null): Extraction {
         var round: Int? = null
@@ -1025,7 +1028,7 @@ object Parsers {
             val side = if (band[0].xc < 0.5f) "casa" else "visitante"
             val l1 = band[0].text.trim()
             val l2 = band.getOrNull(1)?.text?.trim()
-            val p1 = l1.replace(RX_SHIRT, "")
+            val p1 = cleanEventName(l1)
             val icon = img?.let { PixelProbe.eventIcon(it, band[0].xc < 0.5f, mn.yc) }
             val injuryText = Txt.norm(l2 ?: "").let { it.startsWith("rotura") || it.startsWith("estiramento") || it.startsWith("lesao") || it.startsWith("entorse") || it.startsWith("fratura") || it.startsWith("contusao") }
             val desc = when {
@@ -1058,6 +1061,19 @@ object Parsers {
                 val sideTxt = if (left) "casa" else "visitante"
                 val rows = PixelProbe.ballRows(img, left, top, bottom)
                 for (by in rows) {
+                    // o minuto ("37'") nem sempre é lido: a linha "N. Nome" ao lado da bola dá o autor (diagnóstico 01/12: só "gol (autor não lido)")
+                    val nameLn = o.lines.filter { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - by) }
+                    if (nameLn != null) {
+                        val who = cleanEventName(nameLn.text)
+                        val mnl = o.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && Regex("^\\d{1,3}\\s*\\W?$").matches(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
+                        val min0 = mnl?.let { Regex("\\d{1,3}").find(it.text)?.value } ?: "?"
+                        val dup = events.any { it.contains("($sideTxt) gol de ") && it.startsWith("$min0' ") && Txt.sim(Txt.key(it.substringAfter(") gol de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
+                        if (!dup && who.length >= 3) {
+                            events.removeAll { it.startsWith("$min0' ($sideTxt) lance de ") && Txt.sim(Txt.key(it.substringAfter("lance de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
+                            events.add("$min0' ($sideTxt) gol de $who")
+                        }
+                        continue
+                    }
                     val mn = o.lines.filter { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f }.minByOrNull { abs(it.yc - by) }
                     if (mn == null) continue
                     val min = RX_MINUTE.find(mn.text.trim())!!.groupValues[1]
@@ -1067,7 +1083,7 @@ object Parsers {
                     if (events.none { it.startsWith("$min' ($sideTxt) gol") }) events.add("$min' ($sideTxt) gol (autor não lido)")
                 }
                 // bola sem minuto lido (o OCR perdeu a linha do minuto): conta o gol do lado sem minuto, se ainda não há gol de texto suficiente
-                val noMin = rows.count { by -> o.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } }
+                val noMin = rows.count { by -> o.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } && o.lines.none { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) } }
                 if (noMin > 0 && partLines.isNotEmpty()) {
                     val have = events.count { it.contains("($sideTxt) gol") }
                     if (have < rows.size) repeat(minOf(noMin, rows.size - have)) { events.add("?' ($sideTxt) gol (autor não lido)") }

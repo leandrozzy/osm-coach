@@ -24,4 +24,13 @@ class Round13Test {
         assertTrue(ev.toString(), ev.any { it.startsWith("17' (visitante) gol de Dieguinho") })
         assertTrue(ev.toString(), ev.any { it.startsWith("59' (casa) gol de Demirovic") })
     }
+
+    @Test fun ballParenthesisPrefixIsNotPartOfTheName() {
+        val o = Fx.ocr(
+            Fx.line("Primeira parte", 0.5f, 0.02f, 0.1f),
+            Fx.line("42'", 0.5f, y(601), 0.02f), Fx.line("( 27. Luis Henrique", 0.08f, y(601), 0.09f)
+        )
+        val ev = Parsers.matchResult(o).matchReport!!.events
+        assertTrue(ev.toString(), ev.any { it.contains("Luis Henrique") && !it.contains("(  ") && !it.contains("27.") })
+    }
 }
