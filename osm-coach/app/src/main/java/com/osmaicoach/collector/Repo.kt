@@ -1986,6 +1986,20 @@ class Repo(private val ctx: Context) {
                     }
                 }
             }
+            // gols falsos gravados pela leitura da lista de NOTAS (nota 4–9 virava minuto): saem uma vez; o Resultado relido traz os verdadeiros
+            if (j.optInt("evfix", 0) < 1) {
+                j.put("evfix", 1)
+                dirty = true
+                j.optJSONArray("events")?.let { a0 ->
+                    val keep0 = org.json.JSONArray()
+                    for (i in 0 until a0.length()) {
+                        val e0 = a0.optString(i)
+                        if (Regex("^(\\?|[4-9])' \\((casa|visitante)\\) gol de ").containsMatchIn(e0) && !e0.contains("pela lista")) continue
+                        keep0.put(e0)
+                    }
+                    j.put("events", keep0)
+                }
+            }
             if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {
                 j.remove("mom")
                 dirty = true

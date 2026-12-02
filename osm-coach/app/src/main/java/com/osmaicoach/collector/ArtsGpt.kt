@@ -192,6 +192,7 @@ object ArtsGpt {
                 val res = when (m.result) { "V" -> "VITÓRIA"; "D" -> "DERROTA"; else -> "EMPATE" }
                 val j = repo.dao.plan(slot, "mr_R${m.round}")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
                 val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
+                val assistOf = HashMap<String, String>()
                 val goals = ArrayList<Triple<String?, String, Boolean?>>()
                 val evs = j?.optJSONArray("events")
                 if (evs != null) for (i in 0 until evs.length()) {
@@ -203,6 +204,7 @@ object ArtsGpt {
                     val ours = if (mineHome == null) null else (ev.contains("(casa)") == mineHome)
                     if (goals.any { it.first == min && it.third == ours && Txt.sim(Txt.key(it.second), Txt.key(who)) >= 0.6f }) continue
                     goals.add(Triple(min, who, ours))
+                    Regex("\\(assistência: ([^)]+)\\)").find(ev)?.groupValues?.get(1)?.let { assistOf[(min ?: "?") + "|" + who] = it }
                 }
                 val cap = mapOf<Boolean?, Int>(true to (m.scoreMine ?: 0), false to (m.scoreOpp ?: 0))
                 val used = HashMap<Boolean?, Int>()
@@ -218,7 +220,7 @@ object ArtsGpt {
                 val mineScore = m.scoreMine ?: 0; val oppScore = m.scoreOpp ?: 0
                 suspend fun goalText(g: Triple<String?, String, Boolean?>): String {
                     val r = runCatching { WorldOcr.realPlayer(ctx, slot, g.second) }.getOrNull()
-                    return (g.first?.let { mm -> "$mm' " } ?: "") + (r?.let { x -> x.fullName ?: x.name } ?: g.second)
+                    return (g.first?.let { mm -> "$mm' " } ?: "") + (r?.let { x -> x.fullName ?: x.name } ?: g.second) + (assistOf[(g.first ?: "?") + "|" + g.second]?.let { a2 -> " (assistência: $a2)" } ?: "")
                 }
                 suspend fun sideLine(list: List<Triple<String?, String, Boolean?>>, total: Int): String {
                     val parts = ArrayList<String>(); for (g in list) parts.add(goalText(g))
@@ -242,9 +244,8 @@ object ArtsGpt {
                 fun st(key: String, label: String): String? = statsObj?.optJSONArray(key)?.let { a -> if (a.length() >= 2) "$label: ${a.optString(mi)} × ${a.optString(1 - mi)}" else null }
                 val statLines = listOfNotNull(st("posse de bola", "Posse"), st("remates", "Remates"), st("precisao", "Precisão"), st("cantos", "Cantos"), st("faltas", "Faltas"), st("formacao", "Formação"))
                 if (statLines.isNotEmpty()) sb.append("Estatísticas do jogo ($team primeiro): ${statLines.joinToString("; ")}.\n")
-                val tip = j?.optString("tip")?.takeIf { it.isNotBlank() }; val adv = j?.optString("advice")?.takeIf { it.isNotBlank() }
-                if (tip != null || adv != null) sb.append("Comentário do analista do jogo (base da análise; não invente além disso): ${listOfNotNull(tip, adv).joinToString(" ")}\n")
-                sb.append("Análise na arte: foque no $team — o que fez de bom no jogo, o que poderia ter feito diferente e o que melhorar para o próximo (use SÓ as estatísticas e o comentário acima; sem inventar lances).\n")
+                j?.optString("mom")?.takeIf { it.isNotBlank() }?.let { sb.append("Homem do jogo (lido na tela do OSM): $it. Só ele recebe esse título.\n") }
+                sb.append("Análise na arte: foque no $team usando SÓ os números e fatos acima (placar, gols, minutos, estatísticas). NÃO use frases de comentarista nem diga COMO o gol saiu (falta, cabeça, pênalti, de fora da área), quem foi \"escolha certa\" ou \"brilhou\": isso não foi lido. Sugira melhoria só a partir das estatísticas (ex.: precisão baixa).\n")
                 sb.append("Escreva uma MANCHETE criativa e uma linha fina curtas, usando SÓ os fatos acima (nomes, minutos e placar exatos; não invente gols, lances, estádio ou público). Use os rostos reais dos goleadores citados. Inclua o escudo dos dois clubes e o placar bem visível.\n")
             }
             "NEWS" -> {

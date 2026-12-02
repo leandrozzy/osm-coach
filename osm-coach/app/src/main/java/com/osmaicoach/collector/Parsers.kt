@@ -1053,7 +1053,9 @@ object Parsers {
 
         // Rede de segurança pelo ÍCONE: bola de gol sem evento de texto na mesma linha (o OCR perdeu o nome/linha do jogador): registra o gol sem autor,
         // com o minuto da linha. Só dentro da faixa dos eventos (entre "Primeira parte" e "Homem do jogo"/"Estatísticas").
-        if (img != null) {
+        // só quando há faixa de eventos (Primeira/Segunda parte ou minutos): a lista de NOTAS também tem nomes e números (diagnóstico 01/12: nota 8 virou "8' gol de Cresswell")
+        val hasEventZone = o.lines.any { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" } || events.isNotEmpty()
+        if (img != null && hasEventZone && !notesPage(o)) {
             val partLines = o.lines.filter { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" }
             val top = partLines.minOfOrNull { it.yc } ?: 0.12f
             val bottom = o.lines.filter { val n = Txt.norm(it.text); n == "homem do jogo" || n == "estatisticas do jogo" || n == "zonas de acao" || n == "notas" }.minOfOrNull { it.yc } ?: 0.97f
@@ -1065,7 +1067,7 @@ object Parsers {
                     val nameLn = o.lines.filter { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - by) }
                     if (nameLn != null) {
                         val who = cleanEventName(nameLn.text)
-                        val mnl = o.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && Regex("^\\d{1,3}\\s*\\W?$").matches(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
+                        val mnl = o.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && RX_MINUTE.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
                         val min0 = mnl?.let { Regex("\\d{1,3}").find(it.text)?.value } ?: "?"
                         val dup = events.any { it.contains("($sideTxt) gol de ") && it.startsWith("$min0' ") && Txt.sim(Txt.key(it.substringAfter(") gol de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
                         if (!dup && who.length >= 3) {
