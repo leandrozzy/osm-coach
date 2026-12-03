@@ -211,7 +211,7 @@ internal fun repStat(rep: JSONObject?, label: String, mineHome: Boolean?, mine: 
 internal fun digits(s: String?): String = s?.let { Regex("(\\d{1,3})").find(it)?.groupValues?.get(1) } ?: ""
 
 @Composable
-internal fun SlotResult(slot: Int, d: SlotData, goTactic: () -> Unit) {
+internal fun SlotResult(slot: Int, d: SlotData, goCharts: () -> Unit = {}, goTactic: () -> Unit) {
     val ctx = LocalContext.current
     val rows = playedRows(d)
     if (rows.isEmpty()) {
@@ -221,13 +221,18 @@ internal fun SlotResult(slot: Int, d: SlotData, goTactic: () -> Unit) {
         }
         return
     }
-    var sel by remember { mutableIntStateOf(rows.firstOrNull { it.result == null }?.round ?: rows.first().round) }
+    // vindo de um gráfico: abre EXATAMENTE a partida (slot + ID do Calendário); se não achar, avisa e não escolhe outra
+    val wanted = remember(slot) { Route.resultKey?.takeIf { Route.resultSlot == slot }.also { if (Route.resultSlot == slot) { Route.resultKey = null; Route.resultSlot = 0 } } }
+    val wantedRow = wanted?.let { k -> rows.firstOrNull { it.match?.mkey == k } }
+    var sel by remember { mutableIntStateOf(wantedRow?.round ?: rows.firstOrNull { it.result == null }?.round ?: rows.first().round) }
+    if (wanted != null && wantedRow == null) Text("⚠ Não achei esse jogo em Resultados (sem vínculo confiável com o Calendário).", color = C.GOLD, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 4.dp))
     val cur = rows.firstOrNull { it.round == sel } ?: rows.first()
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         for (r in rows.take(16)) {
             FilterPill("J${r.round}" + (if (r.result == null) " • pendente" else " " + r.result), r.round == cur.round) { sel = r.round }
         }
     }
+    Text("📈 Ver gráficos deste slot", color = C.INFO, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp).clickable { goCharts() })
     val rep = cur.report
     val repHome = if (rep != null && rep.has("mineHome")) rep.optBoolean("mineHome") else null
     val repScore = rep != null && rep.has("sh") && rep.has("sa") && repHome != null

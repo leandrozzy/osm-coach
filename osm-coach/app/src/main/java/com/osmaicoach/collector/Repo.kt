@@ -89,7 +89,10 @@ class Repo(private val ctx: Context) {
     }
 
     suspend fun fieldMap(slot: Int): Map<String, StoredField> =
-        dao.fieldsOf(slot).associate { it.fkey to StoredField(it.fvalue, it.conf, it.updatedAt) }
+        dao.fieldsOf(slot).associate { it.fkey to StoredField(if (it.fkey in NAME_KEYS) Txt.fixDupAccent(it.fvalue) else it.fvalue, it.conf, it.updatedAt) }
+
+    /** Campos de NOME em que uma letra acentuada repetida pelo OCR ("Brasileirãão") é corrigida ao ler (cura o que já estava gravado). */
+    private val NAME_KEYS = setOf(K.COMPETITION, K.TEAM, K.HUB_TITLE, K.RIVAL_TEAM)
 
     /** Rodadas que já têm placar lido da análise do jogo. */
     suspend fun scoredRounds(slot: Int): Set<Int> = dao.matchReports(slot).mapNotNull { p ->
@@ -396,7 +399,8 @@ class Repo(private val ctx: Context) {
      */
     private suspend fun newSeasonIfNeeded(slot: Int, roundRead: Int?, now: Long): Boolean {
         val r = roundRead ?: return false
-        val done = Fixtures.lastDone(dao.matchesOf(slot), scoredRounds(slot)) ?: return false
+        val storedDone = dao.fieldsOf(slot).firstOrNull { it.fkey == K.ROUND_DONE }?.fvalue?.toIntOrNull() ?: 0
+        val done = maxOf(Fixtures.lastDone(dao.matchesOf(slot), scoredRounds(slot)) ?: 0, storedDone).takeIf { it > 0 } ?: return false
         if (r <= 3 && done >= r + 5) {
             archiveSeason(slot, now, false)
             learn(slot, "temporada", "Competição nova (rodada $r depois da $done): calendário e relatórios antigos arquivados; o aprendizado das táticas continua.", now)
@@ -445,6 +449,15 @@ class Repo(private val ctx: Context) {
         val compChanged = oldComp != null && c.subtitle.isNotBlank() && Txt.sim(Txt.key(oldComp), Txt.key(Txt.titleCase(c.subtitle))) < 0.6
         val totalChanged = oldTotal != null && c.roundTotal != null && oldTotal != c.roundTotal
         val strong = (titleChanged && (compChanged || totalChanged)) || (compChanged && totalChanged)
+        // MESMO clube e MESMA liga recomeçando (nome e nº de rodadas iguais): só a rodada volta ao começo. A rodada nunca volta na mesma competição,
+        // então "central mostra ≤6 rodadas jogadas depois de 5+ a mais" (2 leituras iguais) = temporada nova: arquiva a anterior, mantém o clube.
+        if (!strong && !titleChanged) {
+            val newDone = c.roundDone
+            val oldDone = maxOf(f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0, Fixtures.lastDone(dao.matchesOf(c.slot), scoredRounds(c.slot)) ?: 0)
+            if (newDone != null && Fixtures.seasonRestarted(newDone, oldDone)) {
+                return if (confirmSwitch(c.slot, "HR$newDone|$oldDone", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 2)) 1 else 0
+            }
+        }
         if (!strong && !titleChanged) {
             dao.deletePlan(c.slot, "compswitch")
             return 0
@@ -461,7 +474,9 @@ class Repo(private val ctx: Context) {
      */
     /** O que só vale DENTRO de uma competição (suspensões, tática montada, leituras do rival, forma, listas): apaga; o aprendizado (tlog arquivado, lições, histórico de treino) fica. */
     private suspend fun clearCompetitionState(slot: Int) {
-        for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis"))
+        for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis",
+            // resultados lidos e classificação são DESTA competição: liga nova com o mesmo nome/nº de rodadas não pode herdar os placares da anterior
+            "lres", "lres2", "league"))
             dao.deletePlan(slot, k)
         for (k in listOf(K.MY_FORM, K.RIVAL_FORM)) dao.deleteField(slot, k)
         dao.deleteRivalFields(slot)
@@ -474,6 +489,8 @@ class Repo(private val ctx: Context) {
         dao.deleteMatches(slot)
         // competição nova = linha de base nova: semanas (valor do elenco) e livro de caixa do que acabou não valem
         dao.deletePlan(slot, "weekly"); dao.deletePlan(slot, "ledger")
+        // as regras digitadas valiam só para a liga que acabou (mudam a cada liga nova)
+        dao.deletePlan(slot, "rules")
         for (p in dao.matchReports(slot)) {
             dao.putPlan(PlanEntity(slot, "old_" + tag + "_" + p.kind, p.json, p.at))
             dao.deletePlan(slot, p.kind)
@@ -1174,7 +1191,7 @@ class Repo(private val ctx: Context) {
             dao.putPlan(PlanEntity(slot, "league", merged.toString(), now))
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
-                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false)
+                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha")
                 Diag.setRead(if (v != null && v.complete) 2 else 1, "OTHER_OSM")
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este
@@ -1967,6 +1984,20 @@ class Repo(private val ctx: Context) {
                         st.remove(k)
                         dirty = true
                     }
+                }
+            }
+            // gols falsos gravados pela leitura da lista de NOTAS (nota 4–9 virava minuto): saem uma vez; o Resultado relido traz os verdadeiros
+            if (j.optInt("evfix", 0) < 1) {
+                j.put("evfix", 1)
+                dirty = true
+                j.optJSONArray("events")?.let { a0 ->
+                    val keep0 = org.json.JSONArray()
+                    for (i in 0 until a0.length()) {
+                        val e0 = a0.optString(i)
+                        if (Regex("^(\\?|[4-9])' \\((casa|visitante)\\) gol de ").containsMatchIn(e0) && !e0.contains("pela lista")) continue
+                        keep0.put(e0)
+                    }
+                    j.put("events", keep0)
                 }
             }
             if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {

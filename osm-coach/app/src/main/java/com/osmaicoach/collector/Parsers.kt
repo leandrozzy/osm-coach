@@ -931,6 +931,9 @@ object Parsers {
 
     private val RX_MINUTE = Regex("^(\\d{1,3})\\s*['’′]$")
     private val RX_SHIRT = Regex("^\\d{1,2}\\.\\s*")
+    private val RX_EV_NAME = Regex("^[^\\p{L}\\d]{0,3}\\s*\\d{1,2}\\s*\\.\\s*\\p{L}{2,}")
+    /** "( 27. Luis Henrique" (a bola do gol lida como parêntese) → "Luis Henrique". */
+    private fun cleanEventName(raw: String): String = raw.trim().replace(Regex("^[^\\p{L}\\d]+"), "").replace(RX_SHIRT, "").trim()
 
     fun matchResult(o: OcrResult, img: PixelProbe.Img? = null): Extraction {
         var round: Int? = null
@@ -1018,13 +1021,14 @@ object Parsers {
             val others = o.lines.filter { it !== mn && it.xc in 0.42f..0.58f && RX_MINUTE.find(it.text.trim()) != null }
             val cand = o.lines.filter { it !== mn && abs(it.yc - mn.yc) <= 0.045f && it.xc !in 0.42f..0.58f && Txt.letters(it.text) >= 2 &&
                 others.none { m -> abs(it.yc - m.yc) < abs(it.yc - mn.yc) } }
-            val near = cand.minByOrNull { abs(it.yc - mn.yc) } ?: continue
+            val near = cand.minByOrNull { abs(it.yc - mn.yc) }
+            if (near == null) { runCatching { Diag.log("Resultado: minuto ${mm.groupValues[1]}' sem texto do lance ao lado (nada lido dentro de 0,045 de altura)") }; continue }
             val band = cand.filter { (it.xc < 0.5f) == (near.xc < 0.5f) }.sortedBy { it.yc }
             if (band.isEmpty()) continue
             val side = if (band[0].xc < 0.5f) "casa" else "visitante"
             val l1 = band[0].text.trim()
             val l2 = band.getOrNull(1)?.text?.trim()
-            val p1 = l1.replace(RX_SHIRT, "")
+            val p1 = cleanEventName(l1)
             val icon = img?.let { PixelProbe.eventIcon(it, band[0].xc < 0.5f, mn.yc) }
             val injuryText = Txt.norm(l2 ?: "").let { it.startsWith("rotura") || it.startsWith("estiramento") || it.startsWith("lesao") || it.startsWith("entorse") || it.startsWith("fratura") || it.startsWith("contusao") }
             val desc = when {
@@ -1049,7 +1053,9 @@ object Parsers {
 
         // Rede de segurança pelo ÍCONE: bola de gol sem evento de texto na mesma linha (o OCR perdeu o nome/linha do jogador): registra o gol sem autor,
         // com o minuto da linha. Só dentro da faixa dos eventos (entre "Primeira parte" e "Homem do jogo"/"Estatísticas").
-        if (img != null) {
+        // só quando há faixa de eventos (Primeira/Segunda parte ou minutos): a lista de NOTAS também tem nomes e números (diagnóstico 01/12: nota 8 virou "8' gol de Cresswell")
+        val hasEventZone = o.lines.any { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" } || events.isNotEmpty()
+        if (img != null && hasEventZone && !notesPage(o)) {
             val partLines = o.lines.filter { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" }
             val top = partLines.minOfOrNull { it.yc } ?: 0.12f
             val bottom = o.lines.filter { val n = Txt.norm(it.text); n == "homem do jogo" || n == "estatisticas do jogo" || n == "zonas de acao" || n == "notas" }.minOfOrNull { it.yc } ?: 0.97f
@@ -1057,6 +1063,19 @@ object Parsers {
                 val sideTxt = if (left) "casa" else "visitante"
                 val rows = PixelProbe.ballRows(img, left, top, bottom)
                 for (by in rows) {
+                    // o minuto ("37'") nem sempre é lido: a linha "N. Nome" ao lado da bola dá o autor (diagnóstico 01/12: só "gol (autor não lido)")
+                    val nameLn = o.lines.filter { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - by) }
+                    if (nameLn != null) {
+                        val who = cleanEventName(nameLn.text)
+                        val mnl = o.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && RX_MINUTE.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
+                        val min0 = mnl?.let { Regex("\\d{1,3}").find(it.text)?.value } ?: "?"
+                        val dup = events.any { it.contains("($sideTxt) gol de ") && it.startsWith("$min0' ") && Txt.sim(Txt.key(it.substringAfter(") gol de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
+                        if (!dup && who.length >= 3) {
+                            events.removeAll { it.startsWith("$min0' ($sideTxt) lance de ") && Txt.sim(Txt.key(it.substringAfter("lance de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
+                            events.add("$min0' ($sideTxt) gol de $who")
+                        }
+                        continue
+                    }
                     val mn = o.lines.filter { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f }.minByOrNull { abs(it.yc - by) }
                     if (mn == null) continue
                     val min = RX_MINUTE.find(mn.text.trim())!!.groupValues[1]
@@ -1066,13 +1085,15 @@ object Parsers {
                     if (events.none { it.startsWith("$min' ($sideTxt) gol") }) events.add("$min' ($sideTxt) gol (autor não lido)")
                 }
                 // bola sem minuto lido (o OCR perdeu a linha do minuto): conta o gol do lado sem minuto, se ainda não há gol de texto suficiente
-                val noMin = rows.count { by -> o.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } }
+                val noMin = rows.count { by -> o.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } && o.lines.none { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) } }
                 if (noMin > 0 && partLines.isNotEmpty()) {
                     val have = events.count { it.contains("($sideTxt) gol") }
                     if (have < rows.size) repeat(minOf(noMin, rows.size - have)) { events.add("?' ($sideTxt) gol (autor não lido)") }
                 }
             }
         }
+
+        runCatching { Diag.log("Resultado: lances lidos nesta página: ${events.joinToString(" | ")}") }
 
         // Notas dos jogadores: bolinhas à esquerda (time da casa) e à direita (visitante).
         val ratingsHome = ArrayList<Pair<String, Int>>()
@@ -1083,7 +1104,7 @@ object Parsers {
             var t = raw.trim()
             var n = 0
             if (!home) Regex("^[\\(\\[]?\\s*([2-9])\\s+(\\d{1,2}\\.\\s*.+)$").find(t)?.let { m -> n = m.groupValues[1].toInt(); t = m.groupValues[2] }
-            else Regex("^(\\d{1,2}\\.\\s*.*\\p{L}.*?)\\s+([2-9])$").find(t)?.let { m -> n = m.groupValues[2].toInt(); t = m.groupValues[1] }
+            else Regex("^(\\d{1,2}\\.\\s*.*\\p{L}.*?)\\s+([2-9])(?:\\s*[^\\p{L}\\d\\s]{0,2})?$").find(t)?.let { m -> n = m.groupValues[2].toInt(); t = m.groupValues[1] }
             val name = t.replace(RX_SHIRT, "").trim()
             if (n >= 2 && Txt.letters(name) >= 3) listGoals.add(Triple(home, name, n))
             return name

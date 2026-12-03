@@ -26,6 +26,12 @@ object Route {
     var nonce by mutableIntStateOf(0)
     /** Aba principal pedida (ex.: 1 = Agenda, pelo widget); -1 = nenhuma. */
     var main by mutableIntStateOf(-1)
+    /** Filtro de Gráficos vindo da bolha (JSON do confronto atual) e o slot dele. */
+    var chartFilter: String? = null
+    var chartSlot = 0
+    /** Partida a abrir em Resultados (toque num ponto de gráfico): slot + ID do Calendário (`mkey`). */
+    var resultKey: String? = null
+    var resultSlot = 0
 }
 
 /** O horário do jogo vem do card do calendário ("22:18"), que é o horário real da partida. */

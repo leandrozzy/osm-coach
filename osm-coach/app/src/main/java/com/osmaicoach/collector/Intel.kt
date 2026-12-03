@@ -160,6 +160,9 @@ object Fixtures {
     data class Clock(val round: Int?, val at: Long?, val lastDone: Int?)
 
     /** Última rodada com placar (card com resultado ou análise do jogo lida). */
+    /** Temporada nova com o mesmo clube/liga: rodadas jogadas voltaram ao começo (≤6) depois de 5 ou mais a mais. A rodada nunca volta na mesma competição. */
+    fun seasonRestarted(newDone: Int, oldDone: Int): Boolean = newDone <= 6 && oldDone >= newDone + 5
+
     fun lastDone(ms: List<MatchEntity>, scored: Set<Int>): Int? =
         (ms.filter { it.round != null && (it.result != null || it.scoreMine != null) }.map { it.round!! } + scored).maxOrNull()
 

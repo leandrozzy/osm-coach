@@ -53,7 +53,8 @@ object Live {
         recent.addFirst("${hour.format(Date())}  ${e.label}${note?.let { " — $it" } ?: ""}  (${if (ms >= 1000) "%.1f s".format(ms / 1000.0) else "$ms ms"})")
         while (recent.size > 40) recent.removeLast()
     }
-    fun labels(): List<String> = active.values.sortedBy { it.at }.map { it.label }
+    /** Cópia segura: `values.sortedBy` consulta o tamanho e depois lê o 1º item; se outra thread remove o evento entre as duas coisas, `next()` lança NoSuchElementException (travamento de 01/12). `ArrayList(values)` usa toArray(), que tolera alteração concorrente. */
+    fun labels(): List<String> = ArrayList(active.values).sortedBy { it.at }.map { it.label }
     fun history(n: Int = 12): List<String> = synchronized(recent) { recent.take(n) }
 }
 
@@ -64,7 +65,8 @@ internal fun LiveStrip() {
     Live.version.let { }
     val now = Live.labels()
     var open by remember { mutableStateOf(false) }
-    if (now.isEmpty() && !open) return
+    val err = WorldMaint.error
+    if (now.isEmpty() && !open && err == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).clip(RoundedCornerShape(10.dp)).background(C.SURFACE).clickable { open = !open }.padding(horizontal = 10.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (now.isNotEmpty()) CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = C.PRIMARY) else Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(C.OK))
@@ -72,6 +74,7 @@ internal fun LiveStrip() {
             Text(if (now.isEmpty()) "tudo em dia" else now.first() + if (now.size > 1) "  +${now.size - 1}" else "", fontSize = 11.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(if (open) "▴" else "▾", fontSize = 11.sp, color = C.MUTED)
         }
+        if (err != null) Text("⚠ " + err, fontSize = 10.5.sp, color = C.GOLD, modifier = Modifier.padding(top = 2.dp))
         if (open) {
             for (l in now.drop(1)) Text("▸ $l", fontSize = 10.5.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val h = Live.history()

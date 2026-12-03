@@ -127,6 +127,7 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -154,29 +155,24 @@ class MainActivity : ComponentActivity() {
         AppScope.scope.launch(Dispatchers.IO) { Notifier.reschedule(applicationContext) }
     }
 
-    /** Imagem compartilhada (ChatGPT › Compartilhar › OSM Coach): vira a arte marcada ao tocar em "ChatGPT" (vale 6 h). */
+    /**
+     * Imagem compartilhada (ChatGPT › Compartilhar › OSM Coach). Vai para o pedido de arte certo: 1 pedido válido = direto; 2 ou mais = o usuário escolhe vendo a miniatura;
+     * nenhum = não salva e explica. Nunca usa "o último pedido aberto" para adivinhar.
+     */
     private fun receiveSharedImage(i: Intent) {
         val uri: android.net.Uri? = if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
         val app = applicationContext
-        AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val c = ArtsGpt.pending(app)
-            val msg = when {
-                uri == null -> "Não recebi a imagem."
-                c == null -> "Toque em ChatGPT numa arte (aba Artes) antes de compartilhar a imagem, para eu saber de qual arte ela é."
-                else -> {
-                    val bmp = runCatching {
-                        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        app.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
-                        var sample = 1; while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2200) sample *= 2
-                        app.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) }
-                    }.getOrNull()
-                    if (bmp == null) "Não consegui abrir essa imagem."
-                    else { Arts.storeBitmap(app, Repo(app), c, bmp); ArtsGpt.markDone(app, c.id); ArtsGpt.clearPending(app); "Arte salva: ${c.title}." }
-                }
-            }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { runCatching { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() } }
-        }
         Route.main = 4; Route.nonce++
+        AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            fun say(t: String) { runBlocking(kotlinx.coroutines.Dispatchers.Main) { runCatching { android.widget.Toast.makeText(app, t, android.widget.Toast.LENGTH_LONG).show() } } }
+            val file = if (uri == null) null else ArtsInbox.copy(app, uri)
+            if (file == null) { say("Não consegui abrir essa imagem."); return@launch }
+            when (val r = ArtsRequests.route(ArtsRequests.load(app), System.currentTimeMillis())) {
+                is ArtsRequests.Route.None -> { runCatching { java.io.File(file).delete() }; say("Nenhuma arte está esperando imagem. Na aba Artes, toque em ChatGPT na arte desejada (o pedido fica guardado por 48 h) e compartilhe a imagem de novo.") }
+                is ArtsRequests.Route.Auto -> say(if (ArtsInbox.save(app, file, r.req)) "Arte salva: ${r.req.label}." else "Não consegui salvar a arte; o pedido continua esperando.")
+                is ArtsRequests.Route.Choose -> ShareInbox.offer(file, r.options)
+            }
+        }
     }
 
     private fun handleIntent(i: Intent?) {
@@ -186,6 +182,7 @@ class MainActivity : ComponentActivity() {
         if (slot in 1..4) {
             Route.tab = i?.getIntExtra("tab", 4) ?: 4
             Route.slot = slot
+            i?.getStringExtra("charts")?.let { Route.chartFilter = it; Route.chartSlot = slot }
             Route.nonce++
         }
     }
@@ -1347,6 +1344,9 @@ data class SlotSummary(
     val readAna: Boolean = false,
     val readSquad: Boolean = false,
     val readMine: Boolean = false,
+    /** Primeira leitura do rival que falta/está velha, com o nome EXATO da tela do OSM (ex.: "Reler formação e estilo de jogo do rival") e onde abri-la. */
+    val readGapTitle: String? = null,
+    val readGapWhere: String? = null,
     /** A tática que está no OSM foi conferida e bate com a gerada (plano `tacticdone`): nada a montar. */
     val mounted: Boolean = false,
     /** Li a Tática do OSM depois de gerada e ela difere da gerada: o que difere (a pendência "montar" mostra isso em vez de repetir "já está pronta"). */
@@ -1356,6 +1356,9 @@ data class SlotSummary(
     /** Forma recente (ex. "VVDEV") dos dois times e nível da preparação, lidos no pré-jogo (≤12 h). */
     val myForm: String? = null,
     val rivalForm: String? = null,
+    /** De onde vem a forma do rival e até que rodada vai (placares confirmados × bolinhas do Pré-jogo); stale = série desatualizada. */
+    val rivalFormNote: String? = null,
+    val rivalFormStale: Boolean = false,
     val prepLevel: String? = null,
     val missing: Int = 0,
     /** O card do calendário (data e hora) já passou e o jogo ainda não tem placar: pede o resultado. */
@@ -1419,6 +1422,8 @@ data class SlotData(
     /** Véspera do jogo: (feito?, texto) na ordem em que se faz. Vazio = jogo longe. */
     val eve: List<Pair<Boolean, String>> = emptyList(),
     val rivalProfile: PlanEntity? = null,
+    /** Forma recente (mesma conta do Hoje: `slotForms`). */
+    val forms: SlotForms? = null,
     val win: WinModel.Prob? = null,
     val evidence: JSONObject? = null,
     /** Leituras que não batem entre telas (para conferir). */
@@ -1513,6 +1518,7 @@ internal suspend fun loadSlot(ctx: Context, slot: Int): SlotData {
     return SlotData(
         ready = true,
         idle = idleText,
+        forms = runCatching { slotForms(repo, slot, f, dao.matchesOf(slot), System.currentTimeMillis()) }.getOrNull(),
         learned = runCatching { Learned.fit(Director.allLogs(repo)) }.getOrNull(),
         rivalPred = runCatching { RivalPredict.of(repo.rivalProfile(slot)?.json?.let { JSONObject(it) }) }.getOrNull(),
         fields = f, players = players, matches = dao.matchesOf(slot),
@@ -1567,6 +1573,14 @@ internal fun tacticCurrent(j: JSONObject, f: Map<String, StoredField>): Boolean 
 internal fun known(f: Map<String, StoredField>, key: String): String? =
     f[key]?.value?.takeIf { FieldMerge.known(it) }
 
+/** "Tática pronta" só vale para ESTE jogo: o rival da tática guardada é o rival atual (quando os dois são conhecidos) — não basta existir uma tática gerada. */
+internal fun tacticIsForThisGame(plan: JSONObject?, f: Map<String, StoredField>): Boolean {
+    if (plan == null) return false
+    val cur = known(f, K.RIVAL_TEAM)?.let { Txt.key(it) }
+    val was = plan.optString("rival").takeIf { it.isNotBlank() && it != NI }?.let { Txt.key(it) }
+    return cur == null || was == null || cur == was
+}
+
 internal suspend fun tacticFor(repo: Repo, slot: Int, @Suppress("UNUSED_PARAMETER") round: Int?): Boolean = Director.tacticReady(repo, slot)
 
 internal fun countdown(ms: Long): String {
@@ -1596,6 +1610,25 @@ internal fun countdownColor(ms: Long): Color {
     return if (m <= 60) C.BAD else if (m <= Director.TACTIC_WINDOW_MS / 60000L) C.GOLD else C.OK
 }
 
+/** Forma recente do slot (UMA conta para Hoje e para o cabeçalho do slot): meu time + rival com fonte e cobertura. */
+class SlotForms(val my: String?, val rival: FormRead.RivalForm?)
+
+internal suspend fun slotForms(repo: Repo, slot: Int, f: Map<String, StoredField>, all: List<MatchEntity>, now: Long): SlotForms {
+    val fr = repo.dao.plan(slot, "formread")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+    // forma do RIVAL: placares confirmados da MESMA competição (tela Resultados) com cobertura, ou bolinhas do Pré-jogo identificadas como tal (FormRead.rivalForm)
+    val rivalGames = LeagueResults.compKey(f)?.let { ck -> LeagueResults.games(repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, ck) } ?: emptyList()
+    val nextMatch = Fixtures.nextFor(all, f[K.RIVAL_TEAM]?.value, f[K.ROUND]?.value?.toIntOrNull())
+    val cupOrBattle = f[K.COMP_TYPE]?.value.let { it == "Copa" || it == "Batalha" } || (nextMatch != null && Fixtures.isCup(nextMatch))
+    val dotsStr: String? = ((if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else (if (fr != null && fr.optString("tag") == "${f[K.ROUND]?.value}|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")) fr.optString("rival").takeIf { it.isNotEmpty() } else null)
+                ?: f[K.RIVAL_FORM]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value)
+                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true) })?.takeIf { it.isNotEmpty() }
+    val rf = FormRead.rivalForm(rivalGames, f[K.RIVAL_TEAM]?.value, f[K.ROUND_DONE]?.value?.toIntOrNull(), dotsStr, dotsStr != null, cupOrBattle)
+    val myForm = (if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else FormRead.mine(all, f[K.ROUND_DONE]?.value?.toIntOrNull(), fr?.optString("my")?.takeIf { it.isNotEmpty() && now - fr.optLong("at") <= 7L * 86_400_000L }
+                ?: f[K.MY_FORM]?.value, fr?.optInt("round")?.takeIf { fr.has("round") }))
+                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull()) }
+    return SlotForms(myForm, rf)
+}
+
 internal suspend fun loadToday(ctx: Context): TodayData {
     val repo = Repo(ctx)
     val list = ArrayList<SlotSummary>()
@@ -1618,9 +1651,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
             all, scoredRounds(repo.dao.matchReports(slot)), now, clk?.round ?: f[K.ROUND]?.value?.toIntOrNull(), clk?.at
         )
         val gameMissing = Completeness.gameMissing(f)
-        val fr = repo.dao.plan(slot, "formread")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-        // forma do RIVAL também pelos resultados da liga que o app já leu (tela Resultados): vale com 1, 2, 3, 4 ou 5 jogos, mesmo sem as bolinhas
-        val rivalLres = LeagueResults.compKey(f)?.let { ck -> LeagueResults.formOf(LeagueResults.games(repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, ck), f[K.RIVAL_TEAM]?.value) } ?: ""
+        val sf = slotForms(repo, slot, f, all, now)
         val tplan = repo.dao.plan(slot, "tactic")?.json?.let { try { JSONObject(it) } catch (e: Exception) { null } }
         val market = repo.dao.snapshots("TRANSFER", slot).isNotEmpty()
         val c = Completeness.compute(f, players, matches, market, f[K.ROUND_TOTAL]?.value?.toIntOrNull())
@@ -1644,24 +1675,24 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 missing = gameMissing.size,
                 missingNames = gameMissing.map { it.label },
                 nextAt = known(f, K.MATCH_AT)?.toLongOrNull(),
-                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && Director.rivalConfirmed(f, now) },
+                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && Director.rivalConfirmed(f, now) && tacticIsForThisGame(tplan, f) },
                 rivalGaps = Director.tacticGaps(f, now).isNotEmpty(),
                 readPre = Director.groups(f, now)[0].ok,
                 readAna = Director.groups(f, now)[1].ok,
                 readSquad = Director.groups(f, now)[2].ok,
                 readMine = Director.groups(f, now)[3].ok,
+                readGapTitle = FormRead.gapTitle(Director.groups(f, now)),
+                readGapWhere = Director.groups(f, now).firstOrNull { !it.ok && it.name != "Seu plantel (setores)" }?.where,
                 mounted = repo.dao.plan(slot, "tactic").let { tp -> tp != null && repo.dao.plan(slot, "tacticdone")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }.let { dj ->
                     dj != null && (dj.optLong("at") == tp.at || dj.optString("sig").let { sg -> sg.isNotBlank() && runCatching { sg == Director.mountSig(JSONObject(tp.json)) }.getOrDefault(false) }) } },
                 mountDiff = repo.dao.plan(slot, "tactic")?.let { tp -> runCatching { Hints.mountDiffs(repo, slot, tp, JSONObject(tp.json), f) }.getOrDefault(emptyList()) } ?: emptyList(),
                 readAges = Director.groupAgesMs(f, now),
                 // meu time: igual ao jogo (5 bolinhas do Pré-jogo) quando o Calendário está incompleto; Calendário em dia vale mais
                 // nunca mais bolinhas do que jogos disputados NESTA competição (liga nova com 1 jogo mostrava 3 bolinhas)
-                myForm = (if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else FormRead.mine(all, f[K.ROUND_DONE]?.value?.toIntOrNull(), fr?.optString("my")?.takeIf { it.isNotEmpty() && now - fr.optLong("at") <= 7L * 86_400_000L }
-                    ?: f[K.MY_FORM]?.value, fr?.optInt("round")?.takeIf { fr.has("round") }))
-                    ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull()) },
-                rivalForm = FormRead.pickRival((if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else (if (fr != null && fr.optString("tag") == "${f[K.ROUND]?.value}|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")) fr.optString("rival").takeIf { it.isNotEmpty() } else null)
-                    ?: f[K.RIVAL_FORM]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value)
-                    ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true) }, rivalLres),
+                myForm = sf.my,
+                rivalForm = sf.rival?.dots,
+                rivalFormNote = sf.rival?.note,
+                rivalFormStale = sf.rival?.stale ?: false,
                 prepLevel = f[K.PREP_LEVEL]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value,
                 tacticStale = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && !Director.rivalConfirmed(f, now) },
                 needsResult = awaiting != null,
@@ -2128,19 +2159,21 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
         val at = s.nextAt
         if (s.needsResult) todo.add(TodoItem(s.slot, "📊", "Registrar o resultado do jogo", "O jogo já passou: o app aprende com o placar", 5, 5))
         if (at != null && at > now && (s.tacticStale || s.rivalGaps) && !s.tacticReady && at - now <= Director.TACTIC_WINDOW_MS)
-            todo.add(TodoItem(s.slot, "🔎", "Reler Pré-jogo e Análise do rival", "Confira se ele mudou antes de usar a tática (jogo em ${countdownShort(at)})", if (at - now <= 3600000L) 6 else 4, 4))
+            todo.add(TodoItem(s.slot, "🔎", s.readGapTitle ?: "Reler Pré-jogo e Análise do rival", (s.readGapWhere?.let { "$it · " } ?: "Confira se ele mudou antes de usar a tática · ") + "jogo em ${countdownShort(at)}", if (at - now <= 3600000L) 6 else 4, if (s.readGapTitle != null) 1 else 4))
         else if (at != null && at > now && !s.tacticReady && at - now <= Director.TACTIC_WINDOW_MS)
             todo.add(TodoItem(s.slot, "⚡", "Gerar a tática", "Jogo em ${countdownShort(at)}", if (at - now <= 3600000L) 6 else 4, 4))
         if (s.rivalChanged.isNotEmpty()) todo.add(TodoItem(s.slot, "⚠", "Revisar tática", (if (at != null && at > now) (if (s.compType?.contains("atalha", true) == true) "batalha em " else "jogo em ") + countdownShort(at) + " · " else "") + "rival mudou: " + s.rivalChanged.take(2).joinToString(", ") { c -> c.label.lowercase() + " " + c.from + "→" + c.to }, 6, 4))
         if (s.tacticReady && !s.tacticStale && !s.mounted && at != null && at > now && at - now <= Director.TACTIC_WINDOW_MS) todo.add(if (s.mountDiff.isNotEmpty()) TodoItem(s.slot, "📋", "Ajustar a tática montada no OSM", "Li a Tática do jogo e está diferente da gerada: " + s.mountDiff.joinToString(" • "), 3, 4)
             else TodoItem(s.slot, "📋", "Montar a tática no OSM", "Já está pronta: abra a tela de Tática do jogo", 3, 4))
+        // tática disponível e leituras válidas: só avisa que está pronta (nada de pedir releitura)
+        if (s.tacticReady && !s.tacticStale && s.mounted && at != null && at > now) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Já montada no OSM · jogo em ${countdownShort(at)}", 1, 4))
     }
     for (w in data.work) {
         val idle = w.seats.filter { it.role != "UNI" && (it.state == "empty" || it.state == "done" || (it.endAt != null && it.endAt <= now)) }
         if (idle.isNotEmpty()) todo.add(TodoItem(w.slot, "🏋", "Treinador parado: " + idle.joinToString { Timers.roleLabel(it.role) }, "Treino parado é evolução perdida", 3, 6))
     }
     // "Reler Pré-jogo e Análise do rival" já cobre essas duas telas: não repete como "Atualizar: Pré-jogo/Análise" no mesmo slot
-    val reread = todo.filter { it.title.startsWith("Reler Pré-jogo") }.map { it.slot }.toSet()
+    val reread = todo.filter { it.title.startsWith("Reler ") }.map { it.slot }.toSet()
     for (n in data.needs.filter { it.urgency >= 1 && !(it.slot in reread && (it.type == ScreenType.PREGAME || it.type == ScreenType.REPORT)) }) {
         todo.add(TodoItem(n.slot, "🔄", "Atualizar: " + (Fresh.NAME[n.type] ?: n.type.name), n.reason.substringBefore(":").replaceFirstChar { it.uppercase() }, 2, 0))
     }
@@ -2148,14 +2181,15 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
 }
 
 /** UMA ação prioritária por slot (a mais urgente), slots urgentes primeiro; slot sem pendência fica de fora (aparece compacto como "em dia"). */
-internal fun priorityPerSlot(items: List<TodoItem>): List<TodoItem> =
-    items.groupBy { it.slot }.values.map { it.first() }.sortedWith(compareByDescending<TodoItem> { it.urgency }.thenBy { it.slot })
+internal fun priorityPerSlot(items: List<TodoItem>, battleSlots: Set<Int> = emptySet()): List<TodoItem> =
+    items.groupBy { it.slot }.values.map { it.first() }.sortedWith(compareByDescending<TodoItem> { it.urgency }.thenByDescending { it.slot in battleSlots }.thenBy { it.slot })
 
 @Composable
 internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int) -> Unit) {
     val now = System.currentTimeMillis()
     val all = todoItems(data, now).filter { only == null || it.slot == only }
-    val sorted = priorityPerSlot(all)
+    val battle = data.slots.filter { it.compType?.contains("atalha", true) == true }.map { it.slot }.toSet()
+    val sorted = priorityPerSlot(all, battle)
     val readySlots = data.slots.filter { !it.ended && it.state == null && sorted.none { t -> t.slot == it.slot } }.map { it.slot }
     DsSection(if (only != null) "Prioridades do S$only" else "Prioridades do dia", if (sorted.isNotEmpty()) "${sorted.size}" else null)
     if (sorted.isEmpty()) {
@@ -2163,9 +2197,10 @@ internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int)
     }
     val tones = listOf(C.PRIMARY, C.INFO, C.GOLD)
     for ((i, t) in sorted.take(6).withIndex()) {
-        val tone = tones[i % tones.size]
+        val isBattle = t.slot in battle
+        val tone = if (isBattle) C.GOLD else if (t.title == "Tática pronta") C.OK else tones[i % tones.size]
         val shape = RoundedCornerShape(DS.RADIUS_CARD)
-        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(shape).background(tone.copy(alpha = 0.08f)).border(1.dp, tone.copy(alpha = 0.45f), shape).clickable { onOpenSlot(t.slot, t.tab) }.padding(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(shape).background(tone.copy(alpha = 0.08f)).border(if (isBattle) 2.dp else 1.dp, tone.copy(alpha = if (isBattle) 0.9f else 0.45f), shape).clickable { onOpenSlot(t.slot, t.tab) }.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DsTile(t.icon, tone)
                 Spacer(Modifier.width(12.dp))
@@ -2174,6 +2209,7 @@ internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int)
                     Text(t.sub, fontSize = 13.sp, color = C.MUTED, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.width(8.dp))
+                if (isBattle) { DsChip("⚔ Batalha", C.GOLD); Spacer(Modifier.width(6.dp)) }
                 DsChip("S${t.slot}", C.GOLD)
             }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 44.dp).clip(RoundedCornerShape(DS.RADIUS_CONTROL)).background(DS.ELEVATED).border(1.dp, tone.copy(alpha = 0.6f), RoundedCornerShape(DS.RADIUS_CONTROL)), contentAlignment = Alignment.Center) {
@@ -2313,10 +2349,12 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
         // forma recente dos dois e preparação, como no pré-jogo do OSM
         if (s.myForm != null || s.rivalForm != null || s.prepLevel != null) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { FormDots(if (mineLeft) s.myForm else s.rivalForm) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { FormDots(if (mineLeft) s.myForm else s.rivalForm, dim = !mineLeft && s.rivalFormStale) }
                 PrepChip(s.prepLevel)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { FormDots(if (mineLeft) s.rivalForm else s.myForm) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { FormDots(if (mineLeft) s.rivalForm else s.myForm, dim = mineLeft && s.rivalFormStale) }
             }
+            // de onde vem a forma do RIVAL e até que rodada vai (placar confirmado × bolinha do Pré-jogo × série desatualizada)
+            s.rivalFormNote?.let { Text("Rival: $it", fontSize = 11.5.sp, color = if (s.rivalFormStale) C.GOLD else C.MUTED, modifier = Modifier.fillMaxWidth().padding(top = 3.dp), textAlign = TextAlign.Center) }
         }
         // vitória / empate / derrota (previsão calibrada com os seus jogos) + dados lidos e tática
         WdlBar(s.win, Modifier.padding(top = 12.dp))
@@ -2366,8 +2404,8 @@ internal fun WdlBar(p: WinModel.Prob?, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun FormDots(form: String?) {
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun FormDots(form: String?, dim: Boolean = false) {
+    Row(Modifier.graphicsLayer(alpha = if (dim) 0.45f else 1f), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         if (form.isNullOrBlank()) Text("—", fontSize = 12.sp, color = C.MUTED)
         else for (c in form.take(5)) {
             val col = when (c) { 'V' -> C.OK; 'E' -> C.GOLD; else -> C.BAD }
@@ -2997,7 +3035,7 @@ internal fun DirectorTab(onOpen: (Int, Int) -> Unit) {
 /** Abas do slot como pílulas com ícone: a ativa fica azul; a lista rola e leva a ativa para a vista. */
 @Composable
 internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    val icons = listOf("📋", "⚔", "👥", "📅", "⚡", "📊", "🧭", "🧠")
+    val icons = listOf("📋", "⚔", "👥", "📅", "⚡", "📊", "🧭", "📈", "🧠", "🎓")
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
     LaunchedEffect(selected) { scroll.animateScrollTo(((selected - 1).coerceAtLeast(0) * 96 * density.density).toInt().coerceAtMost(scroll.maxValue)) }
@@ -3012,7 +3050,7 @@ internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
                     .clickable { onSelect(i) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tn = listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "dir", "chart").getOrNull(i)
+                val tn = listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "chart", "dir").getOrNull(i)
                 if (tn != null) DsIcon(tn, 18.dp, if (on) DS.ON_LIME else C.MUTED) else Text(icons.getOrElse(i) { "•" }, fontSize = 14.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(t, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) DS.ON_LIME else C.MUTED, maxLines = 1)
@@ -3028,7 +3066,10 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
     val data = rememberLoaded(SlotData(), tick, Pair(slot, UiBus.version)) { loadSlot(ctx, slot) }
     val idle = data.idle
     // slot sem competição em andamento: só a Visão geral (resumo do que foi) e o estado no topo; nada de Elenco/Calendário/Tática da competição antiga
-    val tabs = if (idle != null) listOf("Visão geral") else listOf("Visão geral", "Pré-jogo", "Elenco", "Calendário", "Tática", "Resultado", "Histórico", "Diretor", "Aprendizado")
+    // "Gráficos" (id 9) aparece ao lado de Histórico sem mudar os ids antigos (7 Diretor, 8 Aprendizado), que atalhos e notificações usam
+    val order = if (idle != null) listOf(0) else SlotNav.ORDER
+    val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
+    val tabs = order.map { names.getValue(it) }
     val tab = if (idle != null) 0 else tab
     val title = if (idle != null) "Slot $slot" else known(data.fields, K.TEAM) ?: known(data.fields, K.HUB_TITLE) ?: if (data.ready) "Slot $slot ainda não lido" else "carregando…"
     Column(Modifier.fillMaxSize()) {
@@ -3059,7 +3100,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
             }
             OsmButton()
         }
-        if (idle == null) SlotTabs(tabs, tab, onTab)
+        if (idle == null) SlotTabs(tabs, order.indexOf(tab).coerceAtLeast(0)) { pos -> onTab(order[pos]) }
         if (!data.ready) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator(color = C.PRIMARY) }
             return@Column
@@ -3082,8 +3123,13 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     2 -> SlotSquad(slot, data)
                     3 -> SlotCalendar(slot, data)
                     4 -> SlotTactic(slot, data)
-                    5 -> SlotResult(slot, data) { onTab(4) }
+                    5 -> SlotResult(slot, data, goCharts = { onTab(9) }) { onTab(4) }
                     6 -> SlotHistory(slot, data)
+                    9 -> SlotChartsTab(slot) { g ->
+                        val tg = ResultLink.target(g)
+                        if (tg == null) android.widget.Toast.makeText(ctx, "Este jogo não tem linha própria em Resultados (sem vínculo confiável).", android.widget.Toast.LENGTH_SHORT).show()
+                        else { Route.resultKey = tg.matchKey; Route.resultSlot = tg.slot; Route.slot = tg.slot; Route.tab = 5; Route.nonce++ }
+                    }
                     7 -> SlotDirector(slot, data)
                     else -> SlotLearning(slot, data)
                 }
@@ -3236,6 +3282,7 @@ internal fun RulesCard(slot: Int) {
                 val s = SlotRules.summary(r)
                 Text(if (s.isEmpty()) "Texto salvo; a IA recebe tudo como regra obrigatória." else "Entendi: " + s.joinToString(" • "), fontSize = 13.sp, color = Color.White, modifier = Modifier.padding(top = 4.dp))
                 Text("O restante do texto também vai para a IA da tática e do mercado.", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 2.dp))
+                Text("Valem só para esta liga: quando outra liga começar neste slot, as regras somem sozinhas e você cola as novas.", fontSize = 12.sp, color = C.GOLD, modifier = Modifier.padding(top = 2.dp))
             }
             if (r?.natCount != null) FlagPicker(slot)
             GhostButton(if (r == null) "Colar regras" else "Editar regras", modifier = Modifier.padding(top = 8.dp)) { editing = true }
@@ -3316,6 +3363,7 @@ internal fun SlotSummaryTab(slot: Int, d: SlotData) {
         Panel { WinCard(d.win) }
     }
     LastGameCard(d)
+    RulesProgressCard(slot)
     RulesCard(slot)
     // números da temporada em blocos
     val goalPos = fv(d, K.MY_OBJECTIVE).toIntOrNull()
@@ -3952,4 +4000,42 @@ internal fun TeamCrest(name: String?, size: Dp) {
         runCatching { (CrestWeb.find(ctx.filesDir, name) ?: CrestCut.find(ctx.filesDir, name))?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }.getOrNull()
     }
     if (bmp != null) { Image(bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(size)); Spacer(Modifier.width(4.dp)) }
+}
+
+
+/** Bloco do slot (só quando há regras): quantas regras estão cumpridas, o que falta e COMO cumprir. Mesma conta da bolha (`SlotRules.checksFor`). */
+@Composable
+internal fun RulesProgressCard(slot: Int) {
+    val ctx = LocalContext.current
+    val checks = rememberLoaded<List<SlotRules.Check>?>(null, UiBus.version, "rulesprog$slot") { runCatching { SlotRules.checksFor(Repo(ctx), slot) }.getOrNull() }
+    if (checks.isNullOrEmpty()) return
+    val ok = checks.count { it.st == SlotRules.St.OK }
+    val bad = checks.count { it.st == SlotRules.St.BAD }
+    val frac = ok.toFloat() / checks.size
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(24.dp))
+        .background(Brush.verticalGradient(listOf((if (bad == 0) C.OK else C.GOLD).copy(alpha = 0.16f), DS.SURFACE)))
+        .border(1.dp, (if (bad == 0) C.OK else C.GOLD).copy(alpha = 0.45f), RoundedCornerShape(24.dp)).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("📜", fontSize = 22.sp)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Regras da liga", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                Text(if (bad == 0) "Tudo em dia" else "$bad para cumprir", color = if (bad == 0) C.OK else C.GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text("$ok/${checks.size}", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = if (bad == 0) C.OK else C.GOLD)
+        }
+        Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(C.BORDER)) {
+            Box(Modifier.fillMaxWidth(frac.coerceIn(0.02f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(if (bad == 0) C.OK else C.GOLD))
+        }
+        for (c in checks) {
+            val col = when (c.st) { SlotRules.St.OK -> C.OK; SlotRules.St.BAD -> C.BAD; SlotRules.St.UNKNOWN -> C.MUTED }
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.04f)).padding(12.dp)) {
+                Text((when (c.st) { SlotRules.St.OK -> "✅ "; SlotRules.St.BAD -> "❌ "; SlotRules.St.UNKNOWN -> "❔ " }) + c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (c.st == SlotRules.St.BAD) C.BAD else Color.White)
+                c.detail?.split("\n")?.forEach { d ->
+                    Text(d, fontSize = 12.5.sp, color = when { d.startsWith("✅") -> C.OK; d.startsWith("❌") || d.startsWith("👉") -> C.GOLD; else -> col }, modifier = Modifier.padding(top = 2.dp))
+                }
+                c.how?.let { Text("Como cumprir: $it", fontSize = 12.5.sp, color = C.GOLD, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        }
+    }
 }

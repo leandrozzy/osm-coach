@@ -19,6 +19,9 @@ import org.json.JSONObject
 object OcrEngine {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
+    /** Texto cru de um recorte (sem filtro do botão flutuante): usado para reler numerais pequenos ampliados. */
+    suspend fun readRaw(bmp: Bitmap): String = recognizer.process(InputImage.fromBitmap(bmp, 0)).await().text
+
     suspend fun read(bmp: Bitmap): OcrResult {
         val res = recognizer.process(InputImage.fromBitmap(bmp, 0)).await()
         val w = bmp.width.toFloat()
@@ -194,6 +197,8 @@ class FramePipeline private constructor(private val ctx: Context) {
     }
     private var lastFaceLog = ""
     private var lastBigLog = ""
+    private var lastGamesLog = ""
+    private val gamesOkAt = HashMap<String, Long>()
 
     /** Cartões do campo/Banco e cartão grande, testando o slot da tela primeiro e depois os outros (o slot herdado da sessão pode estar errado). */
     private suspend fun photosFrom(hint: Int?, ocr: OcrResult, bmp: Bitmap) {
@@ -239,6 +244,35 @@ class FramePipeline private constructor(private val ctx: Context) {
         val shown = nameLine.text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim()
         val k = Txt.key(shown)
         if (k.length < 3) return false
+        // "JOGOS" do cartão grande (regra de jogos da nacionalidade): grava para QUALQUER jogador do meu elenco, com casamento próprio e mais tolerante
+        runCatching {
+            val who = CardGames.match(shown, age, dao.playersOf(slot).filter { it.owner == "MY" })
+            val pos = CardGames.labelPos(ocr)
+            val nowMs = System.currentTimeMillis()
+            if (who != null && pos != null && nowMs - (gamesOkAt[who.nameKey] ?: 0L) < 15_000L) return@runCatching   // acabou de ler este jogador
+            if (who != null && pos != null) {
+                // o numeral grande sai errado no OCR do quadro inteiro (8 lido como 3, 9 como "g"): relê um recorte ampliado só do número
+                var zoom: Int? = null; var zoomTxt = ""
+                runCatching {
+                    val bx = CardGames.valueBox(pos)
+                    val x0 = (bx[0] * bmp.width).toInt().coerceIn(0, bmp.width - 2); val y0 = (bx[1] * bmp.height).toInt().coerceIn(0, bmp.height - 2)
+                    val x1 = (bx[2] * bmp.width).toInt().coerceIn(x0 + 1, bmp.width); val y1 = (bx[3] * bmp.height).toInt().coerceIn(y0 + 1, bmp.height)
+                    val crop = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
+                    val big = Bitmap.createScaledBitmap(crop, (x1 - x0) * 4, (y1 - y0) * 4, true)
+                    zoomTxt = OcrEngine.readRaw(big).trim().replace("\n", " ")
+                    zoom = CardGames.toDigits(zoomTxt.substringBefore(' '))
+                    big.recycle(); crop.recycle()
+                }
+                val frame = CardGames.read(ocr)
+                val g = zoom ?: frame
+                val msg = "JOGOS de ${who.name}: ${g ?: "não lido"} (recorte ampliado: '${zoomTxt}', quadro: ${frame ?: "—"})"
+                if (msg != lastGamesLog) { lastGamesLog = msg; Diag.log(msg) }
+                if (g != null) { CardGames.put(repo, slot, who.nameKey, g, nowMs); gamesOkAt[who.nameKey] = nowMs }
+            } else if (who != null && pos == null) {
+                val msg = "JOGOS de ${who.name}: bloco de estatísticas não visto neste quadro"
+                if (msg != lastGamesLog) { lastGamesLog = msg; Diag.log(msg) }
+            }
+        }
         val p = dao.playersOf(slot).filter { it.owner == "MY" }
             .filter { pl ->
                 val mine = Txt.norm(pl.name).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
@@ -671,10 +705,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         }
         if (GenState.running("tactic", slot) || GenState.running("tactic_ai", slot)) return
         if (now - (autoTacticAt[slot] ?: 0L) < 25_000L) return
-        val sigKeys = listOf(
-            K.ROUND, K.RIVAL_TEAM, K.RIVAL_NICK, K.RIVAL_STRENGTH, K.MY_STRENGTH, K.RIVAL_FORMATION, K.RIVAL_PLAN, K.RIVAL_PRESSURE,
-            K.RIVAL_MENTALITY, K.RIVAL_TEMPO, K.RIVAL_MARKING, K.RIVAL_OFFSIDE, K.RIVAL_TACKLE, K.RIVAL_SECRET, K.REFEREE, K.HOME
-        )
+        val sigKeys = TacticDecision.SIG_KEYS
         val sig = sigKeys.joinToString("|") { f[it]?.value.orEmpty() }
         val old = repo.dao.plan(slot, "autogen")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
         val p = repo.dao.plan(slot, "tactic")

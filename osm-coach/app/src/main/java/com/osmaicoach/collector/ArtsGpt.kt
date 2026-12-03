@@ -192,6 +192,7 @@ object ArtsGpt {
                 val res = when (m.result) { "V" -> "VITÓRIA"; "D" -> "DERROTA"; else -> "EMPATE" }
                 val j = repo.dao.plan(slot, "mr_R${m.round}")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
                 val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
+                val assistOf = HashMap<String, String>()
                 val goals = ArrayList<Triple<String?, String, Boolean?>>()
                 val evs = j?.optJSONArray("events")
                 if (evs != null) for (i in 0 until evs.length()) {
@@ -203,6 +204,7 @@ object ArtsGpt {
                     val ours = if (mineHome == null) null else (ev.contains("(casa)") == mineHome)
                     if (goals.any { it.first == min && it.third == ours && Txt.sim(Txt.key(it.second), Txt.key(who)) >= 0.6f }) continue
                     goals.add(Triple(min, who, ours))
+                    Regex("\\(assistência: ([^)]+)\\)").find(ev)?.groupValues?.get(1)?.let { assistOf[(min ?: "?") + "|" + who] = it }
                 }
                 val cap = mapOf<Boolean?, Int>(true to (m.scoreMine ?: 0), false to (m.scoreOpp ?: 0))
                 val used = HashMap<Boolean?, Int>()
@@ -218,7 +220,7 @@ object ArtsGpt {
                 val mineScore = m.scoreMine ?: 0; val oppScore = m.scoreOpp ?: 0
                 suspend fun goalText(g: Triple<String?, String, Boolean?>): String {
                     val r = runCatching { WorldOcr.realPlayer(ctx, slot, g.second) }.getOrNull()
-                    return (g.first?.let { mm -> "$mm' " } ?: "") + (r?.let { x -> x.fullName ?: x.name } ?: g.second)
+                    return (g.first?.let { mm -> "$mm' " } ?: "") + (r?.let { x -> x.fullName ?: x.name } ?: g.second) + (assistOf[(g.first ?: "?") + "|" + g.second]?.let { a2 -> " (assistência: $a2)" } ?: "")
                 }
                 suspend fun sideLine(list: List<Triple<String?, String, Boolean?>>, total: Int): String {
                     val parts = ArrayList<String>(); for (g in list) parts.add(goalText(g))
@@ -242,9 +244,8 @@ object ArtsGpt {
                 fun st(key: String, label: String): String? = statsObj?.optJSONArray(key)?.let { a -> if (a.length() >= 2) "$label: ${a.optString(mi)} × ${a.optString(1 - mi)}" else null }
                 val statLines = listOfNotNull(st("posse de bola", "Posse"), st("remates", "Remates"), st("precisao", "Precisão"), st("cantos", "Cantos"), st("faltas", "Faltas"), st("formacao", "Formação"))
                 if (statLines.isNotEmpty()) sb.append("Estatísticas do jogo ($team primeiro): ${statLines.joinToString("; ")}.\n")
-                val tip = j?.optString("tip")?.takeIf { it.isNotBlank() }; val adv = j?.optString("advice")?.takeIf { it.isNotBlank() }
-                if (tip != null || adv != null) sb.append("Comentário do analista do jogo (base da análise; não invente além disso): ${listOfNotNull(tip, adv).joinToString(" ")}\n")
-                sb.append("Análise na arte: foque no $team — o que fez de bom no jogo, o que poderia ter feito diferente e o que melhorar para o próximo (use SÓ as estatísticas e o comentário acima; sem inventar lances).\n")
+                j?.optString("mom")?.takeIf { it.isNotBlank() }?.let { sb.append("Homem do jogo (lido na tela do OSM): $it. Só ele recebe esse título.\n") }
+                sb.append("Análise na arte: foque no $team usando SÓ os números e fatos acima (placar, gols, minutos, estatísticas). NÃO use frases de comentarista nem diga COMO o gol saiu (falta, cabeça, pênalti, de fora da área), quem foi \"escolha certa\" ou \"brilhou\": isso não foi lido. Sugira melhoria só a partir das estatísticas (ex.: precisão baixa).\n")
                 sb.append("Escreva uma MANCHETE criativa e uma linha fina curtas, usando SÓ os fatos acima (nomes, minutos e placar exatos; não invente gols, lances, estádio ou público). Use os rostos reais dos goleadores citados. Inclua o escudo dos dois clubes e o placar bem visível.\n")
             }
             "NEWS" -> {
@@ -367,34 +368,25 @@ object ArtsGpt {
 
     /** Copia o texto e abre o link do ChatGPT (ou o app). Devolve a mensagem para o usuário. */
     // ------------------------------------------------------------------ envio direto ao app do ChatGPT e volta da imagem
-    private const val PEND = "gpt_pending"
     private const val CHATGPT_PKG = "com.openai.chatgpt"
 
     /** Texto completo para um chat NOVO (sem Projeto): instruções do guia + o pedido da arte. */
     fun fullText(prompt: String): String = GptGuide.INSTRUCTIONS + "\n\n" + prompt
 
-    /** Marca a arte [c] como a que está sendo feita no ChatGPT: a próxima imagem compartilhada com o OSM Coach vira essa arte (vale 6 h). */
-    fun markPending(ctx: Context, c: Arts.Cand) {
-        ctx.getSharedPreferences("arts", Context.MODE_PRIVATE).edit().putString(PEND,
-            JSONObject().put("id", c.id).put("slot", c.slot).put("kind", c.kind).put("title", c.title).put("key", c.key ?: JSONObject.NULL).put("at", System.currentTimeMillis()).toString()).apply()
-    }
-    fun pending(ctx: Context): Arts.Cand? = runCatching {
-        val o = JSONObject(ctx.getSharedPreferences("arts", Context.MODE_PRIVATE).getString(PEND, null) ?: return null)
-        if (System.currentTimeMillis() - o.optLong("at") > 6 * 3_600_000L) return null
-        Arts.Cand(o.getString("id"), o.getInt("slot"), o.getString("kind"), o.getString("title"), o.optLong("at"), o.optString("key").takeIf { it.isNotBlank() && it != "null" })
-    }.getOrNull()
-    fun clearPending(ctx: Context) { ctx.getSharedPreferences("arts", Context.MODE_PRIVATE).edit().remove(PEND).apply() }
-
     /**
      * Abre o app do ChatGPT com o pedido JÁ ESCRITO numa conversa nova (compartilhamento do Android): é só tocar em enviar. O pedido também fica copiado (reserva).
      * Sem o app do ChatGPT instalado, cai no jeito antigo (copia e abre o link/site).
      */
-    fun sendToApp(ctx: Context, prompt: String, c: Arts.Cand): String {
+    suspend fun sendToApp(ctx: Context, prompt: String, c: Arts.Cand): String {
         runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("prompt", fullText(prompt))) }
-        markPending(ctx, c)
+        // pedido por ARTE (slot, jogo, competição, rodada/fase): é ele que diz para onde a imagem volta
+        runCatching {
+            val tg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Arts.targetOf(Repo(ctx), c) }
+            ArtsRequests.add(ctx, ArtsRequests.Req(c.id, c.slot, c.kind, c.title, c.key, tg.matchKey, tg.comp, tg.round, tg.phase, tg.label, System.currentTimeMillis()))
+        }
         val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, fullText(prompt)).setPackage(CHATGPT_PKG).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val ok = runCatching { ctx.startActivity(share); true }.getOrDefault(false)
-        return if (ok) "ChatGPT aberto com o pedido pronto: toque em enviar. Quando a imagem sair, toque em Compartilhar › OSM Coach e ela vira esta arte."
+        return if (ok) "ChatGPT aberto com o pedido pronto: toque em enviar. Quando a imagem sair, toque em Compartilhar › OSM Coach. O pedido fica guardado por 48 h, mesmo se você fechar o app."
         else send(ctx, prompt)
     }
 
