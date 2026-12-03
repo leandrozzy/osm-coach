@@ -95,9 +95,24 @@ object ArtsVideo {
      */
     fun sendToFlow(ctx: Context, prompt: String): String {
         runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("prompt de vídeo", prompt)) }
+        // 1) app do Flow instalado (achado pelo nome no lançador); 2) link no navegador
+        val app = flowLaunchIntent(ctx)
+        if (app != null && runCatching { ctx.startActivity(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false))
+            return "Prompt do vídeo copiado. No app Flow, cole no campo de prompt e toque em gerar."
         val ok = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FLOW_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
-        return if (ok) "Prompt do vídeo copiado. No Flow, cole no campo de prompt e toque em gerar." else "Prompt do vídeo copiado, mas não consegui abrir o Flow. Abra labs.google/fx/tools/flow e cole."
+        return if (ok) "Prompt copiado, mas não achei o app Flow instalado: abri o site. Cole no campo de prompt e toque em gerar." else "Prompt do vídeo copiado, mas não consegui abrir o Flow. Abra o Flow e cole."
     }
+
+    /** Intent do app do Flow, se instalado: app do lançador cujo nome é "Flow" (ou "Google Flow"). */
+    internal fun flowLaunchIntent(ctx: Context): Intent? = runCatching {
+        val pm = ctx.packageManager
+        val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val hit = pm.queryIntentActivities(q, 0).firstOrNull {
+            val n = it.loadLabel(pm).toString().trim().lowercase()
+            n == "flow" || n == "google flow" || n == "flow by google"
+        } ?: return@runCatching null
+        pm.getLaunchIntentForPackage(hit.activityInfo.packageName)
+    }.getOrNull()
 
     // ------------------------------------------------------------------ utilidades de dados
 

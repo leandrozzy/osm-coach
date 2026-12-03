@@ -256,9 +256,12 @@ internal fun ArtsTab() {
                     var gptTick by remember(c.id) { mutableStateOf(0) }
                     val gdone = remember(c.id, gptTick) { ArtsGpt.isDone(ctx, c.id) }
                     val done = d.items.any { it.group == c.id } || gdone
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(c.title, fontSize = 13.5.sp, modifier = Modifier.weight(1f), maxLines = 2)
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(c.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 3)
                         TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { Arts.dismiss(Repo(ctx), listOf(c.id)) } } }, modifier = Modifier.height(36.dp)) { Text("✕", fontSize = 15.sp, color = C.MUTED) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
                                 busy = true; msg = "Gerando “${c.title}” com IA…"
@@ -268,18 +271,19 @@ internal fun ArtsTab() {
                                     busy = false
                                 }
                             },
-                            enabled = !done && !busy, modifier = Modifier.height(36.dp)
-                        ) { Text(if (done) (if (gdone) "✓ feita (ChatGPT)" else "✓ feita") else "Criar", fontSize = 12.5.sp) }
+                            enabled = !done && !busy, modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text(if (done) (if (gdone) "✓ ChatGPT" else "✓ feita") else "Criar", fontSize = 12.5.sp, maxLines = 1) }
                         OutlinedButton(
                             onClick = { scope.launch { val t = withContext(Dispatchers.IO) { runCatching { ArtsGpt.prompt(ctx, Repo(ctx), c) }.getOrNull() }
                                 msg = if (t == null) "Faltam dados lidos para montar o prompt desta arte." else { gptTick++; ArtsGpt.sendToApp(ctx, t, c) } } },
-                            modifier = Modifier.height(36.dp)
-                        ) { Text("ChatGPT", fontSize = 12.5.sp) }
+                            modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text("ChatGPT", fontSize = 12.5.sp, maxLines = 1) }
                         OutlinedButton(
                             onClick = { scope.launch { val b = withContext(Dispatchers.IO) { runCatching { ArtsVideo.build(ctx, Repo(ctx), c) }.getOrNull() }
                                 msg = if (b == null) "Faltam dados lidos para montar o vídeo desta arte." else ArtsVideo.sendToFlow(ctx, b.prompt) } },
-                            modifier = Modifier.height(36.dp)
-                        ) { Text("🎬 Vídeo no Flow", fontSize = 12.5.sp) }
+                            modifier = Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text("🎬 Flow", fontSize = 12.5.sp, maxLines = 1) }
+                    }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
