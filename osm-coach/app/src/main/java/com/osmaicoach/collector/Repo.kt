@@ -521,6 +521,13 @@ class Repo(private val ctx: Context) {
         for (p in dao.matchReports(slot)) moves.add(SeasonArchive.Move(p.kind, "old_" + tag + "_" + p.kind, p.json, p.at))
         for (p in dao.tacticLogs(slot)) if (p.kind.startsWith("tlog_R") || p.kind.startsWith("tlog_Q")) moves.add(SeasonArchive.Move(p.kind, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
         for (k in listOf("board", "season", "league", "lres", "lres2")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
+        // calendário da edição que acaba (jogos, placares, rivais) também fica no histórico
+        dao.matchesOf(slot).takeIf { it.isNotEmpty() }?.let { ms ->
+            val arr = org.json.JSONArray()
+            for (m in ms) arr.put(org.json.JSONObject().put("mkey", m.mkey).put("label", m.label).put("round", m.round ?: org.json.JSONObject.NULL).put("date", m.date ?: "").put("time", m.time ?: "")
+                .put("home", m.home ?: org.json.JSONObject.NULL).put("sm", m.scoreMine ?: org.json.JSONObject.NULL).put("so", m.scoreOpp ?: org.json.JSONObject.NULL).put("result", m.result ?: "").put("opp", m.opponent ?: ""))
+            moves.add(SeasonArchive.Move("calendar_snapshot_${tag}", "old_" + tag + "_matches", arr.toString(), now))
+        }
         SeasonArchive.archive(io, slot, moves)   // copia + confere + só então remove os originais (lança se algo não bate)
         clearCompetitionState(slot)
         dao.deleteMatches(slot)
@@ -1888,7 +1895,15 @@ class Repo(private val ctx: Context) {
             val rv = Txt.key(org.json.JSONObject(js).optString("rival"))
             oppName == null || rv.length < 3 || SlotMatcher.nameSim(rv, Txt.key(oppName)) >= 0.8
         } catch (e: Exception) { false }
-        val p = dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) }
+        // tipo da partida deste relatório (só quando o Calendário prova: Liga e Copa na mesma rodada/rival continuam ambíguos = sem guarda)
+        val rType: String? = run {
+            val ms = dao.matchesOf(slot).filter { it.round == round && oppName != null && SlotMatcher.nameSim(Txt.key(it.opponent.orEmpty()), Txt.key(oppName)) >= 0.8 }
+            val cup = ms.any { Fixtures.isCup(it) }; val lg = ms.any { !Fixtures.isCup(it) }
+            if (cup && !lg) MatchIdentity.COPA else if (lg && !cup) (if (fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha") MatchIdentity.BATALHA else MatchIdentity.LIGA) else null
+        }
+        fun typeOk(js: String) = rType == null || org.json.JSONObject(js).optString("mtype").let { it.isBlank() || it == rType }
+        val p = (dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) && typeOk(it.json) }
+            ?: rType?.let { dao.plan(slot, MatchIdentity.displacedKind(it, round))?.takeIf { x -> sameRival(x.json) } })
             ?: dao.tacticLogs(slot).filter { lp ->
                 val lj = try { org.json.JSONObject(lp.json) } catch (e: Exception) { null }
                 lj != null && lj.isNull("result") && lj.optInt("round", -99) in (round - 2)..round && oppName != null &&

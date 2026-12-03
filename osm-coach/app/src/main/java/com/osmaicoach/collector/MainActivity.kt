@@ -2207,13 +2207,17 @@ internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int)
                 Column(Modifier.weight(1f)) {
                     Text(t.title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(t.sub, fontSize = 13.sp, color = C.MUTED, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    data.slots.firstOrNull { it.slot == t.slot }?.let { sm ->
+                        Text(listOfNotNull(sm.title.takeIf { sm.known }, sm.rival?.let { "vs $it" }, sm.competition).joinToString(" • "), fontSize = 12.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 if (isBattle) { DsChip("⚔ Batalha", C.GOLD); Spacer(Modifier.width(6.dp)) }
                 DsChip("S${t.slot}", C.GOLD)
             }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 44.dp).clip(RoundedCornerShape(DS.RADIUS_CONTROL)).background(DS.ELEVATED).border(1.dp, tone.copy(alpha = 0.6f), RoundedCornerShape(DS.RADIUS_CONTROL)), contentAlignment = Alignment.Center) {
-                Text("Abrir →", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tone)
+                val sm = data.slots.firstOrNull { it.slot == t.slot }
+                Text((if (sm != null) TodayCards.actionFor(sm, t, now).label else "Abrir") + " →", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tone)
             }
         }
     }
@@ -2493,6 +2497,8 @@ internal fun TodayTab(onGoSettings: () -> Unit, onOpenSlot: (Int, Int) -> Unit) 
         KilledBanner(ctx, enabled, connected, batteryOk)
         if (!ready || !batteryOk || !hasKey) SetupBanner(ctx, enabled, connected, batteryOk, hasKey, onGoSettings)
 
+        NextGameHero(data.slots, selSlot, onOpenSlot)
+
         if (data.active) {
             Button(
                 onClick = {
@@ -2534,8 +2540,17 @@ internal fun TodayTab(onGoSettings: () -> Unit, onOpenSlot: (Int, Int) -> Unit) 
         if (msg.isNotBlank()) Text(msg, color = C.WARN, modifier = Modifier.padding(top = 8.dp))
         ProcessCard()
 
-        SlotTodayCards(data, onOpenSlot)
+        DsSection("Meus slots")
+        val sortedSlots = data.slots.sortedBy { sl -> sl.slot }
+        val soonest = sortedSlots.filter { it.nextAt != null && !it.ended && it.state == null }.minByOrNull { it.nextAt!! }?.slot
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // toque no slot = escolhe o que o Hoje mostra (jogo e prioridades dele); toque de novo volta ao geral. Abrir o slot: toque no card do jogo ou em "Detalhe dos slots".
+            for (s in sortedSlots) SlotTile(s, if (selSlot != null) s.slot == selSlot else s.slot == soonest, Modifier.weight(1f)) { selSlot = if (selSlot == s.slot) null else s.slot }
+        }
+        TodoCard(data, selSlot, onOpenSlot)
         NewsCard()
+        DsSection("Detalhe dos slots")
+        for (s in sortedSlots.filter { selSlot == null || it.slot == selSlot }) SlotCardV2(s, { onOpenSlot(s.slot, 0) }, { t -> onOpenSlot(s.slot, t) })
         AgendaCard(data)
         data.results?.let { ResultsCard(it) }
         data.accuracy?.let { AccuracyCard(it) }
@@ -3051,8 +3066,8 @@ internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
 
 /** Abas de decisão à vista (Pré-jogo, Tática, Resultado, Gráficos); o resto fica em "Mais". Os ids das abas não mudam (atalhos/notificações). */
 object SlotTabsLayout {
-    val PRIMARY = listOf(1, 4, 5, 9)
-    val MORE = listOf(0, 2, 3, 6, 7, 8)
+    val PRIMARY = listOf(0, 1, 2, 3, 4, 9)
+    val MORE = listOf(5, 6, 7, 8)
 }
 
 @Composable
@@ -3063,10 +3078,10 @@ internal fun SlotTabsMain(tab: Int, names: Map<Int, String>, onTab: (Int) -> Uni
     val inMore = tab in SlotTabsLayout.MORE
     SlotTabs(prim.map { names.getValue(it) } + (if (inMore) "Mais • ${names.getValue(tab)}" else if (more) "Mais ▴" else "Mais ▾"),
         if (tab in prim) prim.indexOf(tab) else prim.size, { pos -> if (pos < prim.size) onTab(prim[pos]) else more = !more },
-        listOf("swords", "target", "trophy", "chart", "dir"))
+        listOf("eye", "swords", "users", "cal", "target", "chart", "dir"))
     if (more) {
         val rest = SlotTabsLayout.MORE
-        SlotTabs(rest.map { names.getValue(it) }, rest.indexOf(tab), { pos -> onTab(rest[pos]) }, listOf("eye", "users", "cal", "clock", "dir", "dir"))
+        SlotTabs(rest.map { names.getValue(it) }, rest.indexOf(tab), { pos -> onTab(rest[pos]) }, listOf("trophy", "clock", "dir", "dir"))
     }
 }
 

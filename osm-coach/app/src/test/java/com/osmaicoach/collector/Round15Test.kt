@@ -225,7 +225,8 @@ class Round15Test {
 
     @Test fun slotTabsKeepAllIds() {
         assertEquals((0..9).toSet(), (SlotTabsLayout.PRIMARY + SlotTabsLayout.MORE).toSet())
-        assertEquals(listOf(1, 4, 5, 9), SlotTabsLayout.PRIMARY)
+        assertEquals(listOf(0, 1, 2, 3, 4, 9), SlotTabsLayout.PRIMARY)
+        assertEquals(listOf(5, 6, 7, 8), SlotTabsLayout.MORE)
     }
 
     @Test fun tacticDecisionKeepsReasonAndSplitsAlerts() {
