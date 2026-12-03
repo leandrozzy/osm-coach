@@ -275,6 +275,11 @@ internal fun ArtsTab() {
                                 msg = if (t == null) "Faltam dados lidos para montar o prompt desta arte." else { gptTick++; ArtsGpt.sendToApp(ctx, t, c) } } },
                             modifier = Modifier.height(36.dp)
                         ) { Text("ChatGPT", fontSize = 12.5.sp) }
+                        OutlinedButton(
+                            onClick = { scope.launch { val b = withContext(Dispatchers.IO) { runCatching { ArtsVideo.build(ctx, Repo(ctx), c) }.getOrNull() }
+                                msg = if (b == null) "Faltam dados lidos para montar o vídeo desta arte." else ArtsVideo.sendToFlow(ctx, b.prompt) } },
+                            modifier = Modifier.height(36.dp)
+                        ) { Text("🎬 Vídeo no Flow", fontSize = 12.5.sp) }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
