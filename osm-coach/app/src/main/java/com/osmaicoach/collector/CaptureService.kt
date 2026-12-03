@@ -292,10 +292,15 @@ class CaptureService : AccessibilityService() {
             TacticDecision.State.FALTA -> 0xFF39BDF8.toInt(); TacticDecision.State.SLOT_DESCONHECIDO -> 0xFFEF5350.toInt()
         }
         lv.addView(tv(v.state.label, col, 13f, true))
-        for (l in v.lines) lv.addView(if (l.startsWith("🚫")) tv(l, 0xFFFF5252.toInt(), 13.5f, true) else tv(l, 0xFFC3D3EE.toInt(), 12f))
-        for (c in v.changes) lv.addView(tv("• ${c.label}: ${c.read} → ${c.rec}", android.graphics.Color.WHITE, 13f))
+        for (l in TacticDecision.alertLines(v)) lv.addView(tv(l, 0xFFFF5252.toInt(), 13.5f, true))
+        for (c in v.changes) lv.addView(tv("• ${c.label}: ${c.read} → ${c.rec}", android.graphics.Color.WHITE, 13.5f, true))
+        v.reason?.takeIf { v.state == TacticDecision.State.AJUSTE || v.state == TacticDecision.State.MANTENHA }?.let { lv.addView(tv("Motivo: $it", 0xFFC3D3EE.toInt(), 12f)) }
         v.action?.let { lv.addView(tv("➜ $it", 0xFFB9F363.toInt(), 12.5f, true)) }
-        v.tableNote?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 11.5f)) }
+        if (v.state == TacticDecision.State.FALTA) TacticDecision.detailLines(v).firstOrNull()?.let { lv.addView(tv(it, 0xFFC3D3EE.toInt(), 12f)) }
+        if (showFullTable) {
+            for (l in TacticDecision.detailLines(v)) lv.addView(tv(l, 0xFFC3D3EE.toInt(), 12f))
+            v.tableNote?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 11.5f)) }
+        }
         if (showFullTable && v.table != null) for (r in v.table) {
             lv.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; setPadding((8 * dp).toInt(), (2 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
@@ -308,8 +313,9 @@ class CaptureService : AccessibilityService() {
         if (v.slot == null) {
             for (n in 1..4) btns.addView(chip("S$n", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { pickedSlot = n; refreshDecision() } }, lp())
         } else {
-            if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar tática" else "Ver tática completa", 0xFF1C2938.toInt(), dp).apply {
+            if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar detalhes" else "Ver detalhes", 0xFF1C2938.toInt(), dp).apply {
                 setOnClickListener { showFullTable = !showFullTable; refreshDecision() } }, lp())
+            btns.addView(chip("🔎 Ver jogos parecidos", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, v.chartFilter) } }, lp())
             btns.addView(chip("📈 Gráficos do slot", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, null) } }, lp())
         }
         lv.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(btns) })

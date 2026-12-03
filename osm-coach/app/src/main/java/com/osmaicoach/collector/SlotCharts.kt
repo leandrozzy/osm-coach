@@ -25,16 +25,19 @@ object SlotCharts {
 
     class Filter(
         val archived: Boolean = false, val mode: String? = null, val home: Boolean? = null, val humanOnly: Boolean = false,
-        val bucket: String? = null, val rivalFormation: String? = null, val rivalStyle: String? = null
+        val bucket: String? = null, val rivalFormation: String? = null, val rivalStyle: String? = null,
+        /** nome da competição/edição (só rótulo: os jogos mostrados são sempre os da edição atual do slot) */
+        val comp: String? = null
     ) {
-        fun active(): List<String> = listOfNotNull(if (archived) "edições anteriores" else null, mode, home?.let { if (it) "casa" else "fora" }, if (humanOnly) "humanos" else null, bucket, rivalFormation?.let { "rival $it" }, rivalStyle?.let { "estilo $it" })
+        fun active(): List<String> = listOfNotNull(if (archived) "edições anteriores" else "edição atual" + (comp?.let { " ($it)" } ?: ""), mode, home?.let { if (it) "casa" else "fora" }, if (humanOnly) "humanos" else null, bucket, rivalFormation?.let { "rival $it" }, rivalStyle?.let { "estilo $it" })
         companion object {
             /** Filtro vindo da bolha: só o que foi confirmado no confronto (nada é preenchido no chute). */
             fun fromJson(s: String?): Filter? {
                 val j = s?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
                 fun str(k: String) = if (j.has(k) && !j.isNull(k)) j.optString(k).takeIf { it.isNotBlank() } else null
                 return Filter(mode = str("mode"), home = if (j.has("home") && !j.isNull("home")) j.optBoolean("home") else null,
-                    humanOnly = j.optString("mode") == "Batalha", rivalFormation = str("rivalFormation"), rivalStyle = str("rivalStyle"))
+                    humanOnly = j.optString("mode") == "Batalha" || (j.has("human") && !j.isNull("human") && j.optBoolean("human")), bucket = str("bucket"),
+                    rivalFormation = str("rivalFormation"), rivalStyle = str("rivalStyle"), comp = str("comp"))
             }
         }
     }
@@ -61,8 +64,8 @@ object SlotCharts {
         val out = ArrayList<Game>()
         val usedLogs = HashSet<RawLog>()
         fun sameRival(a: String?, b: String?) = a != null && b != null && Txt.sim(Txt.key(a), Txt.key(b)) >= 0.8
-        fun game(key: String, round: Int?, rival: String?, mode: String, home: Boolean?, res: String?, gf: Int?, ga: Int?, log: JSONObject?, archived: Boolean, matchKey: String? = null): Game {
-            val applied = log != null && PlayedTactic.fullyConfirmed(log)
+        fun game(key: String, round: Int?, rival: String?, mode: String, home: Boolean?, res: String?, gf: Int?, ga: Int?, log: JSONObject?, archived: Boolean, matchKey: String? = null, linkOk: Boolean = true): Game {
+            val applied = log != null && linkOk && PlayedTactic.fullyConfirmed(log)
             val diff = log?.takeIf { it.has("myStrength") && !it.isNull("myStrength") && it.has("rivalStrength") && !it.isNull("rivalStrength") }?.let { it.optInt("myStrength") - it.optInt("rivalStrength") }
             return Game(key, round, rival, mode, home ?: log?.takeIf { it.has("home") && !it.isNull("home") }?.optBoolean("home"), log?.takeIf { it.has("human") && !it.isNull("human") }?.optBoolean("human"), res, gf, ga,
                 intOrNull(log, "myShots"), intOrNull(log, "oppShots"),
@@ -74,8 +77,8 @@ object SlotCharts {
         for (m in matches) {
             val cup = Fixtures.isCup(m)
             val mode = if (cup) "Copa" else if (slotMode == "Batalha") "Batalha" else "Liga"
-            val log = logs.firstOrNull { !it.archived && it !in usedLogs && it.json.optInt("round", -1) == (m.round ?: -2) && sameRival(it.json.optString("rival"), m.opponent) &&
-                (it.json.optBoolean("battle", false) == (mode == "Batalha")) }
+            // vínculo estrito (slot da lista + tipo + rodada + rival): log antigo ambíguo (Liga e Copa na mesma rodada/rival) NÃO vincula
+            val log = logs.firstOrNull { !it.archived && it !in usedLogs && MatchIdentity.link(it.json, m, matches, slotMode) == MatchIdentity.Link.CONFIRMED }
             log?.let { usedLogs.add(it) }
             out.add(game("m|${m.mkey}", m.round, m.opponent, mode, m.home, m.result?.takeIf { it in listOf("V", "E", "D") }, m.scoreMine, m.scoreOpp, log?.json, false, m.mkey))
         }
@@ -84,8 +87,9 @@ object SlotCharts {
             if (l in usedLogs) continue
             val j = l.json
             val res = j.optString("result").takeIf { it in listOf("V", "E", "D") }
-            val mode = if (j.has("battle") && !j.isNull("battle")) (if (j.optBoolean("battle")) "Batalha" else "Liga") else "Sem marca"
-            out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, mode, null, res, null, null, j, l.archived))
+            val mode = j.optString("mtype").takeIf { it.isNotBlank() } ?: if (j.has("battle") && !j.isNull("battle")) (if (j.optBoolean("battle")) "Batalha" else "Liga") else "Sem marca"
+            val amb = !l.archived && j.optString("mtype").isBlank() && matches.any { MatchIdentity.link(j, it, matches, slotMode) == MatchIdentity.Link.AMBIGUOUS }
+            out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, mode, null, res, null, null, j, l.archived, linkOk = !amb))
         }
         return out
     }

@@ -2493,7 +2493,6 @@ internal fun TodayTab(onGoSettings: () -> Unit, onOpenSlot: (Int, Int) -> Unit) 
         KilledBanner(ctx, enabled, connected, batteryOk)
         if (!ready || !batteryOk || !hasKey) SetupBanner(ctx, enabled, connected, batteryOk, hasKey, onGoSettings)
 
-        NextGameHero(data.slots, selSlot, onOpenSlot)
         if (data.active) {
             Button(
                 onClick = {
@@ -2535,17 +2534,8 @@ internal fun TodayTab(onGoSettings: () -> Unit, onOpenSlot: (Int, Int) -> Unit) 
         if (msg.isNotBlank()) Text(msg, color = C.WARN, modifier = Modifier.padding(top = 8.dp))
         ProcessCard()
 
-        DsSection("Meus slots")
-        val sortedSlots = data.slots.sortedBy { sl -> sl.slot }
-        val soonest = sortedSlots.filter { it.nextAt != null && !it.ended && it.state == null }.minByOrNull { it.nextAt!! }?.slot
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // toque no slot = escolhe o que o Hoje mostra (jogo e prioridades dele); toque de novo volta ao geral. Abrir o slot: toque no card do jogo ou em "Detalhe dos slots".
-            for (s in sortedSlots) SlotTile(s, if (selSlot != null) s.slot == selSlot else s.slot == soonest, Modifier.weight(1f)) { selSlot = if (selSlot == s.slot) null else s.slot }
-        }
-        TodoCard(data, selSlot, onOpenSlot)
+        SlotTodayCards(data, onOpenSlot)
         NewsCard()
-        DsSection("Detalhe dos slots")
-        for (s in sortedSlots.filter { selSlot == null || it.slot == selSlot }) SlotCardV2(s, { onOpenSlot(s.slot, 0) }, { t -> onOpenSlot(s.slot, t) })
         AgendaCard(data)
         data.results?.let { ResultsCard(it) }
         data.accuracy?.let { AccuracyCard(it) }
@@ -3034,7 +3024,7 @@ internal fun DirectorTab(onOpen: (Int, Int) -> Unit) {
 
 /** Abas do slot como pílulas com ícone: a ativa fica azul; a lista rola e leva a ativa para a vista. */
 @Composable
-internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit, iconNames: List<String?>? = null) {
     val icons = listOf("📋", "⚔", "👥", "📅", "⚡", "📊", "🧭", "📈", "🧠", "🎓")
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -3050,12 +3040,33 @@ internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
                     .clickable { onSelect(i) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tn = listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "chart", "dir").getOrNull(i)
+                val tn = (iconNames ?: listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "chart", "dir")).getOrNull(i)
                 if (tn != null) DsIcon(tn, 18.dp, if (on) DS.ON_LIME else C.MUTED) else Text(icons.getOrElse(i) { "•" }, fontSize = 14.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(t, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) DS.ON_LIME else C.MUTED, maxLines = 1)
             }
         }
+    }
+}
+
+/** Abas de decisão à vista (Pré-jogo, Tática, Resultado, Gráficos); o resto fica em "Mais". Os ids das abas não mudam (atalhos/notificações). */
+object SlotTabsLayout {
+    val PRIMARY = listOf(1, 4, 5, 9)
+    val MORE = listOf(0, 2, 3, 6, 7, 8)
+}
+
+@Composable
+internal fun SlotTabsMain(tab: Int, names: Map<Int, String>, onTab: (Int) -> Unit) {
+    var more by remember { mutableStateOf(tab in SlotTabsLayout.MORE) }
+    androidx.compose.runtime.LaunchedEffect(tab) { if (tab in SlotTabsLayout.MORE) more = true }
+    val prim = SlotTabsLayout.PRIMARY
+    val inMore = tab in SlotTabsLayout.MORE
+    SlotTabs(prim.map { names.getValue(it) } + (if (inMore) "Mais • ${names.getValue(tab)}" else if (more) "Mais ▴" else "Mais ▾"),
+        if (tab in prim) prim.indexOf(tab) else prim.size, { pos -> if (pos < prim.size) onTab(prim[pos]) else more = !more },
+        listOf("swords", "target", "trophy", "chart", "dir"))
+    if (more) {
+        val rest = SlotTabsLayout.MORE
+        SlotTabs(rest.map { names.getValue(it) }, rest.indexOf(tab), { pos -> onTab(rest[pos]) }, listOf("eye", "users", "cal", "clock", "dir", "dir"))
     }
 }
 
@@ -3091,6 +3102,8 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     FlagBadge(Flags.isoFromCompetition(known(data.fields, K.COMPETITION)), data.leagueRich, null, 22.dp, 16.dp)
                     Text("Slot $slot • " + (known(data.fields, K.COMPETITION) ?: if (data.ready) "competição não lida" else ""), color = C.MUTED, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (idle == null) Text("vs " + (known(data.fields, K.RIVAL_TEAM) ?: "adversário não lido") + (known(data.fields, K.ROUND)?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }?.let { " • rodada $it" } ?: ""),
+                    color = C.TEXT, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (idle == null) data.completeness?.let { c ->
                 Column(Modifier.padding(end = 8.dp), horizontalAlignment = Alignment.End) {
@@ -3100,7 +3113,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
             }
             OsmButton()
         }
-        if (idle == null) SlotTabs(tabs, order.indexOf(tab).coerceAtLeast(0)) { pos -> onTab(order[pos]) }
+        if (idle == null) SlotTabsMain(tab, names, onTab)
         if (!data.ready) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator(color = C.PRIMARY) }
             return@Column

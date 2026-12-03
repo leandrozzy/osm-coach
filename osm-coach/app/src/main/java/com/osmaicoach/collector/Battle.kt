@@ -71,6 +71,28 @@ object Battle {
     fun store(old: JSONObject?, p: Parsed, round: Int?, myTeam: String, now: Long): JSONObject {
         val root = old ?: JSONObject()
         val id = battleId(p.left, p.right)
+        // EDIÇÃO nova com as mesmas equipes: mesma jornada já guardada com placar oficial DIFERENTE, confirmado por 2 leituras iguais (uma só pode ser erro do OCR)
+        // → a edição antiga vai para "<id>#eN" (histórico) e a atual começa limpa; nunca mistura os agregados.
+        root.optJSONObject(id)?.let { cur0 ->
+            val ag = cur0.optJSONObject("agg")
+            val seen = if (round != null) ag?.optJSONObject(round.toString()) else null
+            if (seen != null) {
+                val flip0 = cur0.has("A") && Txt.key(cur0.optString("A")) != Txt.key(p.left)
+                val nA = if (flip0) p.aggR else p.aggL; val nB = if (flip0) p.aggL else p.aggR
+                if (seen.optInt("a") == nA && seen.optInt("b") == nB) cur0.remove("pendEd")
+                else {
+                    val pe = cur0.optJSONObject("pendEd")
+                    if (pe != null && pe.optInt("r") == round && pe.optInt("a") == nA && pe.optInt("b") == nB) {
+                        if (pe.optInt("n") + 1 >= 2) {
+                            var k = 1; while (root.has("$id#e$k")) k++
+                            cur0.remove("pendEd")
+                            root.put("$id#e$k", cur0)
+                            root.remove(id)
+                        } else pe.put("n", pe.optInt("n") + 1)
+                    } else cur0.put("pendEd", JSONObject().put("r", round).put("a", nA).put("b", nB).put("n", 1))
+                }
+            }
+        }
         val b = root.optJSONObject(id) ?: JSONObject().put("first", now).also { root.put(id, it) }
         // equipes em ordem estável da PRIMEIRA leitura: se a tela inverteu os lados, inverte os números junto
         val flipped = b.has("A") && Txt.key(b.optString("A")) != Txt.key(p.left)
@@ -110,7 +132,7 @@ object Battle {
 
     fun state(j: JSONObject?, battleKey: String?, myNick: String): State? {
         if (j == null) return null
-        val id = battleKey?.takeIf { j.has(it) } ?: j.keys().asSequence().maxByOrNull { j.getJSONObject(it).optLong("at") } ?: return null
+        val id = battleKey?.takeIf { j.has(it) } ?: j.keys().asSequence().filter { !it.contains('#') }.maxByOrNull { j.getJSONObject(it).optLong("at") } ?: return null
         val b = j.optJSONObject(id) ?: return null
         val aggs = b.optJSONObject("agg")
         val last = aggs?.keys()?.asSequence()?.mapNotNull { it.toIntOrNull() }?.maxOrNull()
@@ -148,5 +170,54 @@ object Battle {
         if (myDrawPts != null && myAgg + myDrawPts > oppAgg + oppRemainingMax) return "empate basta"
         if (myAgg + myRemainingMax > oppAgg) return if (myAgg <= oppAgg) "precisa vencer" else "depende dos outros jogos"
         return "depende dos outros jogos"
+    }
+}
+
+/**
+ * Cenários do MEU jogo na Batalha. Só afirma com dados CONFIRMADOS: placar oficial, regra de pontuação (vitória/empate/derrota) e o máximo de pontos
+ * que ainda podem somar os OUTROS jogos de cada lado (null = não lido). Sem isso: "Dados insuficientes" + lista exata do que falta.
+ * Não troca tática nenhuma; é só leitura da situação.
+ */
+object BattleScenario {
+    class Rule(val win: Int, val draw: Int, val loss: Int)
+    class Scenario(val result: String, val myFinal: Int, val oppFinal: Int, val verdict: String)
+    class Outcome(val insufficient: Boolean, val missing: List<String>, val scenarios: List<Scenario>, val headline: String, val conditions: List<String>)
+
+    /**
+     * myAgg/oppAgg = placar oficial; [rule] = pontos do MEU jogo (do meu lado) e do adversário no jogo = inverso;
+     * myOthersMax/oppOthersMax = pontos máximos ainda possíveis dos demais jogos (meu time / adversário).
+     */
+    fun analyze(myAgg: Int?, oppAgg: Int?, rule: Rule?, myPending: Int?, myOthersMax: Int?, oppOthersMax: Int?): Outcome {
+        val miss = ArrayList<String>()
+        if (myAgg == null || oppAgg == null) miss.add("placar oficial da batalha")
+        if (rule == null) miss.add("regra de pontuação confirmada")
+        if (myPending == null) miss.add("meu jogo pendente")
+        if (myOthersMax == null || oppOthersMax == null) miss.add("jogos pendentes dos demais")
+        if (miss.isNotEmpty() || myAgg == null || oppAgg == null || rule == null || myOthersMax == null || oppOthersMax == null)
+            return Outcome(true, miss, emptyList(), "Dados insuficientes", emptyList())
+        fun gain(r: String) = when (r) { "V" -> rule.win to rule.loss; "E" -> rule.draw to rule.draw; else -> rule.loss to rule.win }
+        val sc = ArrayList<Scenario>()
+        val conds = ArrayList<String>()
+        val verdicts = HashMap<String, String>()
+        for (r in listOf("V", "E", "D")) {
+            val (g, o) = gain(r)
+            val mf = myAgg + g; val of = oppAgg + o
+            val v = when {
+                mf > of + oppOthersMax -> "garantido"                      // ganha mesmo que os demais joguem contra
+                mf + myOthersMax < of -> "impossível"                        // perde mesmo que os demais ajudem
+                mf + myOthersMax == of -> "empata no máximo"
+                else -> "depende dos demais"
+            }
+            verdicts[r] = v
+            sc.add(Scenario(r, mf, of, v))
+            if (v == "depende dos demais") conds.add("${when (r) { "V" -> "Vitória"; "E" -> "Empate"; else -> "Derrota" }}: precisa de pelo menos ${maxOf(0, of - mf + 1)} ponto(s) dos demais jogos do meu time e o adversário não pode somar mais de ${maxOf(0, mf + myOthersMax - of).coerceAtMost(oppOthersMax)} nos dele")
+        }
+        val head = when {
+            verdicts["E"] == "garantido" -> "Empate basta"
+            verdicts["V"] == "garantido" && verdicts["E"] != "garantido" -> "Precisa vencer"
+            verdicts["V"] == "impossível" -> "Perdido: nem vencendo"
+            else -> "Depende de resultados de terceiros"
+        }
+        return Outcome(false, emptyList(), sc, head, conds)
     }
 }

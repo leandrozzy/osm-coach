@@ -189,7 +189,11 @@ internal fun BattleCard(slot: Int, d: SlotData) {
             Text("Rodada: ${if (st.mine != null) ca else st.contribA} × ${if (st.mine != null) cb else st.contribB} pts (${st.contribSource})", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         st.myRow?.let { Text("Meu jogo: ${it.name} • ${it.games} jogo(s) • ${it.pts} pts", fontSize = 13.sp) }
-        Text("Jogos pendentes: não lidos • sem regra de pontuação lida, não calculo \"empate basta\" nem \"precisa vencer\".", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        // Cenários: regra de pontuação e jogos pendentes dos demais ainda não são lidos pelo app → "Dados insuficientes" com o que falta (nunca chuta)
+        val myPending = d.matches.count { it.result == null && !Fixtures.isCup(it) }.takeIf { d.matches.isNotEmpty() }
+        val oc = BattleScenario.analyze(ma, oa, null, myPending, null, null)
+        Text("Cenários: ${oc.headline}" + if (oc.insufficient) " — falta: ${oc.missing.joinToString(", ")}." else "", fontSize = 12.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        Text("Não troco a tática sozinho no jogo.", fontSize = 11.5.sp, color = C.MUTED)
     }
 }
 

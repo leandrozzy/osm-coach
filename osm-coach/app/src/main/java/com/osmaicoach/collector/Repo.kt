@@ -1,5 +1,6 @@
 package com.osmaicoach.collector
 
+import androidx.room.withTransaction
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -424,8 +425,13 @@ class Repo(private val ctx: Context) {
             dao.putPlan(PlanEntity(slot, "compswitch", org.json.JSONObject().put("sig", sig).put("n", n).toString(), now))
             return false
         }
+        CoachDb.get(ctx).withTransaction { confirmSwitchTx(slot, clearClub, reason, now) }
+        return true
+    }
+
+    private suspend fun confirmSwitchTx(slot: Int, clearClub: Boolean, reason: String, now: Long) {
         dao.deletePlan(slot, "compswitch")
-        archiveSeason(slot, now, clearClub)
+        archiveSeasonTx(slot, now, clearClub)
         dao.deleteRivalFields(slot)
         dao.deleteRivalPlayers(slot)
         if (clearClub) {
@@ -434,7 +440,6 @@ class Repo(private val ctx: Context) {
         }
         learn(slot, "temporada", "Competição nova detectada ($reason): a anterior foi arquivada" + (if (clearClub) " e o elenco/dados do clube antigo saíram" else "") + "; o aprendizado das táticas continua.", now)
         Diag.log("S$slot: competição nova detectada ($reason)")
-        return true
     }
 
     /** A central mostra outro clube/competição/nº de rodadas neste slot: é uma competição nova (não só a rodada que avança). */
@@ -454,8 +459,20 @@ class Repo(private val ctx: Context) {
         if (!strong && !titleChanged) {
             val newDone = c.roundDone
             val oldDone = maxOf(f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0, Fixtures.lastDone(dao.matchesOf(c.slot), scoredRounds(c.slot)) ?: 0)
-            if (newDone != null && Fixtures.seasonRestarted(newDone, oldDone)) {
-                return if (confirmSwitch(c.slot, "HR$newDone|$oldDone", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 2)) 1 else 0
+            // reinício com o mesmo clube/liga: a rodada anterior fica como REFERÊNCIA até 2 leituras novas coerentes; leitura parcial/contraditória não arquiva
+            val cs = planJson(c.slot, "compswitch")
+            val prev = if (cs.has("hr")) SeasonArchive.TurnState(cs.optInt("ref"), cs.optJSONArray("hr")!!.let { a -> (0 until a.length()).map { a.optInt(it) } }) else null
+            val (turn, st) = SeasonArchive.turn(prev, newDone, oldDone)
+            when (turn) {
+                SeasonArchive.Turn.ARCHIVE -> {
+                    confirmSwitch(c.slot, "HR", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 1)
+                    return 1
+                }
+                SeasonArchive.Turn.WAIT -> {
+                    dao.putPlan(PlanEntity(c.slot, "compswitch", org.json.JSONObject().put("ref", st!!.oldDone).put("hr", org.json.JSONArray(st.reads)).toString(), now))
+                    return 0
+                }
+                SeasonArchive.Turn.IGNORE -> if (cs.has("hr")) dao.deletePlan(c.slot, "compswitch")
             }
         }
         if (!strong && !titleChanged) {
@@ -483,23 +500,34 @@ class Repo(private val ctx: Context) {
         dao.deleteRivalPlayers(slot)
     }
 
+    /**
+     * Virada de temporada TUDO-OU-NADA: primeiro COPIA o histórico (relatórios, táticas aplicadas, classificação, resultados da liga,
+     * diretoria, temporada) para `old_*`/`tlog_X…` e CONFERE a cópia lida de volta; só depois limpa o estado ativo. Tudo numa
+     * transação do Room: qualquer falha desfaz a virada inteira (a competição nunca fica pela metade).
+     * (Antes a classificação era apagada por `clearCompetitionState` ANTES de ser copiada.)
+     */
     private suspend fun archiveSeason(slot: Int, now: Long, clearClub: Boolean) {
+        CoachDb.get(ctx).withTransaction { archiveSeasonTx(slot, now, clearClub) }
+    }
+
+    private suspend fun archiveSeasonTx(slot: Int, now: Long, clearClub: Boolean) {
         val tag = "X" + (now / 1000)
+        val io = object : SeasonArchive.PlanIo {
+            override suspend fun read(slot: Int, kind: String) = dao.plan(slot, kind)
+            override suspend fun write(p: PlanEntity) = dao.putPlan(p)
+            override suspend fun remove(slot: Int, kind: String) = dao.deletePlan(slot, kind)
+        }
+        val moves = ArrayList<SeasonArchive.Move>()
+        for (p in dao.matchReports(slot)) moves.add(SeasonArchive.Move(p.kind, "old_" + tag + "_" + p.kind, p.json, p.at))
+        for (p in dao.tacticLogs(slot)) if (p.kind.startsWith("tlog_R") || p.kind.startsWith("tlog_Q")) moves.add(SeasonArchive.Move(p.kind, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
+        for (k in listOf("board", "season", "league", "lres", "lres2")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
+        SeasonArchive.archive(io, slot, moves)   // copia + confere + só então remove os originais (lança se algo não bate)
         clearCompetitionState(slot)
         dao.deleteMatches(slot)
         // competição nova = linha de base nova: semanas (valor do elenco) e livro de caixa do que acabou não valem
         dao.deletePlan(slot, "weekly"); dao.deletePlan(slot, "ledger")
         // as regras digitadas valiam só para a liga que acabou (mudam a cada liga nova)
         dao.deletePlan(slot, "rules")
-        for (p in dao.matchReports(slot)) {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_" + p.kind, p.json, p.at))
-            dao.deletePlan(slot, p.kind)
-        }
-        for (p in dao.tacticLogs(slot)) {
-            if (!p.kind.startsWith("tlog_R")) continue
-            dao.putPlan(PlanEntity(slot, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
-            dao.deletePlan(slot, p.kind)
-        }
         // a tática de um jogo que ainda vai acontecer, das primeiras jornadas, já é da competição nova: fica
         val keep = dao.plan(slot, "tactic")?.let { p ->
             runCatching { org.json.JSONObject(p.json) }.getOrNull()?.let { j ->
@@ -510,18 +538,6 @@ class Repo(private val ctx: Context) {
         if (!keep) dao.deletePlan(slot, "tactic")
         // conferência entre telas e mensagens da direção são da competição que acabou
         dao.deletePlan(slot, "evidence")
-        dao.plan(slot, "board")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_board", it.json, it.at))
-            dao.deletePlan(slot, "board")
-        }
-        dao.plan(slot, "season")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_season", it.json, it.at))
-            dao.deletePlan(slot, "season")
-        }
-        dao.plan(slot, "league")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_league", it.json, it.at))
-            dao.deletePlan(slot, "league")
-        }
         for (k in listOf(K.ROUND, K.ROUND_DONE, K.MATCH_AT, K.COMPETITION, K.COMP_TYPE, K.ROUND_TOTAL)) dao.deleteField(slot, k)
         // regras coladas, bandeira da liga e valor-base da meta eram DA liga que acabou: a nova tem as suas
         for (k in listOf("rules", "leagueflag", "valuebase")) dao.deletePlan(slot, k)
@@ -1976,46 +1992,7 @@ class Repo(private val ctx: Context) {
         }
         for (p in dao.matchReports(slot)) {
             val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { continue }
-            var dirty = false
-            j.optJSONObject("stats")?.let { st ->
-                for (k in st.keys().asSequence().toList()) {
-                    val a = st.optJSONArray(k) ?: continue
-                    if ((0 until a.length()).any { Overlay.polluted(a.optString(it)) }) {
-                        st.remove(k)
-                        dirty = true
-                    }
-                }
-            }
-            // gols falsos gravados pela leitura da lista de NOTAS (nota 4–9 virava minuto): saem uma vez; o Resultado relido traz os verdadeiros
-            if (j.optInt("evfix", 0) < 1) {
-                j.put("evfix", 1)
-                dirty = true
-                j.optJSONArray("events")?.let { a0 ->
-                    val keep0 = org.json.JSONArray()
-                    for (i in 0 until a0.length()) {
-                        val e0 = a0.optString(i)
-                        if (Regex("^(\\?|[4-9])' \\((casa|visitante)\\) gol de ").containsMatchIn(e0) && !e0.contains("pela lista")) continue
-                        keep0.put(e0)
-                    }
-                    j.put("events", keep0)
-                }
-            }
-            if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {
-                j.remove("mom")
-                dirty = true
-            }
-            for (side in listOf("rh", "ra", "events")) {
-                val a = j.optJSONArray(side) ?: continue
-                val keep = org.json.JSONArray()
-                for (i in 0 until a.length()) {
-                    val txt = a.optJSONArray(i)?.optString(0) ?: a.optString(i)
-                    if (Overlay.polluted(txt) || Txt.norm(txt).contains(" app ") || Regex("encerr?ar", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
-                        dirty = true
-                    } else keep.put(a.get(i))
-                }
-                j.put(side, keep)
-            }
-            if (dirty) dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
+            if (ReportClean.clean(j)) dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
         }
         for (m in dao.matchesOf(slot)) {
             val nk = m.opponentNick ?: continue
@@ -2577,5 +2554,78 @@ class Repo(private val ctx: Context) {
             Diag.lastError = "Limpeza: " + (e.message ?: e.javaClass.simpleName)
         }
         return removed
+    }
+}
+
+
+/**
+ * Limpeza de um relatório de jogo gravado: só tira texto de botão/painel do app (prova de origem: "App", "Encerrar", marcas do
+ * overlay). NUNCA apaga gol/lance por causa do minuto (a regra antiga "evfix" tirava 4'–9' e minuto ilegível e levava gols reais
+ * junto): a proteção contra nota de jogador virando minuto está no leitor (`Parsers.matchResult`). Evento de origem incerta fica.
+ * Devolve true se mudou algo.
+ */
+object ReportClean {
+    fun clean(j: org.json.JSONObject): Boolean {
+        var dirty = false
+        j.optJSONObject("stats")?.let { st ->
+            for (k in st.keys().asSequence().toList()) {
+                val a = st.optJSONArray(k) ?: continue
+                if ((0 until a.length()).any { Overlay.polluted(a.optString(it)) }) {
+                    st.remove(k)
+                    dirty = true
+                }
+            }
+        }
+        if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {
+            j.remove("mom")
+            dirty = true
+        }
+        for (side in listOf("rh", "ra", "events")) {
+            val a = j.optJSONArray(side) ?: continue
+            val keep = org.json.JSONArray()
+            var drop = false
+            for (i in 0 until a.length()) {
+                val txt = a.optJSONArray(i)?.optString(0) ?: a.optString(i)
+                if (Overlay.polluted(txt) || Txt.norm(txt).contains(" app ") || Regex("encerr?ar", RegexOption.IGNORE_CASE).containsMatchIn(txt)) drop = true
+                else keep.put(a.get(i))
+            }
+            if (drop) { j.put(side, keep); dirty = true }
+        }
+        return dirty
+    }
+}
+
+
+/** Cópia conferida do histórico antes de limpar o estado ativo (lógica pura: testável sem banco). */
+object SeasonArchive {
+    interface PlanIo {
+        suspend fun read(slot: Int, kind: String): PlanEntity?
+        suspend fun write(p: PlanEntity)
+        suspend fun remove(slot: Int, kind: String)
+    }
+    class Move(val from: String, val to: String, val json: String, val at: Long)
+
+    /** 1) copia tudo; 2) lê de volta e confere; 3) só então apaga os originais. Falha em 1 ou 2 não apaga NADA. */
+    suspend fun archive(io: PlanIo, slot: Int, moves: List<Move>) {
+        for (m in moves) io.write(PlanEntity(slot, m.to, m.json, m.at))
+        for (m in moves) {
+            val back = io.read(slot, m.to)
+            check(back != null && back.json == m.json) { "cópia do histórico não confere: ${m.to}" }
+        }
+        for (m in moves) io.remove(slot, m.from)
+    }
+
+    /** Decisão da virada "mesmo clube e mesma liga recomeçando". Referência (rodada antiga) fica até 2 leituras novas COERENTES. */
+    enum class Turn { WAIT, ARCHIVE, IGNORE }
+    class TurnState(val oldDone: Int, val reads: List<Int>)
+
+    fun turn(prev: TurnState?, newDone: Int?, oldDone: Int): Pair<Turn, TurnState?> {
+        // leitura ausente/parcial ou que NÃO parece reinício (rodada alta) = contraditória: não arquiva e zera a contagem
+        if (newDone == null || !Fixtures.seasonRestarted(newDone, oldDone)) return Turn.IGNORE to null
+        val p = if (prev != null && prev.oldDone == oldDone) prev else null
+        // coerente = a rodada nova nunca anda para trás entre leituras seguidas
+        if (p != null && newDone < p.reads.last()) return Turn.WAIT to TurnState(oldDone, listOf(newDone))
+        val reads = (p?.reads ?: emptyList()) + newDone
+        return if (reads.size >= 2) Turn.ARCHIVE to null else Turn.WAIT to TurnState(oldDone, reads)
     }
 }

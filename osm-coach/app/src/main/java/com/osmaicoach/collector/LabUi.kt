@@ -136,17 +136,24 @@ internal fun DecisionCard(slot: Int) {
     val ctx = LocalContext.current
     val v = rememberLoaded<TacticDecision.View?>(null, UiBus.version, "decision$slot") { runCatching { TacticDecision.load(Repo(ctx), slot) }.getOrNull() }
     if (v == null) return
-    var full by remember(slot) { mutableStateOf(true) }
+    var full by remember(slot) { mutableStateOf(false) }
     val col = when (v.state) { TacticDecision.State.MANTENHA -> C.OK; TacticDecision.State.AJUSTE -> C.GOLD; TacticDecision.State.FALTA -> C.INFO; TacticDecision.State.SLOT_DESCONHECIDO -> C.BAD }
     Panel {
         Text(v.title, fontWeight = FontWeight.Bold)
-        Text(v.state.label, color = col, fontWeight = FontWeight.ExtraBold)
-        for (l in v.lines) if (l.startsWith("🚫")) Text(l, color = C.BAD, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold) else Text(l, color = C.MUTED, fontSize = 12.5.sp)
-        for (c in v.changes) Text("• ${c.label}: ${c.read} → ${c.rec}", fontSize = 13.sp)
+        Text(v.state.label, color = col, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+        for (l in TacticDecision.alertLines(v)) Text(l, color = C.BAD, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+        // só o que muda: "atual → recomendado"
+        for (c in v.changes) Text("• ${c.label}: ${c.read} → ${c.rec}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        v.reason?.takeIf { v.state == TacticDecision.State.AJUSTE || v.state == TacticDecision.State.MANTENHA }?.let { Text("Motivo: $it", color = C.MUTED, fontSize = 12.5.sp) }
+        // falta leitura: a tela exata do OSM para abrir
         v.action?.let { Text("➜ $it", color = C.PRIMARY, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) }
-        v.tableNote?.let { Text(it, color = C.GOLD, fontSize = 11.5.sp) }
+        if (v.state == TacticDecision.State.FALTA) TacticDecision.detailLines(v).firstOrNull()?.let { Text(it, color = C.MUTED, fontSize = 12.5.sp) }
+        if (v.chartFilter != null && v.slot != null) Text("Ver jogos parecidos", color = C.INFO, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 6.dp).clickable { Route.chartFilter = v.chartFilter; Route.chartSlot = v.slot; Route.slot = v.slot; Route.tab = 9; Route.nonce++ })
         if (v.table != null) {
-            Text(if (full) "Ocultar tática completa" else "Ver tática completa", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { full = !full })
+            Text(if (full) "Ocultar detalhes" else "Ver detalhes (tática completa, previsão, Plano B)", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { full = !full })
+            if (full) for (d in TacticDecision.detailLines(v)) Text(d, color = C.MUTED, fontSize = 12.5.sp)
+            if (full) v.tableNote?.let { Text(it, color = C.GOLD, fontSize = 11.5.sp) }
             if (full) for (r in v.table) Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(r.label, color = C.MUTED, fontSize = 13.sp); Text(r.value, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }

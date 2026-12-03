@@ -19,7 +19,9 @@ object TacticDecision {
     class View(
         val state: State, val slot: Int?, val title: String, val lines: List<String>, val changes: List<Change>, val action: String?,
         /** há recomendação válida para ESTE confronto, consultável (mesmo sem comparação com o montado) */
-        val consultable: Boolean, val recomputing: Boolean, val table: List<HumanLab.Row>?, val tableNote: String?, val chartFilter: String?
+        val consultable: Boolean, val recomputing: Boolean, val table: List<HumanLab.Row>?, val tableNote: String?, val chartFilter: String?,
+        /** motivo principal da recomendação (1ª nota do plano que não é aviso nem chance); null = sem motivo registrado */
+        val reason: String? = null
     )
 
     class In(
@@ -30,6 +32,15 @@ object TacticDecision {
         /** regras da liga (digitadas no slot) em alerta: aparecem ANTES de tudo, em vermelho */
         val alerts: List<String> = emptyList()
     )
+
+    /** Motivo principal: 1ª nota do plano que não é aviso (⚠) nem a linha de chance. */
+    fun reasonOf(plan: JSONObject?): String? = plan?.optJSONArray("rationale")?.let { a ->
+        (0 until a.length()).map { a.optString(it).trim() }.firstOrNull { it.isNotBlank() && !it.startsWith("⚠") && !it.startsWith("Chance com esta") }
+    }
+
+    /** Linhas que ficam sempre à vista: alertas das regras (🚫). O resto (explicações) vai para "detalhes". */
+    fun alertLines(v: View): List<String> = v.lines.filter { it.startsWith("🚫") }
+    fun detailLines(v: View): List<String> = v.lines.filter { !it.startsWith("🚫") }
 
     fun sigOf(f: Map<String, StoredField>): String = SIG_KEYS.joinToString("|") { f[it]?.value.orEmpty() }
 
@@ -57,6 +68,9 @@ object TacticDecision {
         known(f, K.COMPETITION)?.let { j.put("comp", it) }
         when (f[K.COMP_TYPE]?.value) { "Batalha" -> j.put("mode", "Batalha"); "Copa" -> j.put("mode", "Copa"); "Liga" -> j.put("mode", "Liga") }
         known(f, K.HOME)?.let { j.put("home", it == "Casa") }
+        if (HumanLab.human(f).reliable) j.put("human", true)
+        val ms = known(f, K.MY_STRENGTH)?.toIntOrNull(); val rsr = known(f, K.RIVAL_STRENGTH)?.toIntOrNull()
+        if (ms != null && rsr != null) j.put("bucket", EngineLab.diffBucket(ms - rsr))
         if (readStateLabel == "atual") {
             known(f, K.RIVAL_FORMATION)?.let { j.put("rivalFormation", Formations.canonical(it) ?: it) }
             known(f, K.RIVAL_PLAN)?.let { Osm.style(it) }?.let { j.put("rivalStyle", it) }
@@ -80,7 +94,7 @@ object TacticDecision {
     fun decide(i: In): View {
         val v = decideCore(i)
         if (i.alerts.isEmpty()) return v
-        return View(v.state, v.slot, v.title, i.alerts + v.lines, v.changes, v.action, v.consultable, v.recomputing, v.table, v.tableNote, v.chartFilter)
+        return View(v.state, v.slot, v.title, i.alerts + v.lines, v.changes, v.action, v.consultable, v.recomputing, v.table, v.tableNote, v.chartFilter, v.reason)
     }
 
     private fun decideCore(i: In): View {
@@ -128,28 +142,28 @@ object TacticDecision {
         val note = if (recomputing) "Recomendação anterior: as leituras mudaram e a revisão ainda está sendo feita." else null
         if (recomputing) {
             lines.add(0, if (i.generating) "Recalculando com a leitura nova… (a tática abaixo ainda é a anterior)" else "Há leitura nova desde a última geração; a tática abaixo ainda é a anterior e ainda não foi revisada.")
-            return View(State.FALTA, slot, title, lines, emptyList(), null, true, true, HumanLab.table(t), note, filter)
+            return View(State.FALTA, slot, title, lines, emptyList(), null, true, true, HumanLab.table(t), note, filter, reasonOf(plan))
         }
         val rival = listOfNotNull(known(f, K.RIVAL_FORMATION), known(f, K.RIVAL_PLAN)).joinToString(" • ")
         return when {
             read.isEmpty() -> {
                 lines.add(0, "Recomendação pronta, mas ainda não comparada com o que está montado.")
-                View(State.FALTA, slot, title, lines, emptyList(), "Abra Tática no OSM para eu ler a configuração montada", true, false, HumanLab.table(t), "Ainda não comparada com a configuração montada.", filter)
+                View(State.FALTA, slot, title, lines, emptyList(), "Abra Tática no OSM para eu ler a configuração montada", true, false, HumanLab.table(t), "Ainda não comparada com a configuração montada.", filter, reasonOf(plan))
             }
             diffs.isNotEmpty() -> {
                 lines.add(0, "Ajuste ${diffs.size} campo(s): a configuração montada difere da recomendada.")
                 if (unknown.isNotEmpty()) lines.add("Ainda não li: ${unknown.joinToString(", ") { PlayedTactic.LABEL[it] ?: it }}.")
-                View(State.AJUSTE, slot, title, lines, diffs, if (unknown.isNotEmpty()) "Abra Tática para eu ler o resto" else null, true, false, HumanLab.table(t), null, filter)
+                View(State.AJUSTE, slot, title, lines, diffs, if (unknown.isNotEmpty()) "Abra Tática para eu ler o resto" else null, true, false, HumanLab.table(t), null, filter, reasonOf(plan))
             }
             unknown.isNotEmpty() -> {
                 lines.add(0, "O que li bate com a recomendação, mas falta ler: ${unknown.joinToString(", ") { PlayedTactic.LABEL[it] ?: it }}.")
-                View(State.FALTA, slot, title, lines, emptyList(), "Abra Tática para eu ler a configuração inteira", true, false, HumanLab.table(t), "Comparação parcial.", filter)
+                View(State.FALTA, slot, title, lines, emptyList(), "Abra Tática para eu ler a configuração inteira", true, false, HumanLab.table(t), "Comparação parcial.", filter, reasonOf(plan))
             }
             else -> {
                 lines.add(0, "A configuração montada já é a recomendada" + " (${rec.size} campos lidos neste jogo).")
                 i.rivalChange?.let { lines.add("O rival mudou ($it) e a recomendação continua adequada.") }
                 if (rival.isNotEmpty()) lines.add("Rival: $rival.")
-                View(State.MANTENHA, slot, title, lines, emptyList(), null, true, false, HumanLab.table(t), null, filter)
+                View(State.MANTENHA, slot, title, lines, emptyList(), null, true, false, HumanLab.table(t), null, filter, reasonOf(plan))
             }
         }
     }

@@ -897,7 +897,7 @@ object Director {
         repo.dao.deletePlan(slot, "rivalchange")
         val sp = simPlan(res2.tactic, res2.rows)
         val pp = WinModel.predict(base.copy(plan = sp, tacticRecord = record(hist, sp)))
-        repo.dao.putPlan(PlanEntity(slot, "tlog_R${round ?: 0}", logJson(res2.tactic, round, rival, inp, pp, base, f[K.RIVAL_NICK]?.value).toString(), now))
+        MatchIdentity.putTlog(repo, slot, round, MatchIdentity.stamp(logJson(res2.tactic, round, rival, inp, pp, base, f[K.RIVAL_NICK]?.value), slot, f, round, rival), now)
         // plano B para o painel "Por quê": a melhor simulação que difere da escolhida
         runCatching {
             val fin = res3.tactic
@@ -1416,7 +1416,7 @@ object Director {
         repo.dao.putPlan(PlanEntity(slot, "tactic", out.toString(), now))
         runCatching { EngineLab.freeze(repo, slot, pick.tactic, pick.rows, now) }
         repo.dao.deletePlan(slot, "rivalchange")
-        repo.dao.putPlan(PlanEntity(slot, "tlog_R${round ?: 0}", logJson(pick.tactic, round, rival, inp, pickProb, base, f[K.RIVAL_NICK]?.value, aiInfo).toString(), now))
+        MatchIdentity.putTlog(repo, slot, round, MatchIdentity.stamp(logJson(pick.tactic, round, rival, inp, pickProb, base, f[K.RIVAL_NICK]?.value, aiInfo), slot, f, round, rival), now)
         AiStatus.set("")
         return Outcome(true, out.toString(), null)
     }

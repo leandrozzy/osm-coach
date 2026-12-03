@@ -93,14 +93,24 @@ object ArtsVideo {
      * Copia o prompt e abre o Flow. O Flow NÃO documenta link/parâmetro que preencha o prompt (pesquisado 03/12), então o preenchimento é por colar:
      * nada de acessibilidade nem de login, e o botão de gerar fica com o usuário.
      */
+    /** Mensagem honesta: só diz "copiado" se a cópia funcionou; nunca diz que o prompt foi colado (quem cola é o usuário). */
+    fun flowMessage(copied: Boolean, opened: String?): String {
+        val where = when (opened) { "app" -> "o app Flow"; "web" -> "o Flow no navegador"; else -> null }
+        return when {
+            copied && where != null -> "Prompt copiado. Cole o prompt no Flow ($where abriu) e toque em gerar."
+            copied -> "Prompt copiado, mas não consegui abrir o Flow. Abra o Flow, cole o prompt e toque em gerar."
+            where != null -> "Abri $where, mas NÃO consegui copiar o prompt. Nada foi colado: tente de novo."
+            else -> "Não consegui copiar o prompt nem abrir o Flow."
+        }
+    }
+
     fun sendToFlow(ctx: Context, prompt: String): String {
-        runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("prompt de vídeo", prompt)) }
-        // 1) app do Flow instalado (achado pelo nome no lançador); 2) link no navegador
+        val copied = runCatching { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("prompt de vídeo", prompt)); true }.getOrDefault(false)
+        // 1) app do Flow instalado (achado pelo nome no lançador); 2) link no navegador. Não cola, não envia, não gera.
         val app = flowLaunchIntent(ctx)
-        if (app != null && runCatching { ctx.startActivity(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false))
-            return "Prompt do vídeo copiado. No app Flow, cole no campo de prompt e toque em gerar."
-        val ok = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FLOW_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
-        return if (ok) "Prompt copiado, mas não achei o app Flow instalado: abri o site. Cole no campo de prompt e toque em gerar." else "Prompt do vídeo copiado, mas não consegui abrir o Flow. Abra o Flow e cole."
+        if (app != null && runCatching { ctx.startActivity(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)) return flowMessage(copied, "app")
+        val web = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FLOW_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+        return flowMessage(copied, if (web) "web" else null)
     }
 
     /** Intent do app do Flow, se instalado: app do lançador cujo nome é "Flow" (ou "Google Flow"). */

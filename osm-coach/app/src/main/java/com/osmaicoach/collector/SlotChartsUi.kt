@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,8 @@ object SlotNav {
 @Composable
 internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     val ctx = LocalContext.current
+    var filter by remember(slot) { mutableStateOf(if (Route.chartSlot == slot) SlotCharts.Filter.fromJson(Route.chartFilter) else null) }
+    LaunchedEffect(slot) { if (Route.chartSlot == slot) { Route.chartFilter = null } }
     var all by remember(slot) { mutableStateOf(false) }
     var modeSel by remember(slot, all) { mutableStateOf<String?>(null) }
     val data = rememberLoaded<List<SlotCharts.Game>?>(null, UiBus.version, "bi$slot$all") {
@@ -49,10 +52,24 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     Title(if (all) "Gráficos — todos os slots" else "Gráficos — slot $slot")
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterPill("Este slot", !all) { all = false }
-        FilterPill("Todos os slots", all) { all = true }
+        FilterPill("Todos os slots", all) { all = true; filter = null }
     }
     if (data == null) { Text("Carregando…", color = C.MUTED); return }
-    val current = data.filter { !it.archived }
+    val current0 = data.filter { !it.archived }
+    // filtro vindo da bolha/aba Tática: vale só para este slot, abre na edição atual e NUNCA amplia sozinho
+    val active = filter
+    if (active != null) {
+        Panel {
+            PanelTitle("Filtro ativo (jogos parecidos)")
+            Text(active.active().joinToString(" • "), fontSize = 12.5.sp)
+            Text("Limpar filtro", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { filter = null })
+        }
+    }
+    val current = if (active != null) SlotCharts.apply(current0, active) else current0
+    if (active != null && current.none { it.result != null }) {
+        EmptyState("🔎", "Sem jogos com estes filtros", "Nenhum jogo lido bate com: " + active.active().joinToString(", ") + ". Não ampliei o recorte. Toque em \"Limpar filtro\" para ver tudo.")
+        return
+    }
     val modes = current.filter { it.result != null }.map { it.mode }.distinct()
     val mode = modeSel?.takeIf { it in modes } ?: SlotBi.mainMode(current)
     if (mode == null) { EmptyState("📈", "Ainda sem partidas lidas", "Os gráficos aparecem sozinhos quando o app lê o Calendário/Resultados dos jogos. Nada precisa ser configurado."); return }
@@ -60,6 +77,7 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
         for (m in modes) FilterPill("$m (${current.count { it.mode == m && it.result != null }})", m == mode) { modeSel = m }
     }
     val g = current.filter { it.mode == mode }
+    DecisionPanel(g, mode, onOpenResult)
     val k = SlotBi.kpi(g)
     Text("Temporada atual • $mode" + (if (modes.size > 1) " (Liga, Copa e Batalha nunca são somadas)" else ""), color = C.MUTED, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
 
@@ -205,5 +223,33 @@ private fun ShotBar(label: String, value: Int, frac: Float, color: androidx.comp
             if (frac > 0f) Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(color))
         }
         Text("$value", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
+    }
+}
+
+
+/** Abertura da aba: o que decide a próxima partida (só humanos, só o lido). */
+@Composable
+private fun DecisionPanel(g: List<SlotCharts.Game>, mode: String, onOpenResult: (SlotCharts.Game) -> Unit) {
+    val hp = SlotDecision.humanPpg(g)
+    val sh = SlotDecision.shots(g)
+    Panel {
+        PanelTitle("Para decidir a próxima partida")
+        if (hp.n == 0) Text("Pontos por jogo contra humanos: sem jogos com humano confirmado neste recorte.", color = C.MUTED, fontSize = 12.5.sp)
+        else Text("Contra humanos: ${"%.2f".format(hp.ppg).replace('.', ',')} pts/jogo • ${hp.w}V ${hp.e}E ${hp.d}D • ${hp.n} jogo(s) • ${hp.period} • $mode, edição atual" +
+            if (hp.n < SlotDecision.MIN_EACH) " — amostra pequena, não conclui nada" else "", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        if (sh.n == 0) Text("Saldo de finalizações: Sem leitura dos dois lados" + (if (sh.missing > 0) " (${sh.missing} jogo(s))" else "") + ". Gols não substituem finalizações.", color = C.MUTED, fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
+        else Text("Saldo de finalizações: ${if (sh.balance > 0) "+" else ""}${sh.balance} (${sh.forSum}×${sh.againstSum}) em ${sh.n} jogo(s) com os dois lados lidos" + (if (sh.missing > 0) "; ${sh.missing} sem leitura" else "") + ".", fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
+        val ev = SlotDecision.sliderEvidence(g)
+        if (ev.isNotEmpty()) for (e in ev.take(3)) Text("📊 " + e.text(), fontSize = 12.sp, color = C.GOLD, modifier = Modifier.padding(top = 4.dp))
+        else Text("Ajuste de slider: dados insuficientes (precisa de 3+ jogos humanos confirmados de cada lado, mudando só um slider). Nenhuma mudança sugerida.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 4.dp))
+        val last = g.filter { it.result != null && it.round != null }.maxByOrNull { it.round!! }
+        val cc = SlotDecision.conclusion(g, last)
+        Text("Depois do último jogo", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        for (l in cc.lines) Text(l, fontSize = 12.5.sp)
+        if (cc.missing.isNotEmpty()) Text("Não lido: " + cc.missing.joinToString("; "), color = C.GOLD, fontSize = 12.sp)
+        val cmp = SlotDecision.comparable(g)
+        Text("Jogos comparáveis (${cmp.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        for (x in cmp.take(8)) Text("J${x.round ?: "?"} vs ${x.rival ?: "?"} • ${x.result}" + (if (x.gf != null && x.ga != null) " ${x.gf}×${x.ga}" else "") + (if (x.human == true) " • humano" else "") + (x.tactic?.let { " • $it" } ?: ""),
+            fontSize = 12.sp, modifier = Modifier.fillMaxWidth().clickable { onOpenResult(x) }.padding(vertical = 3.dp))
     }
 }
