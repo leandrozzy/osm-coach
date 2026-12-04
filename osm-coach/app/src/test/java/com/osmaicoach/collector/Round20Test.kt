@@ -30,9 +30,9 @@ class Round20Test {
         l.add(Clubs.Club("c91", "Uzm Vs Iri", ArrayList(), 3, false, linkedSetOf("classificacao"), 1L))
         val nomes = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro")
         nomes.forEach { Clubs.learn(l, it, "carrossel", true, 2L); Clubs.learn(l, it, "carrossel", true, 3L) }
-        val gone = Clubs.prune(l)
+        val gone = Clubs.prune(l, 8)
         assertEquals(setOf("OGO1ɔ7 Uzm", "Uzm Vs Iri"), gone.toSet())
-        assertEquals(8, l.size); assertTrue(Clubs.carouselActive(l))
+        assertEquals(8, l.size); assertTrue(Clubs.carouselActive(l, 8))
     }
 
     @Test fun trustedRelearnDoesNotRewritePlan() {
@@ -152,7 +152,7 @@ class Round20Test {
         l.add(Clubs.Club("c80", "Waldhof Centro", ArrayList(), 3, false, linkedSetOf("calendario", "classificacao"), 1L))   // 2 fontes: fica
         l.add(Clubs.Club("c81", "Lixo Calendario", ArrayList(), 2, true, linkedSetOf("calendario"), 1L))                    // 1 fonte: sai
         l.add(Clubs.Club("c82", "VfB Stuttgart I|", ArrayList(), 3, false, linkedSetOf("carrossel", "classificacao"), 1L))
-        val gone = Clubs.prune(l)
+        val gone = Clubs.prune(l, 8)
         assertEquals(listOf("Lixo Calendario"), gone)
         assertTrue(l.any { it.name == "VfB Stuttgart II" }); assertTrue(l.any { it.name == "Waldhof Centro" })
         assertEquals("TSG 1899 Hoffenheim II", Clubs.clean("TSG 1899 Hoffenheim l"))

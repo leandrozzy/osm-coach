@@ -56,7 +56,14 @@ object Clubs {
         l.firstOrNull { c -> same(c.name, name) || c.aliases.any { same(it, name) } }
 
     fun confirmed(l: List<Club>): List<Club> = l.filter { it.trusted || it.seen >= SEEN_CONFIRM }
-    fun active(l: List<Club>): Boolean = carouselActive(l) || confirmed(l).size >= ACTIVE_MIN
+    fun active(l: List<Club>, exp: Int?): Boolean = carouselActive(l, exp)
+
+    /** Nº de clubes da liga pelo total de rodadas (38 rodadas = 20 clubes); sem liga normal (Copa/Batalha/desconhecido) = null: a lista nunca fecha. */
+    fun expected(f: Map<String, StoredField>): Int? {
+        if (f[K.COMP_TYPE]?.value == "Batalha") return null
+        val t = f[K.ROUND_TOTAL]?.value?.filter { it.isDigit() }?.toIntOrNull() ?: return null
+        return if (t in 14..78 && t % 2 == 0) t / 2 + 1 else null
+    }
 
     /** Numeral do time reserva lido com ruído ("Sturm Graz Il", "Rapid Wien I|"): vira II. Um "I" sozinho fica. */
     fun clean(n: String): String {
@@ -108,7 +115,7 @@ object Clubs {
     }
 
     /** O carrossel de clubes do Calendário já tem clubes suficientes: é a lista oficial da competição. */
-    fun carouselActive(l: List<Club>): Boolean = carouselClubs(l).size >= ACTIVE_MIN
+    fun carouselActive(l: List<Club>, exp: Int?): Boolean = exp != null && exp >= ACTIVE_MIN && l.count { ("carrossel" in it.src && it.votes.values.sum() >= 2) || it.src.size >= 2 } >= exp
 
     /** Clube do carrossel lido ≥2 vezes ou confirmado por outra fonte (Calendário/Classificação): um nome lido UMA vez só ("r Kickers" cortado na borda, apelido) não conta. */
     fun carouselClubs(l: List<Club>): List<Club> = l.filter { "carrossel" in it.src && (it.votes.values.sum() >= 2 || it.src.size >= 2) }
@@ -118,11 +125,11 @@ object Clubs {
      * sem ela, saem os que não são confiáveis, foram vistos <3 vezes e têm cara de lixo. Nunca apaga clube válido.
      * Devolve os nomes removidos (para o log).
      */
-    fun prune(l: MutableList<Club>): List<String> {
+    fun prune(l: MutableList<Club>, exp: Int? = null): List<String> {
         val gone = ArrayList<String>()
         // nomes antigos com numeral sujo ("Stuttgart I|", "Hoffenheim l") são regravados limpos
         for (c in l) { val n = clean(c.name); if (n != c.name) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n } }
-        val closed = carouselActive(l)
+        val closed = carouselActive(l, exp)
         val it = l.iterator()
         while (it.hasNext()) {
             val c = it.next()
@@ -130,7 +137,8 @@ object Clubs {
             val confirmedCar = "carrossel" in c.src && (c.votes.values.sum() >= 2 || c.src.size >= 2)
             val nickOfOther = l.any { o -> o !== c && o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(c.name)) >= 0.85 } == true }
             // com a lista do carrossel fechada: só fica quem o carrossel confirmou ou quem ≥2 fontes distintas confirmam (uma fonte só = ARY, "i OI!", "Uzm Vs Iri")
-            val drop = junk(c.name) || junkLike(c.name) || nickOfOther || (closed && !confirmedCar && sources < 2)
+            // conservador: clube visto por ≥2 fontes nunca sai por parecer apelido; a regra da lista fechada só vale com o total de clubes da liga já completo
+            val drop = junk(c.name) || junkLike(c.name) || (nickOfOther && c.src.size < 2) || (closed && l.size > exp!! && !confirmedCar && sources < 2)
             if (drop) { gone.add(c.name); it.remove() }
         }
         // grafias que ficaram iguais depois de limpar viram um clube só
@@ -152,7 +160,7 @@ object Clubs {
         fun above(ln: OcrLine) = cand.any { it !== ln && abs(it.xc - ln.xc) <= 0.045f && ln.yc - it.yc in 0.02f..0.07f }
         val names = cand.filter { !above(it) }
         val groups = ArrayList<MutableList<OcrLine>>()
-        for (ln in names.sortedBy { it.yc }) { val g = groups.lastOrNull(); if (g != null && ln.yc - g.first().yc <= 0.02f) g.add(ln) else groups.add(arrayListOf(ln)) }
+        for (ln in names.sortedBy { it.yc }) { val g = groups.lastOrNull(); if (g != null && ln.yc - g.last().yc <= 0.035f) g.add(ln) else groups.add(arrayListOf(ln)) }
         val row = groups.maxByOrNull { it.size }?.takeIf { it.size >= 2 } ?: return emptyList()
         val out = ArrayList<Entry>()
         for (ln in row.sortedBy { it.xc }) {
@@ -168,8 +176,8 @@ object Clubs {
     fun canon(l: List<Club>, name: String): String? = find(l, name)?.name
 
     /** Linhas da tabela: grafia canônica; com a lista fechada, linha de clube desconhecido sai; repetidas pelo mesmo clube ficam só com a mais recente. */
-    fun fixRows(l: List<Club>, rows: List<League.Row>): List<League.Row> {
-        val act = active(l)
+    fun fixRows(l: List<Club>, rows: List<League.Row>, exp: Int? = null): List<League.Row> {
+        val act = active(l, exp)
         val out = LinkedHashMap<String, League.Row>()
         for (r in rows) {
             if (junk(r.club)) continue

@@ -47,11 +47,11 @@ object League {
     private val RX_GOALS = Regex("^(\\d{1,3})\\s*[-–—]\\s*(\\d{1,3})$")
 
     /** Linhas da tela (rolagem parcial): cada uma começa pelo número da posição à esquerda. */
-    fun read(o: OcrResult, myTeam: String? = null): Pair<String, List<Row>>? {
+    fun read(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null): Pair<String, List<Row>>? {
         val standings = isStandingsScreen(o)
         val values = !standings && isValues(o.fullText)
         if (!standings && !values) return null
-        if (standings) return readStandings(o, myTeam)?.let { Pair("st", it) }
+        if (standings) return readStandings(o, myTeam, nickClub)?.let { Pair("st", it) }
         val ranks = o.tokens.filter { it.xc < 0.06f && it.yc > 0.25f && (intOf(it.text) ?: 0) in 1..40 }.sortedBy { it.yc }
         val out = ArrayList<Row>()
         for (r in ranks) {
@@ -150,7 +150,7 @@ object League {
         return null
     }
 
-    fun readStandings(o: OcrResult, myTeam: String? = null): List<Row>? {
+    fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null): List<Row>? {
         // só linhas INTEIRAS: a primeira/última do scroll aparecem cortadas na borda (prints de 25/11: a 8ª linha de cada rolagem) e o OCR lê um pedaço das letras ("Cantoe", "Dartini Tirar")
         val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>(); val nicks = HashMap<OcrLine, OcrLine>()
@@ -207,6 +207,8 @@ object League {
             val mineNick = Txt.sim(Txt.key(r.name.text), Txt.key(MY_NICK)) >= 0.75
             val club = when {
                 mineNick && myTeam != null -> myTeam
+                // o OCR perdeu o nome mas o apelido bate com o treinador de um clube do cadastro (carrossel): o clube é esse
+                nickOnly && nickClub?.invoke(r.name.text.trim()) != null -> nickClub.invoke(r.name.text.trim())!!
                 nickOnly -> { runCatching { Diag.log("Classificação: linha sem nome de clube (só o apelido '${r.name.text.trim()}') descartada, posição $rank") }; continue }   // apelido de treinador nunca vira clube
                 else -> fixNumeral(r.name.text.trim())
             }.takeIf { it.length >= 3 } ?: continue

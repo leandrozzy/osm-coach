@@ -31,10 +31,10 @@ class Round19Test {
     @Test fun closedRegistryDropsInventedClubsAndRenamesVariants() {
         val l = ArrayList<Clubs.Club>()
         val nomes = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro", "Inter Praia")
-        nomes.forEach { Clubs.learn(l, it, "calendario", true, 1L) }
-        assertTrue(Clubs.active(l))
+        nomes.forEach { Clubs.learn(l, it, "calendario", true, 1L); Clubs.learn(l, it, "classificacao", false, 1L) }
+        assertTrue(Clubs.active(l, 9))
         val rows = listOf(r(1, "Atlas Norte", 10, 7, 1, 2, 22), r(2, "Borussia Leste |", 10, 6, 1, 3, 19), r(3, "V Nova gerada pela simulação", 10, 5, 0, 5, 15))
-        val fixed = Clubs.fixRows(l, rows)
+        val fixed = Clubs.fixRows(l, rows, 9)
         assertEquals(listOf("Atlas Norte", "Borussia Leste"), fixed.map { it.club })
     }
 

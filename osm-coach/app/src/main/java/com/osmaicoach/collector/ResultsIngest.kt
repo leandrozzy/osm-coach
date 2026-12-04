@@ -38,7 +38,7 @@ object ResultsIngest {
         val reg = registry(repo, slot, f)
         val out = ArrayList<String>()
         // lista do carrossel fechada: SÓ o cadastro (a tabela da Classificação gravada pode ter nome de treinador/lixo de leituras antigas)
-        if (Clubs.carouselActive(reg)) return reg.map { it.name }.distinctBy { Txt.key(it) }
+        if (Clubs.carouselActive(reg, Clubs.expected(f))) return reg.map { it.name }.distinctBy { Txt.key(it) }
         Clubs.confirmed(reg).forEach { out.add(it.name) }
         League.table(plan(repo, slot, "league"), "st").forEach { r -> if (!Clubs.junk(r.club)) out.add(Clubs.canon(reg, r.club) ?: r.club) }
         return out.distinctBy { Txt.key(it) }.fold(ArrayList<String>()) { acc, n -> if (acc.none { Clubs.same(it, n) }) acc.add(n); acc }
@@ -53,7 +53,7 @@ object ResultsIngest {
         // fontes do cadastro: meu time e os cartões do Calendário (+ o carrossel, em `carousel`); o título do Hub e o "rival" do Pré-jogo trazem texto de jogador/banner e NÃO entram
         listOf(K.TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { Clubs.learn(reg, it, "time", true, now) } }
         runCatching { repo.dao.matchesOf(slot).forEach { m -> Fixtures.opponent(m)?.let { Clubs.learn(reg, it, "calendario", true, now) } } }
-        Clubs.prune(reg).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro (não são clubes da competição): ${it.joinToString(", ")}") }
+        Clubs.prune(reg, Clubs.expected(f)).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro (não são clubes da competição): ${it.joinToString(", ")}") }
         val after = Clubs.toJson(reg).toString()
         if (old == null || after != before) repo.dao.putPlan(PlanEntity(slot, "clubs", after, now))
         return reg
@@ -68,7 +68,7 @@ object ResultsIngest {
         val before = Clubs.toJson(reg).toString()
         var n = 0
         for (e in entries) if (Clubs.learn(reg, e.name, "carrossel", true, now, e.nick) != null) n++
-        Clubs.prune(reg).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro: ${it.joinToString(", ")}") }
+        Clubs.prune(reg, Clubs.expected(f)).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro: ${it.joinToString(", ")}") }
         val after = Clubs.toJson(reg).toString()
         if (after != before) repo.dao.putPlan(PlanEntity(slot, "clubs", after, now))
         val total = reg.count { "carrossel" in it.src }
@@ -79,26 +79,30 @@ object ResultsIngest {
     /** Limpa o que já estava gravado (jogos de resultados e a jogar) com a lista oficial de clubes; só regrava se mudou. */
     suspend fun cleanStored(repo: Repo, slot: Int, f: Map<String, StoredField>, now: Long) {
         val reg = registry(repo, slot, f)
-        if (!Clubs.carouselActive(reg)) return
+        if (!Clubs.carouselActive(reg, Clubs.expected(f))) return
         val canon = knownClubs(repo, slot, f)
         for (kind in listOf("lres2", "lfix")) {
             val done = f[K.ROUND_DONE]?.value?.filter { it.isDigit() }?.toIntOrNull()
-            val r = LeagueResults.purge(plan(repo, slot, kind), canon, done, canon.size.takeIf { it >= 8 }?.div(2)) ?: continue
+            val r = LeagueResults.purge(plan(repo, slot, kind), canon, done, Clubs.expected(f)?.div(2)) ?: continue
             repo.dao.putPlan(PlanEntity(slot, kind, r.first.toString(), now))
             Diag.log("Limpeza S$slot ($kind): ${r.second} jogo(s) removido(s) do que já estava gravado (não eram clubes da competição ou repetidos)")
         }
     }
 
     /** Troca o nome lido pelo nome conhecido; com a lista de clubes completa (≥8), descarta o que não é clube dela (ex.: "Casa", "35/45 PONTOS"). */
-    internal fun clean(g: LeagueResults.Game, canon: List<String>): LeagueResults.Game? {
+    internal fun clean(g: LeagueResults.Game, canon: List<String>, strict: Boolean = false): LeagueResults.Game? {
         if (LeagueResults.junkName(g.home) || LeagueResults.junkName(g.away)) return null
-        if (canon.size < 8) return g
-        val h = LeagueResults.knownClub(g.home, canon) ?: return null
-        val a = LeagueResults.knownClub(g.away, canon) ?: return null
-        return if (h == a) null else g.copy(home = h, away = a)
+        if (canon.size < 8 && !strict) return g
+        val h = LeagueResults.knownClub(g.home, canon)
+        val a = LeagueResults.knownClub(g.away, canon)
+        // lista fechada: os dois clubes precisam ser conhecidos; senão basta UM conhecido e o outro com cara de nome (banner "5ANNEsAR" vem sem nenhum conhecido)
+        if (strict) { if (h == null || a == null) return null }
+        else if ((h == null && a == null) || (h == null && Clubs.junkLike(g.home)) || (a == null && Clubs.junkLike(g.away))) return null
+        val hh = h ?: g.home; val aa = a ?: g.away
+        return if (hh == aa) null else g.copy(home = hh, away = aa)
     }
-    internal fun cleanPair(p: Pair<String, String>, canon: List<String>): Pair<String, String>? =
-        clean(LeagueResults.Game(p.first, p.second, 0, 0), canon)?.let { Pair(it.home, it.away) }
+    internal fun cleanPair(p: Pair<String, String>, canon: List<String>, strict: Boolean = false): Pair<String, String>? =
+        clean(LeagueResults.Game(p.first, p.second, 0, 0), canon, strict)?.let { Pair(it.home, it.away) }
 
     /** Copa: guardada à parte (chave "copa|…", "jornada" = fase 1..5), nunca misturada com as rodadas da liga. */
     private suspend fun cupStore(repo: Repo, slot: Int, f: Map<String, StoredField>, cup: LeagueResults.CupParsed, now: Long) {
@@ -106,7 +110,7 @@ object ResultsIngest {
         val canon = knownClubs(repo, slot, f)
         var root = plan(repo, slot, "lres2"); var added = 0; var kept = 0
         for ((phase, games) in cup.games.groupBy({ it.first }, { it.second })) {
-            val ok = games.mapNotNull { clean(it, canon) }; kept += ok.size
+            val ok = games.mapNotNull { clean(it, canon, Clubs.carouselActive(registry(repo, slot, f), Clubs.expected(f))) }; kept += ok.size
             if (ok.isEmpty()) continue
             val (j, n) = LeagueResults.store(root, "copa|$comp", phase, ok, canon, now); root = j; added += n
         }
@@ -141,14 +145,15 @@ object ResultsIngest {
         runCatching { cleanStored(repo, slot, f, now) }
         val canon = knownClubs(repo, slot, f)
         // copa e jogos a jogar: só clubes conhecidos (os clubes não mudam na temporada); liga: só troca pelo nome conhecido
-        val closed = Clubs.carouselActive(registry(repo, slot, f))   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
-        val games0 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
+        val exp = Clubs.expected(f)
+        val closed = Clubs.carouselActive(registry(repo, slot, f), exp)   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
+        val games0 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon, closed) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
         if (games0.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games0.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games0.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
-        val pend = p.pending.mapNotNull { cleanPair(it, canon) }
+        val pend = p.pending.mapNotNull { cleanPair(it, canon, closed) }
         if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
         var added = 0
         // regra do futebol: um clube joga UMA vez por rodada/fase e a rodada comporta clubes/2 jogos (fase da copa: 8/4/2/1); jogo que quebra isso (clube repetido com outro adversário, rodada cheia) é descartado com o motivo
-        val capNow = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
+        val capNow = if (stage != null) CUP_SIZE[stage] else exp?.div(2)
         // a tela atual manda: o que estava guardado nesta rodada/fase e bate com outro adversário é de outra edição ou leitura errada (sai)
         val rootNow = plan(repo, slot, "lres2")
         val dropped = LeagueResults.dropClashes(rootNow, key, rr, games0)
@@ -174,7 +179,7 @@ object ResultsIngest {
             val have = LeagueResults.games(lres, key).filter { it.round == rr }
             val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have)
             val total = have.size + pendAll.size
-            val expected = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
+            val expected = if (stage != null) CUP_SIZE[stage] else exp?.div(2)
             val seen = HashSet<String>().also { sset -> have.forEach { sset.add(Txt.key(it.home)); sset.add(Txt.key(it.away)) }; pendAll.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }
             val missingClubs = if (stage == null && expected != null) canon.filter { c -> seen.none { Clubs.same(it, c) || Txt.key(c) == it } } else emptyList()
             val done = expected != null && total >= expected
