@@ -134,15 +134,18 @@ object LeagueResults {
      * Limpeza do que já está guardado (lres2/lfix): tira jogo cujo nome não é clube da competição (lixo de banner, nome de jogador, "Casa", "Fora"), troca a grafia pela canônica
      * e tira o jogo repetido (mesma rodada, mesmo confronto escrito de outro jeito). Só roda com a lista de clubes oficial (≥8). Devolve (JSON novo, removidos) ou null se nada mudou.
      */
-    fun purge(root: JSONObject?, canon: List<String>): Pair<JSONObject, Int>? {
+    fun purge(root: JSONObject?, canon: List<String>, maxRound: Int? = null, ligaCap: Int? = null): Pair<JSONObject, Int>? {
         root ?: return null
         if (canon.size < 8) return null
         var removed = 0; var changed = false
         for (k in root.keys().asSequence().toList()) {
             if (k in META) continue
             val c = root.optJSONObject(k) ?: continue
+            val cup = k.startsWith("copa|")
             for (rk in c.keys().asSequence().toList()) {
                 val r = c.optJSONObject(rk) ?: continue
+                // rodada que ainda NÃO foi jogada nesta edição não tem resultado: é de uma edição antiga (ex.: rodadas 8–38 com o jogo na 7)
+                if (!cup && maxRound != null && (rk.toIntOrNull() ?: 0) > maxRound + 1) { removed += r.length(); c.remove(rk); changed = true; continue }
                 val seen = HashSet<String>()
                 for (gk in r.keys().asSequence().toList()) {
                     val e = r.optJSONObject(gk) ?: continue
@@ -150,9 +153,34 @@ object LeagueResults {
                     if (h == null || a == null || h == a || junkName(e.optString("h")) || junkName(e.optString("a")) || !seen.add(Txt.key(h) + "|" + Txt.key(a))) { r.remove(gk); removed++; changed = true; continue }
                     if (e.optString("h") != h || e.optString("a") != a) { e.put("h", h).put("a", a); changed = true }
                 }
+                // um clube joga UMA vez por rodada/fase e a rodada comporta `cap` jogos: ficam os lidos mais RECENTEMENTE (o resto é de outra edição ou leitura errada)
+                val cap = if (cup) CUP_SIZE[rk.toIntOrNull() ?: 0] else ligaCap
+                val used = HashSet<String>(); var cnt = 0
+                for (gk in r.keys().asSequence().toList().sortedByDescending { r.optJSONObject(it)?.optLong("at") ?: 0L }) {
+                    val e = r.optJSONObject(gk) ?: continue
+                    val hk = Txt.key(e.optString("h")); val ak = Txt.key(e.optString("a"))
+                    if (hk in used || ak in used || (cap != null && cnt >= cap)) { r.remove(gk); removed++; changed = true; continue }
+                    used.add(hk); used.add(ak); cnt++
+                }
             }
         }
         return if (changed) Pair(root, removed) else null
+    }
+
+    /** A tela atual manda: jogo guardado na rodada/fase que bate com um clube de jogo NOVO mas com outro adversário é de outra edição/leitura errada e sai. Devolve quantos saíram. */
+    fun dropClashes(root: JSONObject?, comp: String, round: Int, news: List<Game>): Int {
+        root ?: return 0
+        val c = root.optJSONObject(target(root, comp)) ?: return 0
+        val r = c.optJSONObject(round.toString()) ?: return 0
+        var n = 0
+        for (gk in r.keys().asSequence().toList()) {
+            val e = r.optJSONObject(gk) ?: continue
+            val h = e.optString("h"); val a = e.optString("a")
+            val samePair = news.any { same(it.home, h) && same(it.away, a) }
+            val clash = news.any { g -> same(g.home, h) || same(g.away, h) || same(g.home, a) || same(g.away, a) }
+            if (!samePair && clash) { r.remove(gk); n++ }
+        }
+        return n
     }
 
     /** Jogos novos que cabem na rodada/fase: nenhum clube repetido com outro adversário (contra o já guardado e entre si) e no máximo `cap` jogos. */

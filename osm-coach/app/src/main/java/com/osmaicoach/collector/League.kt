@@ -112,6 +112,33 @@ object League {
         return sols.singleOrNull()
     }
 
+    /**
+     * Colunas J V E D Pts lidas com falhas (os números cinza J/V/E/D perdem dígitos e o OCR às vezes não traz uma coluna — no print real a coluna Pts não vinha em linhas
+     * como [5,1,1,3] = J5 V1 E1 D3 e Pts 4). Procura TODAS as linhas completas (J=V+E+D, Pts=3V+E) cujas colunas contêm os números lidos, na ordem; só vale se for UMA só.
+     * `jHint` = rodadas que a tabela da tela mostra (J de todos os clubes difere no máximo 1): restringe J e tira a ambiguidade.
+     */
+    fun solve(ints: List<Int>, jHint: Set<Int>? = null): List<Int>? {
+        if (ints.size !in 3..5 || ints.any { it > 200 }) return null
+        val sols = LinkedHashSet<List<Int>>()
+        val js = jHint?.filter { it in 0..80 } ?: (0..80).toList()
+        for (j in js) for (v in 0..j) for (e in 0..(j - v)) {
+            val d = j - v - e
+            val cols = intArrayOf(j, v, e, d, 3 * v + e)
+            var k = 0
+            for (c in cols) if (k < ints.size && ints[k] == c) k++
+            if (k == ints.size) sols.add(listOf(j, v, e, d, 3 * v + e))
+            if (sols.size > 1) return null
+        }
+        return sols.singleOrNull()
+    }
+
+    /** Padrão real do aparelho: J V E D lidos (cinza) e a coluna Pts (preto) não veio — [5,1,1,3] fecha (5=1+1+3) e o ponto sai de 3V+E. Só com J na faixa da tela. */
+    internal fun ptsMissing(ints: List<Int>, jHint: Set<Int>?): List<Int>? {
+        if (ints.size != 4 || ints[0] != ints[1] + ints[2] + ints[3] || ints[0] > 80) return null
+        if (jHint != null && ints[0] !in jHint) return null
+        return listOf(ints[0], ints[1], ints[2], ints[3], 3 * ints[1] + ints[2])
+    }
+
     fun repairStats(ints: List<Int>): List<Int>? {
         if (ints.size in 3..4) return reconstruct(ints)
         if (ints.size < 5) return null
@@ -165,6 +192,9 @@ object League {
         // primeiras linhas sem posição: contam para trás a partir da primeira conhecida
         val first = ranks.indexOfFirst { it != null }
         if (first > 0) for (i in first - 1 downTo 0) ranks[i] = (ranks[i + 1] ?: break) - 1
+        // rodadas que a tela mostra: o J mais comum entre as linhas (±1) — clubes da mesma liga diferem no máximo 1 jogo
+        val jHint = raws.mapNotNull { r -> r.ints.takeIf { it.size >= 4 && it[0] in 1..80 && it[0] == it.drop(1).take(3).sum() }?.get(0) }
+            .groupingBy { it }.eachCount().maxByOrNull { it.value }?.takeIf { it.value >= 2 }?.key?.let { setOf(it - 1, it, it + 1) }
         val out = ArrayList<Row>()
         // Batalha de grupos / início de liga: ninguém jogou ainda, a tela só mostra zeros (o OCR lê [0,0], [0,0,0] ou nada). Tabela em que a maioria das linhas é só zero = tudo zero.
         val zeroish = raws.count { r -> r.ints.all { it == 0 } }
@@ -180,7 +210,7 @@ object League {
                 nickOnly -> { runCatching { Diag.log("Classificação: linha sem nome de clube (só o apelido '${r.name.text.trim()}') descartada, posição $rank") }; continue }   // apelido de treinador nunca vira clube
                 else -> fixNumeral(r.name.text.trim())
             }.takeIf { it.length >= 3 } ?: continue
-            val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else repairStats(r.ints)
+            val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
             if (st == null) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números lidos: ${r.ints}, posição $rank)") }; continue }
             val (j, v, e, d, pts) = st
             if (!(allZero && r.ints.all { it == 0 }) && !plausible(j, v, e, d, pts)) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números fora do possível: J$j V$v E$e D$d Pts$pts — quadro de transição?)") }; continue }

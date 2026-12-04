@@ -61,6 +61,8 @@ object Clubs {
     /** Numeral do time reserva lido com ruído ("Sturm Graz Il", "Rapid Wien I|"): vira II. Um "I" sozinho fica. */
     fun clean(n: String): String {
         val t = n.trim().replace(Regex("\\s+[|!]+$"), "")   // só barras no fim = borda da linha, não numeral
+        // numeral solto no fim ("Hoffenheim l", "Stuttgart I|"): os clubes reservas do OSM são "II"
+        Regex("^(.*[A-Za-zÀ-ÿ])\\s+([Il|!])$").find(t)?.let { return it.groupValues[1] + " II" }
         // "III" escrito certo (só I) fica como está: é outro time reserva; ruído (l, |, 1, !) misturado vira II
         return Regex("^(.*\\S)\\s+([Il1|!]{2,})$").find(t)?.takeIf { it.groupValues[2].any { c -> c != 'I' } }?.let { it.groupValues[1] + " II" } ?: t
     }
@@ -80,6 +82,8 @@ object Clubs {
     fun learn(l: MutableList<Club>, name: String, src: String, trusted: Boolean, now: Long, nick: String? = null): Club? {
         val n = clean(name)
         if (junk(n) || junkLike(n)) return null
+        // apelido de treinador de OUTRO clube nunca é clube (o carrossel tem o apelido logo abaixo do nome)
+        if (src == "carrossel" && l.any { o -> o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(n)) >= 0.85 } == true }) return null
         val c = find(l, n)
         if (c != null) {
             var changed = false
@@ -91,7 +95,7 @@ object Clubs {
             }
             if (src !in c.src) { c.src.add(src); changed = true }
             if (trusted && !c.trusted) { c.trusted = true; changed = true }
-            if (!trusted && src == "classificacao") { c.seen++; changed = true }
+            if (!trusted && src == "classificacao" && c.seen < SEEN_CONFIRM) { c.seen++; changed = true }   // para de contar: o plano não é regravado a cada leitura
             if (!changed) return c
             if (!same(c.name, n) || Txt.key(c.name) != Txt.key(n)) { if (n !in c.aliases && n != c.name && c.aliases.size < 8) c.aliases.add(n) }
             // grafia de fonte confiável (Calendário/meu time) vence a lida por OCR
@@ -104,7 +108,10 @@ object Clubs {
     }
 
     /** O carrossel de clubes do Calendário já tem clubes suficientes: é a lista oficial da competição. */
-    fun carouselActive(l: List<Club>): Boolean = l.count { "carrossel" in it.src } >= ACTIVE_MIN
+    fun carouselActive(l: List<Club>): Boolean = carouselClubs(l).size >= ACTIVE_MIN
+
+    /** Clube do carrossel lido ≥2 vezes ou confirmado por outra fonte (Calendário/Classificação): um nome lido UMA vez só ("r Kickers" cortado na borda, apelido) não conta. */
+    fun carouselClubs(l: List<Club>): List<Club> = l.filter { "carrossel" in it.src && (it.votes.values.sum() >= 2 || it.src.size >= 2) }
 
     /**
      * Limpeza (uma vez e a cada gravação): com a lista do carrossel completa, só ficam clubes vindos dele, do Calendário ou do meu time;
@@ -113,14 +120,23 @@ object Clubs {
      */
     fun prune(l: MutableList<Club>): List<String> {
         val gone = ArrayList<String>()
+        // nomes antigos com numeral sujo ("Stuttgart I|", "Hoffenheim l") são regravados limpos
+        for (c in l) { val n = clean(c.name); if (n != c.name) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n } }
         val closed = carouselActive(l)
         val it = l.iterator()
         while (it.hasNext()) {
             val c = it.next()
-            val official = c.src.any { s -> s == "carrossel" || s == "calendario" || s == "time" }
-            val drop = junk(c.name) || junkLike(c.name) && !official || (closed && !official) || (!c.trusted && c.seen < SEEN_CONFIRM && !official && junkLike(c.name))
+            val sources = c.src.count { s -> s == "carrossel" || s == "calendario" || s == "classificacao" || s == "time" }
+            val confirmedCar = "carrossel" in c.src && (c.votes.values.sum() >= 2 || c.src.size >= 2)
+            val nickOfOther = l.any { o -> o !== c && o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(c.name)) >= 0.85 } == true }
+            // com a lista do carrossel fechada: só fica quem o carrossel confirmou ou quem ≥2 fontes distintas confirmam (uma fonte só = ARY, "i OI!", "Uzm Vs Iri")
+            val drop = junk(c.name) || junkLike(c.name) || nickOfOther || (closed && !confirmedCar && sources < 2)
             if (drop) { gone.add(c.name); it.remove() }
         }
+        // grafias que ficaram iguais depois de limpar viram um clube só
+        val seen = ArrayList<Club>()
+        val dup = l.iterator()
+        while (dup.hasNext()) { val c = dup.next(); val o = seen.firstOrNull { same(it.name, c.name) }; if (o == null) seen.add(c) else { o.src.addAll(c.src); o.seen = maxOf(o.seen, c.seen); c.votes.forEach { (k, v) -> o.votes.merge(k, v, Int::plus) }; if (o.nick == null) o.nick = c.nick; dup.remove(); gone.add(c.name + " (repetido)") } }
         return gone
     }
 
@@ -129,11 +145,14 @@ object Clubs {
     fun readCarousel(o: OcrResult): List<Entry> {
         val jorn = o.lines.filter { Regex("jornada\\s*\\d").containsMatchIn(Txt.norm(it.text)) }
         val cutoff = (jorn.minOfOrNull { it.yc } ?: 1f) - 0.12f
-        val cand = o.lines.filter { it.yc in 0.14f..cutoff && it.xc in 0.02f..0.98f && Txt.letters(it.text) >= 3 && !junk(it.text.trim()) && Money.extract(it.text) == null }
+        // x 0,05–0,95: nome cortado na borda do carrossel ("r Kickers") tem o centro colado na borda
+        val cand = o.lines.filter { it.yc in 0.14f..cutoff && it.xc in 0.05f..0.95f && Txt.letters(it.text) >= 3 && !junk(it.text.trim()) && Money.extract(it.text) == null }
         if (cand.size < 2) return emptyList()
-        // a linha de nomes é o grupo de y parecido com MAIS membros (≥2); os apelidos ficam logo abaixo
+        // apelido = linha com OUTRA linha logo acima na mesma coluna; o nome é a que não tem
+        fun above(ln: OcrLine) = cand.any { it !== ln && abs(it.xc - ln.xc) <= 0.045f && ln.yc - it.yc in 0.02f..0.07f }
+        val names = cand.filter { !above(it) }
         val groups = ArrayList<MutableList<OcrLine>>()
-        for (ln in cand.sortedBy { it.yc }) { val g = groups.lastOrNull(); if (g != null && ln.yc - g.first().yc <= 0.02f) g.add(ln) else groups.add(arrayListOf(ln)) }
+        for (ln in names.sortedBy { it.yc }) { val g = groups.lastOrNull(); if (g != null && ln.yc - g.first().yc <= 0.02f) g.add(ln) else groups.add(arrayListOf(ln)) }
         val row = groups.maxByOrNull { it.size }?.takeIf { it.size >= 2 } ?: return emptyList()
         val out = ArrayList<Entry>()
         for (ln in row.sortedBy { it.xc }) {

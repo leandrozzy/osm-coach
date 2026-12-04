@@ -1231,10 +1231,20 @@ class Repo(private val ctx: Context) {
             dao.putPlan(PlanEntity(slot, "league", merged.toString(), now))
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
-                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha",
-                    ResultsIngest.registry(this, slot, fieldMap(slot)).let { rg -> if (Clubs.carouselActive(rg)) rg.count { "carrossel" in it.src } else null })
+                val rg = ResultsIngest.registry(this, slot, fieldMap(slot))
+                val exp = if (Clubs.carouselActive(rg)) rg.size else null
+                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha", exp)
+                // quais clubes ainda não foram lidos (nome, não só posição): o que o usuário precisa rolar
+                val lacking = if (v != null && exp != null) rg.map { it.name }.filter { n -> v.rows.none { Clubs.same(it.club, n) } } else emptyList()
+                fun names(l: List<String>) = l.take(4).joinToString(", ") + if (l.size > 4) " e mais ${l.size - 4}" else ""
                 if (v != null && v.complete) Diag.setReadMsg(2, "OTHER_OSM", "✓ Classificação completa (${v.rows.size} clubes)")
-                else Diag.setReadMsg(1, "OTHER_OSM", if (v == null) "● Classificação: poucas linhas lidas, role devagar" else if (v.suspects.isNotEmpty()) "⚠ Classificação: ${v.suspects.size} linha(s) duvidosa(s) — releia" else if (v.missingRanks.isNotEmpty()) "● Classificação: faltam posições ${v.missingRanks.joinToString(", ")} — role mais" else "● Classificação: ${v.rows.size} clubes lidos — role até o fim")
+                else Diag.setReadMsg(if (v != null && v.suspects.isEmpty()) 1 else 3, "OTHER_OSM", when {
+                    v == null -> "● Classificação: poucas linhas lidas — role devagar pela tabela"
+                    v.suspects.isNotEmpty() -> "⚠ Classificação: releia a linha de ${names(v.suspects)} (números ilegíveis) — pare a tabela nelas"
+                    lacking.isNotEmpty() -> "● Classificação: ${v.rows.size} de ${rg.size} clubes — role mais, faltam ${names(lacking)}"
+                    v.missingRanks.isNotEmpty() -> "● Classificação: faltam as posições ${v.missingRanks.joinToString(", ")} — role mais"
+                    else -> "● Classificação: ${v.rows.size} clubes lidos — role até o fim"
+                })
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este
         }

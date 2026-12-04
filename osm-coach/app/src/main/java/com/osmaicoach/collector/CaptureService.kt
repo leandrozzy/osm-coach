@@ -662,11 +662,13 @@ class CaptureService : AccessibilityService() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             alpha = 0.97f
-            // bolha EMBAIXO da pilha (a janela fica ancorada na base): cartão/aviso/estado crescem PARA CIMA e a bolha nunca sobe nem cobre as colunas da tela do OSM
+            // o OSM do usuário roda DEITADO (celular em paisagem): rank, escudo e nome ficam na esquerda, J/V/E/D/Pts/Gols na direita e o carrossel/placar no centro.
+            // A bolha fica no canto SUPERIOR DIREITO (sob os ícones do OSM, onde só há cabeçalho de coluna); cartão/aviso/estado crescem para BAIXO dela.
+            gravity = Gravity.END
+            addView(bubble, LinearLayout.LayoutParams(bubbleSize + (6 * dp).toInt(), bubbleSize + (6 * dp).toInt()))
+            addView(statusPill, gap())
             addView(card, gap())
             addView(notice, gap())
-            addView(statusPill, gap())
-            addView(bubble, LinearLayout.LayoutParams(bubbleSize + (6 * dp).toInt(), bubbleSize + (6 * dp).toInt()).apply { topMargin = (6 * dp).toInt() })
         }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -674,9 +676,9 @@ class CaptureService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
+            gravity = Gravity.TOP or Gravity.END
             x = 0
-            y = (resources.displayMetrics.heightPixels * 0.115f).toInt()   // posição FIXA: canto inferior esquerdo, logo acima da barra de navegação do OSM (51ª: no alto cobria posição/escudo/nome)
+            y = (resources.displayMetrics.heightPixels * 0.13f).toInt()   // posição FIXA: canto superior direito, abaixo dos ícones do OSM (52ª; em paisagem a esquerda tem rank/escudo/nome)
         }
         overlayLp = lp
         fun dragOrTap(v: View, snap: Boolean, onTap: () -> Unit) {

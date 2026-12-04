@@ -29,7 +29,7 @@ class Round20Test {
         l.add(Clubs.Club("c90", "OGO1ɔ7 Uzm", ArrayList(), 5, false, linkedSetOf("classificacao"), 1L))
         l.add(Clubs.Club("c91", "Uzm Vs Iri", ArrayList(), 3, false, linkedSetOf("classificacao"), 1L))
         val nomes = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro")
-        nomes.forEach { Clubs.learn(l, it, "carrossel", true, 2L) }
+        nomes.forEach { Clubs.learn(l, it, "carrossel", true, 2L); Clubs.learn(l, it, "carrossel", true, 3L) }
         val gone = Clubs.prune(l)
         assertEquals(setOf("OGO1ɔ7 Uzm", "Uzm Vs Iri"), gone.toSet())
         assertEquals(8, l.size); assertTrue(Clubs.carouselActive(l))
@@ -115,5 +115,56 @@ class Round20Test {
         val rows = (1..8).map { League.Row("Clube $it", null, it, 10, 5 - it / 3, 2, 3 + it / 3, 17 - it, 10, 8, at = 1L) }
         val v = Standings.build(rows, 1L, null, null, false, true, 10)
         assertNotNull(v); assertFalse(v!!.complete); assertEquals(listOf(9, 10), v.missingRanks)
+    }
+
+    @Test fun missingPtsColumnIsSolvedWhenUnique() {
+        assertEquals(listOf(5, 1, 1, 3, 4), League.solve(listOf(5, 1, 1, 3), setOf(4, 5, 6)))
+        assertEquals(listOf(5, 3, 0, 2, 9), League.solve(listOf(5, 3, 0, 2), setOf(4, 5, 6)))
+        assertEquals(listOf(5, 1, 2, 2, 5), League.solve(listOf(1, 2, 2, 5), setOf(4, 5, 6)))   // J não lido
+        assertNull(League.solve(listOf(19, 7, 24), setOf(18, 19, 20)))                          // ambíguo: não chuta
+    }
+
+    @Test fun grayTableRowsWithoutPtsAreRead() {
+        val ls = ArrayList<OcrLine>()
+        ls += L("Classificação", 0.04f, 0.14f); ls += L("Lista de treinadores", 0.12f, 0.13f); ls += L("Valor do plantel", 0.21f, 0.13f)
+        val rows = listOf(listOf(5, 1, 1, 3), listOf(5, 1, 1, 3), listOf(5, 0, 3, 2), listOf(5, 0, 1, 4))
+        val names = listOf("FC Ingolstadt", "SC Verl", "Wehen Wiesbaden", "TSV Havelse")
+        for (i in rows.indices) { val y = 0.35f + i * 0.1f
+            ls += L("${14 + i}", 0.02f, y); ls += L(names[i], 0.12f, y)
+            rows[i].forEachIndexed { k, n -> ls += L("$n", 0.79f + k * 0.034f, y) }
+            ls += L("7-8", 0.97f, y) }
+        val got = League.readStandings(Fx.ocr(*ls.toTypedArray()))!!
+        assertEquals(4, got.size)
+        assertEquals(listOf(4, 4, 3, 1), got.map { it.pts })
+    }
+
+    @Test fun carouselNickLinesAreNotClubs() {
+        val o = Fx.ocr(
+            L("Flamengo", 0.07f, 0.30f), L("Palmeiras", 0.21f, 0.30f), L("UzM Raridade", 0.21f, 0.34f), L("Santos", 0.35f, 0.30f), L("Professor Jean Souza", 0.35f, 0.34f),
+            L("r Kickers", 0.02f, 0.30f), L("Jornada 1", 0.09f, 0.60f))
+        assertEquals(listOf("Flamengo", "Palmeiras", "Santos"), Clubs.readCarousel(o).map { it.name })
+    }
+
+    @Test fun pruneKeepsOnlyConfirmedClubsAndCleansNumerals() {
+        val l = ArrayList<Clubs.Club>()
+        val nomes = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro")
+        nomes.forEach { Clubs.learn(l, it, "carrossel", true, 1L); Clubs.learn(l, it, "carrossel", true, 2L) }
+        l.add(Clubs.Club("c80", "Waldhof Centro", ArrayList(), 3, false, linkedSetOf("calendario", "classificacao"), 1L))   // 2 fontes: fica
+        l.add(Clubs.Club("c81", "Lixo Calendario", ArrayList(), 2, true, linkedSetOf("calendario"), 1L))                    // 1 fonte: sai
+        l.add(Clubs.Club("c82", "VfB Stuttgart I|", ArrayList(), 3, false, linkedSetOf("carrossel", "classificacao"), 1L))
+        val gone = Clubs.prune(l)
+        assertEquals(listOf("Lixo Calendario"), gone)
+        assertTrue(l.any { it.name == "VfB Stuttgart II" }); assertTrue(l.any { it.name == "Waldhof Centro" })
+        assertEquals("TSG 1899 Hoffenheim II", Clubs.clean("TSG 1899 Hoffenheim l"))
+    }
+
+    @Test fun newestReadingWinsAndOldEditionIsTrimmed() {
+        val canon = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro")
+        var root = LeagueResults.store(null, "comp|38", 7, listOf(LeagueResults.Game("Atlas Norte", "Borussia Leste", 1, 0)), canon, 1L).first       // edição antiga
+        root = LeagueResults.store(root, "comp|38", 25, listOf(LeagueResults.Game("Cruzeiro Sul", "Dinamo Oeste", 2, 0)), canon, 1L).first      // rodada que ainda não existe
+        val news = listOf(LeagueResults.Game("Atlas Norte", "Cruzeiro Sul", 3, 3))
+        assertEquals(1, LeagueResults.dropClashes(root, "comp|38", 7, news))
+        val r = LeagueResults.purge(root, canon, 7, 4)!!
+        assertEquals(0, LeagueResults.games(r.first, "comp|38").count { it.round == 25 })
     }
 }

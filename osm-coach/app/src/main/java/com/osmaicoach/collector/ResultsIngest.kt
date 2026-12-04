@@ -37,6 +37,8 @@ object ResultsIngest {
     internal suspend fun knownClubs(repo: Repo, slot: Int, f: Map<String, StoredField>): List<String> {
         val reg = registry(repo, slot, f)
         val out = ArrayList<String>()
+        // lista do carrossel fechada: SÓ o cadastro (a tabela da Classificação gravada pode ter nome de treinador/lixo de leituras antigas)
+        if (Clubs.carouselActive(reg)) return reg.map { it.name }.distinctBy { Txt.key(it) }
         Clubs.confirmed(reg).forEach { out.add(it.name) }
         League.table(plan(repo, slot, "league"), "st").forEach { r -> if (!Clubs.junk(r.club)) out.add(Clubs.canon(reg, r.club) ?: r.club) }
         return out.distinctBy { Txt.key(it) }.fold(ArrayList<String>()) { acc, n -> if (acc.none { Clubs.same(it, n) }) acc.add(n); acc }
@@ -80,7 +82,8 @@ object ResultsIngest {
         if (!Clubs.carouselActive(reg)) return
         val canon = knownClubs(repo, slot, f)
         for (kind in listOf("lres2", "lfix")) {
-            val r = LeagueResults.purge(plan(repo, slot, kind), canon) ?: continue
+            val done = f[K.ROUND_DONE]?.value?.filter { it.isDigit() }?.toIntOrNull()
+            val r = LeagueResults.purge(plan(repo, slot, kind), canon, done, canon.size.takeIf { it >= 8 }?.div(2)) ?: continue
             repo.dao.putPlan(PlanEntity(slot, kind, r.first.toString(), now))
             Diag.log("Limpeza S$slot ($kind): ${r.second} jogo(s) removido(s) do que já estava gravado (não eram clubes da competição ou repetidos)")
         }
@@ -146,30 +149,42 @@ object ResultsIngest {
         var added = 0
         // regra do futebol: um clube joga UMA vez por rodada/fase e a rodada comporta clubes/2 jogos (fase da copa: 8/4/2/1); jogo que quebra isso (clube repetido com outro adversário, rodada cheia) é descartado com o motivo
         val capNow = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
-        val kept = LeagueResults.fitRound(LeagueResults.games(plan(repo, slot, "lres2"), key).filter { it.round == rr }, games0, capNow)
+        // a tela atual manda: o que estava guardado nesta rodada/fase e bate com outro adversário é de outra edição ou leitura errada (sai)
+        val rootNow = plan(repo, slot, "lres2")
+        val dropped = LeagueResults.dropClashes(rootNow, key, rr, games0)
+        if (dropped > 0) { repo.dao.putPlan(PlanEntity(slot, "lres2", rootNow.toString(), now)); Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: $dropped jogo(s) antigo(s) removido(s) (a tela atual mostra outro confronto para o mesmo clube)") }
+        val kept = LeagueResults.fitRound(LeagueResults.games(rootNow, key).filter { it.round == rr }, games0, capNow)
         if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
         val games = kept
         if (games.isNotEmpty()) {
             val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, games, if (stage != null || closed) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
             repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now)); added = n
         }
-        if (pend.isNotEmpty()) repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(plan(repo, slot, "lfix"), key, rr, pend, now).toString(), now))
+        if (pend.isNotEmpty()) {
+            val fixRoot = plan(repo, slot, "lfix")
+            LeagueResults.dropClashes(fixRoot, key, rr, pend.map { LeagueResults.Game(it.first, it.second, 0, 0) })
+            repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(fixRoot, key, rr, pend, now).toString(), now))
+        }
         val label = if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"
         Diag.log("Resultados S$slot $label: ${p.games.size} jogos lidos (${games.size} válidos), $added novos, ${p.pending.size} a jogar (${pend.size} válidos)")
         if (games.isEmpty() && pend.isEmpty()) Diag.setReadMsg(3, "OTHER_OSM", "⚠ $label: nada válido lido (role a lista)")
         else {
-            // progresso ACUMULADO da rodada (o OSM mostra 5 por tela): jogados guardados + a jogar, contra o que a rodada comporta
+            // progresso ACUMULADO da rodada (o OSM mostra uns 5 por tela): jogados guardados + a jogar, contra o que a rodada comporta; diz EXATAMENTE quais clubes ainda faltam
             val lres = plan(repo, slot, "lres2")
             val have = LeagueResults.games(lres, key).filter { it.round == rr }
             val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have)
             val total = have.size + pendAll.size
             val expected = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
-            val tail = when {
-                expected == null -> "$total jogos lidos até agora"
-                total >= expected -> "completa ($total de $expected jogos)"
-                else -> "$total de $expected jogos — role para ver o resto"
+            val seen = HashSet<String>().also { sset -> have.forEach { sset.add(Txt.key(it.home)); sset.add(Txt.key(it.away)) }; pendAll.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }
+            val missingClubs = if (stage == null && expected != null) canon.filter { c -> seen.none { Clubs.same(it, c) || Txt.key(c) == it } } else emptyList()
+            val done = expected != null && total >= expected
+            val msg = when {
+                expected == null -> "● $label: $total jogos lidos — role até o fim da lista"
+                done -> "✓ $label completa ($total de $expected jogos)"
+                missingClubs.isNotEmpty() -> "● $label: $total de $expected jogos — role mais: faltam ${missingClubs.take(4).joinToString(", ")}${if (missingClubs.size > 4) " e mais ${missingClubs.size - 4}" else ""}"
+                else -> "● $label: $total de $expected jogos — role mais para ver o resto"
             }
-            Diag.setReadMsg(if (expected != null && total >= expected) 2 else 1, "OTHER_OSM", "✓ $label: $tail")
+            Diag.setReadMsg(if (done) 2 else 1, "OTHER_OSM", msg)
         }
         if (added > 0 || pend.isNotEmpty()) UiBus.bump()
     }
