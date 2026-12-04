@@ -493,7 +493,7 @@ class Repo(private val ctx: Context) {
     private suspend fun clearCompetitionState(slot: Int) {
         for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis",
             // resultados lidos e classificação são DESTA competição: liga nova com o mesmo nome/nº de rodadas não pode herdar os placares da anterior
-            "lres", "lres2", "lfix", "league"))
+            "lres", "lres2", "lfix", "league", "clubs"))
             dao.deletePlan(slot, k)
         for (k in listOf(K.MY_FORM, K.RIVAL_FORM)) dao.deleteField(slot, k)
         dao.deleteRivalFields(slot)
@@ -520,7 +520,7 @@ class Repo(private val ctx: Context) {
         val moves = ArrayList<SeasonArchive.Move>()
         for (p in dao.matchReports(slot)) moves.add(SeasonArchive.Move(p.kind, "old_" + tag + "_" + p.kind, p.json, p.at))
         for (p in dao.tacticLogs(slot)) if (p.kind.startsWith("tlog_R") || p.kind.startsWith("tlog_Q")) moves.add(SeasonArchive.Move(p.kind, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
-        for (k in listOf("board", "season", "league", "lres", "lres2", "lfix")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
+        for (k in listOf("board", "season", "league", "lres", "lres2", "lfix", "clubs")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
         // calendário da edição que acaba (jogos, placares, rivais) também fica no histórico
         dao.matchesOf(slot).takeIf { it.isNotEmpty() }?.let { ms ->
             val arr = org.json.JSONArray()
@@ -1216,6 +1216,15 @@ class Repo(private val ctx: Context) {
         // tabelas da liga inteira (Classificação / Valor do plantel): guarda para comparar o elenco e calibrar a tática
         League.read(ocr, fieldMap(slot)[K.TEAM]?.value)?.let { (kind, rows) ->
             val old = dao.plan(slot, "league")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            var rows = rows
+            if (kind == "st") runCatching {
+                // clubes não mudam na temporada: grafia do cadastro (id estável); lista fechada = nome desconhecido (OCR/bolha) não vira clube
+                val reg = ResultsIngest.registry(this, slot, fieldMap(slot))
+                val act = Clubs.active(reg)
+                for (r in rows) if (!Clubs.junk(r.club) && (!act || Clubs.find(reg, r.club) != null)) Clubs.learn(reg, r.club, "classificacao", false, now)
+                rows = Clubs.fixRows(reg, rows)
+                dao.putPlan(PlanEntity(slot, "clubs", Clubs.toJson(reg).toString(), now))
+            }
             val merged = League.merge(old, kind, rows, now)
             dao.putPlan(PlanEntity(slot, "league", merged.toString(), now))
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"

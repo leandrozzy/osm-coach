@@ -53,7 +53,7 @@ object LeagueResults {
         val stage = if (rounds.isEmpty()) o.lines.filter { it.yc < 0.40f && it.xc in 0.25f..0.75f }.mapNotNull { phaseOf(it.text) }.distinct().singleOrNull() else null
         val hasHeader = rounds.isNotEmpty() || stage != null
         val minRows = if (hasHeader) 2 else 3
-        val pend = pendingPairs(o, uniq).let { if (it.size >= 2 && (hasHeader || uniq.size >= minRows)) it else emptyList() }
+        val pend = pendingPairs(o, uniq).let { if ((it.size >= 2 && (hasHeader || uniq.size >= minRows)) || (it.size == 1 && hasHeader && stage != null)) it else emptyList() }
         if (uniq.size < minRows && pend.isEmpty()) return null
         return Parsed(rounds.firstOrNull(), if (uniq.size >= minRows) uniq else emptyList(), stage, pend)
     }
@@ -92,7 +92,7 @@ object LeagueResults {
     fun pending(j: JSONObject?, comp: String, round: Int, played: List<Stored> = emptyList()): List<Pair<String, String>> {
         val r = j?.optJSONObject(comp)?.optJSONObject(round.toString()) ?: return emptyList()
         return r.keys().asSequence().mapNotNull { r.optJSONObject(it) }.map { Pair(it.optString("h"), it.optString("a")) }
-            .filter { (h, a) -> h.isNotBlank() && a.isNotBlank() && played.none { it.round == round && same(it.home, h) && same(it.away, a) } }.toList()
+            .filter { (h, a) -> h.isNotBlank() && a.isNotBlank() && !junkName(h) && !junkName(a) && !Overlay.own(h) && !Overlay.own(a) && played.none { it.round == round && same(it.home, h) && same(it.away, a) } }.toList()
     }
 
     // ------------------------------------------------------------------ copa (fases: cartões com escudos, placar no meio e nomes embaixo)

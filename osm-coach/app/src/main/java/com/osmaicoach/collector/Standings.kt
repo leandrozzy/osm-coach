@@ -15,7 +15,9 @@ object Standings {
         val stale: Boolean,                  // você já jogou mais jogos de liga do que a tabela mostra
         val ifWin: Int?, val ifDraw: Int?, val ifLoss: Int?,
         /** posições 1..N seguidas, mas Σ vitórias ≠ Σ derrotas (ou gols): uma linha lida errado ou jogos contra clubes fora da tabela — NÃO prova que falta clube. */
-        val sumsMismatch: Boolean = false, val sumV: Int? = null, val sumD: Int? = null
+        val sumsMismatch: Boolean = false, val sumV: Int? = null, val sumD: Int? = null,
+        /** linhas que não cabem na tabela (pontos fora de ordem ou V/E/D/J/PTS que não fecham): provável erro de OCR; sem simulação enquanto houver. */
+        val suspects: List<String> = emptyList()
     )
 
     const val PASS_MS = 180_000L
@@ -37,11 +39,36 @@ object Standings {
             (rows.any { it.gf == null || it.ga == null } || rows.sumOf { it.gf!! } == rows.sumOf { it.ga!! })
         // Batalha de Grupos: posições 1..N seguidas bastam (os jogos podem ser contra clubes fora da tabela lida); liga exige as contas fechando
         val contiguous = missing.isEmpty() && rows.first().rank == 1
-        val complete = contiguous && (balanced || battle)
+        val suspects = suspectRows(rows)
+        val complete = contiguous && (balanced || battle) && suspects.isEmpty()
         val me = League.find(rows, myTeam)
         val stale = me?.j != null && leagueDone != null && me.j < leagueDone
-        fun rankWith(add: Int): Int? { me ?: return null; val p = me.pts ?: return null; return 1 + rows.count { it !== me && (it.pts ?: 0) > p + add } }
-        return View(rows, me, if (stAt > 0) stAt else last, missing, complete, stale, if (hasNext) rankWith(3) else null, if (hasNext) rankWith(1) else null, if (hasNext) rankWith(0) else null,
-            sumsMismatch = contiguous && !balanced, sumV = rows.mapNotNull { it.v }.takeIf { it.size == rows.size }?.sum(), sumD = rows.mapNotNull { it.d }.takeIf { it.size == rows.size }?.sum())
+        fun rankWith(add: Int): Int? {
+            me ?: return null; val p = me.pts ?: return null
+            val r = 1 + rows.count { it !== me && (it.pts ?: 0) > p + add }
+            val cur = me.rank ?: (1 + rows.count { it !== me && (it.pts ?: 0) > p })
+            // pela tabela de agora, ganhar pontos nunca piora e perder nunca melhora (empate de pontos não gera "subir perdendo")
+            return if (add > 0) minOf(r, cur) else maxOf(r, cur)
+        }
+        return View(rows, me, if (stAt > 0) stAt else last, missing, complete, stale, if (hasNext && suspects.isEmpty()) rankWith(3) else null, if (hasNext && suspects.isEmpty()) rankWith(1) else null, if (hasNext && suspects.isEmpty()) rankWith(0) else null,
+            sumsMismatch = contiguous && !balanced, sumV = rows.mapNotNull { it.v }.takeIf { it.size == rows.size }?.sum(), sumD = rows.mapNotNull { it.d }.takeIf { it.size == rows.size }?.sum(), suspects = suspects)
+    }
+
+    /** Linhas suspeitas: fora da maior sequência de pontos não crescente (a tabela é ordenada por pontos) ou com J/V/E/D/PTS que não fecham. */
+    fun suspectRows(rows: List<League.Row>): List<String> {
+        val n = rows.size
+        val pts = rows.map { it.pts ?: 0 }
+        val best = IntArray(n) { 1 }; val prev = IntArray(n) { -1 }
+        for (i in 0 until n) for (k in 0 until i) if (pts[k] >= pts[i] && best[k] + 1 > best[i]) { best[i] = best[k] + 1; prev[i] = k }
+        val keep = HashSet<Int>()
+        var c = (0 until n).maxByOrNull { best[it] } ?: -1
+        while (c >= 0) { keep.add(c); c = prev[c] }
+        val out = LinkedHashSet<String>()
+        for (i in 0 until n) {
+            val r = rows[i]
+            val inconsistent = (r.v != null && r.e != null && r.d != null && r.v + r.e + r.d > 0 && ((r.j != null && r.j != r.v + r.e + r.d) || (r.pts != null && r.pts != 3 * r.v + r.e)))
+            if (i !in keep || inconsistent) out.add(r.club)
+        }
+        return out.toList()
     }
 }

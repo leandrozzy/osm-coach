@@ -257,6 +257,28 @@ object Overlay {
     }
 
     fun isChip(text: String): Boolean = Txt.norm(text).replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim() in CHIPS
+
+    /** Mensagens que a bolha mostrou há pouco (a foto da tela as pega: "V Nova gerada pela simulação…" virou "clube" na Classificação, 04/12). */
+    private val recent = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Long>>()
+    fun remember(text: String) {
+        val n = key(text); if (n.length < 6) return
+        recent.add(Pair(n, System.currentTimeMillis()))
+        while (recent.size > 24) recent.poll()
+    }
+    private fun key(t: String) = Txt.norm(t).replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    private val OWN = Regex(
+        "nova tatica|gerada pela simulacao|gerada e revisada|a ia nao foi usada|revisada pela ia|fique e role|^capturando|^capturado|^lendo|incompleto$|" +
+            "classificacao lida|classificacao: |resultados: |copa lida|jornada \\d+ lida|nao consegui ler|role devagar|sem o cabecalho|role ate o fim|nada valido lido"
+    )
+
+    /** Texto que é da bolha do app (não do jogo): padrões fixos + o que ela mostrou há ≤2 min. */
+    fun own(text: String): Boolean {
+        val n = key(text)
+        if (n.length < 5) return false
+        if (OWN.containsMatchIn(n)) return true
+        val now = System.currentTimeMillis()
+        return recent.any { (m, at) -> now - at <= 120_000L && (m.contains(n) || n.contains(m) || (n.length >= 10 && Txt.sim(n, m) >= 0.8)) }
+    }
 }
 
 object Txt {

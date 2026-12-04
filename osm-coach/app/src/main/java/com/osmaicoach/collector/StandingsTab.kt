@@ -55,7 +55,11 @@ object NextRound {
                 worst += outs.maxOf { (x, y) -> tie(a, x) + tie(b, y) }
             }
             for (r in free) { best += strict(r, 0); worst += tie(r, 3) }
-            return Range(1 + best, 1 + worst)
+            val cur = me.rank ?: (1 + rows.count { it !== me && (it.pts ?: 0) > mp })
+            // perder nunca melhora a posição e ganhar nunca piora a pior hipótese (desempates de pontos desconhecidos)
+            val lo = if (myGain == 0) maxOf(1 + best, cur) else 1 + best
+            val hi = if (myGain == 0) maxOf(1 + worst, lo) else if (myGain == 3) minOf(1 + worst, maxOf(cur, lo)) else maxOf(1 + worst, lo)
+            return Range(lo, hi)
         }
         return Scen(range(3), range(1), range(0), covered.size + 1, rows.size)
     }
@@ -238,8 +242,10 @@ internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSO
     val myPlayed = out.filter { (_, l) -> l.any { it.mine && it.gh != null } }.keys
     val lastMine = myPlayed.maxOrNull() ?: 0
     val lostMine = out.entries.any { (_, l) -> l.any { it.mine && it.gh != null && it.ga != null && ((isMe(it.home) && it.gh < it.ga) || (isMe(it.away) && it.ga < it.gh)) } }
+    var prevPh = 0
     for (m in matches.filter { Fixtures.isCup(it) }.sortedBy { it.round ?: Int.MAX_VALUE }) {
         val ph = cupPhaseOf(m, inferred) ?: continue
+        if (ph < prevPh) continue                                       // fase tem que subir com o número da rodada (a Final não vem antes das Meias)
         if (myOut != null && (m.round ?: Int.MAX_VALUE) > myOut) continue
         if (lostMine && ph > lastMine) continue
         val opp = nm(Fixtures.opponent(m))
@@ -250,6 +256,7 @@ internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSO
         if (CUP_SIZE[ph]?.let { list.size >= it } == true) continue
         val mineHome = m.home != false
         val gh = if (mineHome) m.scoreMine else m.scoreOpp; val ga = if (mineHome) m.scoreOpp else m.scoreMine
+        prevPh = maxOf(prevPh, ph)
         list.add(CupSlot(if (mineHome) me else opp, if (mineHome) opp else me, gh.takeIf { m.result != null }, ga.takeIf { m.result != null }, true, 1, 0L))
     }
     out.entries.removeAll { it.value.isEmpty() }
@@ -276,6 +283,7 @@ private fun CupBracket(slot: Int, d: SlotData) {
             if (games == null && br.keys.none { it > ph }) continue   // fase futura ainda sem nenhum dado: só mostra até a mais adiantada lida (+ as vazias entre elas)
             Column(Modifier.width(206.dp).clip(RoundedCornerShape(DS.RADIUS_CARD)).background(DS.SURFACE).border(1.dp, if (ph == 5) C.GOLD.copy(alpha = 0.7f) else C.BORDER, RoundedCornerShape(DS.RADIUS_CARD)).padding(10.dp)) {
                 Text((if (ph == 5) "🏆 " else "") + names.getValue(ph), fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = if (ph == 5) C.GOLD else C.TEXT)
+                Text("campo neutro", fontSize = 11.sp, color = C.MUTED)
                 Spacer(Modifier.height(6.dp))
                 if (games == null) Text("a definir (ainda não lido)", fontSize = 12.sp, color = C.MUTED)
                 else {

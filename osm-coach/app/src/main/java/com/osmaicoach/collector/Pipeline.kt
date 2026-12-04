@@ -31,7 +31,7 @@ object OcrEngine {
         for (block in res.textBlocks) {
             for (ln in block.lines) {
                 val r = ln.boundingBox ?: continue
-                if (Overlay.isChip(ln.text)) continue
+                if (Overlay.isChip(ln.text) || Overlay.own(ln.text)) continue
                 if (Overlay.covers((r.left + r.right) / 2f / w, (r.top + r.bottom) / 2f / h)) continue
                 // Palavra a palavra: o OCR pode juntar o botão flutuante ("Encerrar") com o nome que está atrás
                 // dele ("Encerraroden"). Tira as palavras que caem sobre os botões e refaz a linha sem elas.

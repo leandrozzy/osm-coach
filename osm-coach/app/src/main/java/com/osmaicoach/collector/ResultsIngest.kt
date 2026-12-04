@@ -35,11 +35,24 @@ object ResultsIngest {
 
     /** Clubes da temporada: não mudam (só o treinador). Classificação lida + meu time + rivais do calendário; com ≥8 nomes vira filtro do que a lista de Resultados trouxe. */
     internal suspend fun knownClubs(repo: Repo, slot: Int, f: Map<String, StoredField>): List<String> {
+        val reg = registry(repo, slot, f)
         val out = ArrayList<String>()
-        League.table(plan(repo, slot, "league"), "st").forEach { out.add(it.club) }
-        listOf(K.TEAM, K.HUB_TITLE, K.RIVAL_TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { out.add(it) } }
-        runCatching { repo.dao.matchesOf(slot).forEach { m -> Fixtures.opponent(m)?.let { out.add(it) } } }
-        return out.distinctBy { Txt.key(it) }
+        Clubs.confirmed(reg).forEach { out.add(it.name) }
+        League.table(plan(repo, slot, "league"), "st").forEach { r -> if (!Clubs.junk(r.club)) out.add(Clubs.canon(reg, r.club) ?: r.club) }
+        return out.distinctBy { Txt.key(it) }.fold(ArrayList<String>()) { acc, n -> if (acc.none { Clubs.same(it, n) }) acc.add(n); acc }
+    }
+
+    /** Cadastro de clubes do slot (plano `clubs`), já com o que é confiável: meu time e os rivais do Calendário. Grava se mudou. */
+    internal suspend fun registry(repo: Repo, slot: Int, f: Map<String, StoredField>): MutableList<Clubs.Club> {
+        val old = plan(repo, slot, "clubs")
+        val reg = Clubs.parse(old)
+        val before = Clubs.toJson(reg).toString()
+        val now = System.currentTimeMillis()
+        listOf(K.TEAM, K.HUB_TITLE, K.RIVAL_TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { Clubs.learn(reg, it, "time", true, now) } }
+        runCatching { repo.dao.matchesOf(slot).forEach { m -> Fixtures.opponent(m)?.let { Clubs.learn(reg, it, "calendario", true, now) } } }
+        val after = Clubs.toJson(reg).toString()
+        if (old == null || after != before) repo.dao.putPlan(PlanEntity(slot, "clubs", after, now))
+        return reg
     }
 
     /** Troca o nome lido pelo nome conhecido; com a lista de clubes completa (≥8), descarta o que não é clube dela (ex.: "Casa", "35/45 PONTOS"). */
@@ -104,7 +117,20 @@ object ResultsIngest {
         val label = if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"
         Diag.log("Resultados S$slot $label: ${p.games.size} jogos lidos (${games.size} válidos), $added novos, ${p.pending.size} a jogar (${pend.size} válidos)")
         if (games.isEmpty() && pend.isEmpty()) Diag.setReadMsg(3, "OTHER_OSM", "⚠ $label: nada válido lido (role a lista)")
-        else Diag.setReadMsg(2, "OTHER_OSM", "✓ $label lida: ${games.size} jogos" + if (pend.isNotEmpty()) ", ${pend.size} a jogar" else "")
+        else {
+            // progresso ACUMULADO da rodada (o OSM mostra 5 por tela): jogados guardados + a jogar, contra o que a rodada comporta
+            val lres = plan(repo, slot, "lres2")
+            val have = LeagueResults.games(lres, key).filter { it.round == rr }
+            val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have)
+            val total = have.size + pendAll.size
+            val expected = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
+            val tail = when {
+                expected == null -> "$total jogos lidos até agora"
+                total >= expected -> "completa ($total de $expected jogos)"
+                else -> "$total de $expected jogos — role para ver o resto"
+            }
+            Diag.setReadMsg(if (expected != null && total >= expected) 2 else 1, "OTHER_OSM", "✓ $label: $tail")
+        }
         if (added > 0 || pend.isNotEmpty()) UiBus.bump()
     }
 
