@@ -146,7 +146,7 @@ object Clubs {
             val nickOfOther = l.any { o -> o !== c && o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(c.name)) >= 0.85 } == true }
             // com a lista do carrossel fechada: só fica quem o carrossel confirmou ou quem ≥2 fontes distintas confirmam (uma fonte só = ARY, "i OI!", "Uzm Vs Iri")
             // conservador: clube visto por ≥2 fontes nunca sai por parecer apelido; a regra da lista fechada só vale com o total de clubes da liga já completo
-            val drop = junk(c.name) || junkLike(c.name) || (nickOfOther && c.src.size < 2) || (closed && l.size > exp!! && !confirmedCar && sources < 2)
+            val drop = (junk(c.name) && c.src.size < 2 && !c.trusted) || junkLike(c.name) || (nickOfOther && c.src.size < 2) || (closed && l.size > exp!! && !confirmedCar && sources < 2)
             if (drop) { gone.add(c.name); it.remove() }
         }
         // grafias que ficaram iguais depois de limpar viram um clube só

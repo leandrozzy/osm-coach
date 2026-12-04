@@ -36,6 +36,11 @@ object Diag {
     @Volatile var readAt = 0L
     /** Texto próprio da bolha para leituras que não são lista (Resultados, Classificação): diz o que foi lido ou por que não deu. */
     @Volatile var readMsg: String? = null
+    /** Carrossel de clubes do Calendário (rolagem lateral): mensagem própria, não some quando a lista do Calendário termina. */
+    @Volatile var carouselMsg: String? = null
+    @Volatile var carouselAt = 0L
+    @Volatile var carouselDone = false
+    fun setCarousel(done: Boolean, msg: String) { carouselMsg = msg; carouselAt = System.currentTimeMillis(); carouselDone = done; Overlay.remember(msg); log("Bolha: $msg") }
     fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis(); readMsg = null }
     fun setReadMsg(state: Int, type: String, msg: String) { setRead(state, type); readMsg = msg; Overlay.remember(msg); log("Bolha: $msg") }
     @Volatile var currentType = "—"

@@ -74,6 +74,18 @@ object ResultsIngest {
         val total = reg.count { "carrossel" in it.src }
         runCatching { cleanStored(repo, slot, repo.fieldMap(slot), now) }
         Diag.log("Carrossel S$slot: $n clubes lidos nesta tela, $total no cadastro (${reg.size} ao todo)")
+        // mensagem exata para a rolagem lateral: quantos clubes já foram vistos e quais faltam
+        val fm = repo.fieldMap(slot)
+        val exp = Clubs.expected(fm, reg)
+        val seen = Clubs.carouselClubs(reg)
+        val others = reg.filter { c -> seen.none { it === c } }.map { it.name }
+        fun names(l: List<String>) = l.take(4).joinToString(", ") + if (l.size > 4) " e mais ${l.size - 4}" else ""
+        when {
+            exp != null && seen.size >= exp -> Diag.setCarousel(true, "✓ Clubes lidos: ${seen.size} de $exp — carrossel completo")
+            exp != null && others.isNotEmpty() -> Diag.setCarousel(false, "● Clubes: ${seen.size} de $exp — role para o lado, faltam ${names(others)}")
+            exp != null -> Diag.setCarousel(false, "● Clubes: ${seen.size} de $exp — role para o lado até ver todos")
+            else -> Diag.setCarousel(false, "● Clubes: ${seen.size} lidos — role para o lado até o fim do carrossel")
+        }
     }
 
     /** Limpa o que já estava gravado (jogos de resultados e a jogar) com a lista oficial de clubes; só regrava se mudou. */
@@ -148,8 +160,12 @@ object ResultsIngest {
         val regL = registry(repo, slot, f)
         val exp = Clubs.expected(f, regL)
         val closed = Clubs.carouselActive(regL, exp)   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
-        val games0 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon, closed) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
-        if (games0.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games0.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games0.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
+        val games00 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon, closed) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
+        if (games00.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games00.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games00.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
+        // o jogo não se repete: mesmo mandante x visitante já confirmado (2+ leituras) em OUTRA jornada da liga = leitura nova errada (cabeçalho/clube trocado)
+        val games0 = if (stage == null) games00.filter { g ->
+            LeagueResults.games(plan(repo, slot, "lres2"), key).none { s -> s.round != rr && s.n >= 2 && LeagueResults.sameClub(s.home, g.home) && LeagueResults.sameClub(s.away, g.away) }
+        }.also { kept0 -> if (kept0.size < games00.size) Diag.log("Resultados S$slot Jornada $rr: ${games00.size - kept0.size} jogo(s) ignorado(s) (esse confronto, com mando, já foi lido em outra jornada)") } else games00
         val pend = p.pending.mapNotNull { cleanPair(it, canon, closed) }
         if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
         var added = 0

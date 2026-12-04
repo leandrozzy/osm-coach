@@ -178,7 +178,8 @@ object LeagueResults {
             val h = e.optString("h"); val a = e.optString("a")
             val samePair = news.any { same(it.home, h) && same(it.away, a) }
             val clash = news.any { g -> same(g.home, h) || same(g.away, h) || same(g.home, a) || same(g.away, a) }
-            if (!samePair && clash) { r.remove(gk); n++ }
+            // jogo já confirmado em 2+ leituras NÃO é derrubado por uma leitura nova (o jogo não se repete: a leitura nova é que está errada)
+            if (!samePair && clash && e.optInt("n", 1) < 2) { r.remove(gk); n++ }
         }
         return n
     }

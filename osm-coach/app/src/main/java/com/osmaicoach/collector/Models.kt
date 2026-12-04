@@ -277,7 +277,8 @@ object Overlay {
         if (n.length < 5) return false
         if (OWN.containsMatchIn(n)) return true
         val now = System.currentTimeMillis()
-        return recent.any { (m, at) -> now - at <= 120_000L && (m.contains(n) || n.contains(m) || (n.length >= 10 && Txt.sim(n, m) >= 0.8)) }
+        // nome de clube sozinho ("Alemannia Aachen") está DENTRO da mensagem "…faltam Alemannia Aachen, …": só conta como texto da bolha se for longo (frase), nunca um nome curto
+        return recent.any { (m, at) -> now - at <= 120_000L && ((n.length >= 25 && m.contains(n)) || n.contains(m) || (n.length >= 20 && Txt.sim(n, m) >= 0.8)) }
     }
 }
 
