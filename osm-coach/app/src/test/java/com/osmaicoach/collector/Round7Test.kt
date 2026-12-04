@@ -97,8 +97,15 @@ class Round7Test {
     @Test fun newReadingShowsRecomputingStateNotRevised() {
         val oldSig = TacticDecision.sigOf(fields().plus(K.RIVAL_PLAN to sf("Jogo de passe")))      // a geração anterior viu OUTRO estilo
         val v = TacticDecision.decide(inp(sig = oldSig, played = played(plan())))
-        assertTrue(v.recomputing); assertEquals(TacticDecision.State.FALTA, v.state)
+        assertFalse(v.recomputing); assertNotNull(v.action)   // leitura nova SEM geração em curso: não finge "gerando"
+        assertEquals(TacticDecision.State.FALTA, v.state)
         assertTrue(v.lines.first().contains("anterior")); assertTrue(v.changes.isEmpty())
+    }
+
+    @Test fun generatingFlagShowsRecomputing() {
+        val oldSig = TacticDecision.sigOf(fields().plus(K.RIVAL_PLAN to sf("Jogo de passe")))
+        val v = TacticDecision.decide(inp(sig = oldSig, played = played(plan()), gen = true))
+        assertTrue(v.recomputing)
     }
 
     @Test fun repeatedReadingAndStrengthJitterDoNotRecompute() {

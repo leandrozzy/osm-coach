@@ -129,7 +129,8 @@ object TacticDecision {
         plan!!
         val t = HumanLab.tacticOf(plan)
         val fresh = sigFresh(i.autogenSig, f)
-        val recomputing = i.generating || !fresh
+        val stale = !fresh && !i.generating   // leitura mudou e NADA está gerando agora: não finge "gerando"
+        val recomputing = i.generating
         val rec = PlayedTactic.suggestedFields(plan)
         val read = PlayedTactic.readNow(i.played)
         val diffs = rec.mapNotNull { (k, v) -> read[k]?.let { rv -> if (PlayedTactic.same(k, v, rv)) null else Change(PlayedTactic.LABEL[k] ?: k, rv, v) } }
@@ -139,10 +140,11 @@ object TacticDecision {
         if (ref != null && allowed.last() != "Extremo") lines.add("Árbitro $ref: desarme até ${allowed.last()}.")
         if (rs.label != "atual") lines.add("Leitura do rival: ${rs.label} — ${rs.detail}")
         if (SecretTraining.on(f)) lines.add("Treino secreto do rival: o que não foi lido continua desconhecido.")
-        val note = if (recomputing) "Recomendação anterior: as leituras mudaram e a revisão ainda está sendo feita." else null
-        if (recomputing) {
-            lines.add(0, if (i.generating) "Recalculando com a leitura nova… (a tática abaixo ainda é a anterior)" else "Há leitura nova desde a última geração; a tática abaixo ainda é a anterior e ainda não foi revisada.")
-            return View(State.FALTA, slot, title, lines, emptyList(), null, true, true, HumanLab.table(t), note, filter, reasonOf(plan))
+        val note = if (recomputing) "Recomendação anterior: as leituras mudaram e a revisão ainda está sendo feita." else if (stale) "Recomendação anterior: as leituras mudaram desde que ela foi gerada." else null
+        if (recomputing || stale) {
+            lines.add(0, if (i.generating) "Recalculando com a leitura nova… (a tática abaixo ainda é a anterior)" else "Há leitura nova desde a última geração; a tática abaixo ainda é a anterior (não foi recalculada).")
+            val act = if (stale) "Toque em ⚡ Gerar tática para recalcular com a leitura nova" else null
+            return View(State.FALTA, slot, title, lines, emptyList(), act, true, recomputing, HumanLab.table(t), note, filter, reasonOf(plan))
         }
         val rival = listOfNotNull(known(f, K.RIVAL_FORMATION), known(f, K.RIVAL_PLAN)).joinToString(" • ")
         return when {

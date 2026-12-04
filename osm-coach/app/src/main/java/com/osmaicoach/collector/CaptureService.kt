@@ -644,7 +644,9 @@ class CaptureService : AccessibilityService() {
         // a lista não passa de ~55% da tela (o resto rola)
         scroll.layoutParams = LinearLayout.LayoutParams(maxW, LinearLayout.LayoutParams.WRAP_CONTENT)
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
-            val cap = (resources.displayMetrics.heightPixels * 0.38f).toInt()
+            // a bolha NÃO sobe: o cartão é que encolhe para caber no espaço abaixo dela (a lista do cartão rola)
+            val free = resources.displayMetrics.heightPixels - (overlayLp?.y ?: 0) - bubbleSize - (6 * dp).toInt() - (150 * dp).toInt()
+            val cap = minOf((resources.displayMetrics.heightPixels * 0.38f).toInt(), free).coerceAtLeast((80 * dp).toInt())
             if (scroll.height > cap) scroll.layoutParams = scroll.layoutParams.apply { height = cap }
         }
         val notice = chip("", 0xF2F5B942.toInt(), dp).apply {
@@ -731,9 +733,10 @@ class CaptureService : AccessibilityService() {
         try {
             wm.addView(box, lp)
             // o painel nunca passa da tela: se o conjunto (bola + cartão + aviso) ficar mais baixo que o espaço, sobe até caber (botões sempre visíveis)
+            // posição FIXA: a bolha nunca é empurrada para cima (antes o clamp mudava lp.y e ela "subia" ao abrir a Tática)
+            val fixedY = lp.y
             box.viewTreeObserver.addOnGlobalLayoutListener {
-                val maxY = (resources.displayMetrics.heightPixels - box.height - (56 * dp).toInt()).coerceAtLeast(0)
-                if (lp.y > maxY) { lp.y = maxY; try { wm.updateViewLayout(box, lp) } catch (ex: Exception) { } }
+                if (lp.y != fixedY) { lp.y = fixedY; try { wm.updateViewLayout(box, lp) } catch (ex: Exception) { } }
             }
             overlayBox = box
             overlay = end
