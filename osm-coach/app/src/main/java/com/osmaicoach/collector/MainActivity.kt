@@ -2190,7 +2190,8 @@ internal fun priorityPerSlot(items: List<TodoItem>, battleSlots: Set<Int> = empt
 @Composable
 internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int) -> Unit) {
     val now = System.currentTimeMillis()
-    val all = todoItems(data, now).filter { only == null || it.slot == only }
+    // "Tática pronta" não é pendência: o slot cai em "em dia" (sem card) para não poluir o Hoje
+    val all = todoItems(data, now).filter { (only == null || it.slot == only) && it.title != "Tática pronta" }
     val battle = data.slots.filter { it.compType?.contains("atalha", true) == true }.map { it.slot }.toSet()
     val sorted = priorityPerSlot(all, battle)
     val readySlots = data.slots.filter { !it.ended && it.state == null && sorted.none { t -> t.slot == it.slot } }.map { it.slot }
