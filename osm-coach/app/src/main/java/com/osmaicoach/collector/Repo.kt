@@ -1222,7 +1222,7 @@ class Repo(private val ctx: Context) {
             if (kind == "st") runCatching {
                 // clubes não mudam na temporada: grafia do cadastro (id estável); lista fechada = nome desconhecido (OCR/bolha) não vira clube
                 val reg = ResultsIngest.registry(this, slot, fieldMap(slot))
-                val exp0 = Clubs.expected(fieldMap(slot)); val act = Clubs.active(reg, exp0)
+                val exp0 = Clubs.expected(fieldMap(slot), reg); val act = Clubs.active(reg, exp0)
                 // com a lista do carrossel completa a Classificação NUNCA cria clube (só reconhece/ajusta a grafia); sem ela, vale a regra das 3 leituras
                 for (r in rows) if (!Clubs.junk(r.club) && (!act || Clubs.find(reg, r.club) != null)) Clubs.learn(reg, r.club, "classificacao", false, now)
                 Clubs.prune(reg, exp0)
@@ -1234,7 +1234,7 @@ class Repo(private val ctx: Context) {
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
                 val rg = ResultsIngest.registry(this, slot, fieldMap(slot))
-                val exp = Clubs.expected(fieldMap(slot)).takeIf { Clubs.carouselActive(rg, it) }
+                val exp = Clubs.expected(fieldMap(slot), rg).takeIf { Clubs.carouselActive(rg, it) }
                 val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha", exp)
                 // quais clubes ainda não foram lidos (nome, não só posição): o que o usuário precisa rolar
                 val lacking = if (v != null && exp != null) rg.map { it.name }.filter { n -> v.rows.none { Clubs.same(it.club, n) } } else emptyList()

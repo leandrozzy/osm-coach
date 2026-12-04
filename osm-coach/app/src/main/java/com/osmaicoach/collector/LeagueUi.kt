@@ -205,7 +205,7 @@ internal suspend fun loadStandings(repo: Repo, slot: Int, matches: List<MatchEnt
     val leagueDone = matches.count { it.result != null && it.round != null && !Fixtures.isCup(it) }.takeIf { it > 0 }
     val hasNext = f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > System.currentTimeMillis() } == true
     val reg = Clubs.parse(repo.dao.plan(slot, "clubs")?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
-    val exp0 = Clubs.expected(f)
+    val exp0 = Clubs.expected(f, reg)
     return Standings.build(Clubs.fixRows(reg, League.table(lg, "st"), exp0), lg.optLong("stAt", 0L), my, leagueDone, hasNext, f[K.COMP_TYPE]?.value == "Batalha", if (Clubs.carouselActive(reg, exp0)) exp0 else null)
 }
 

@@ -43,4 +43,23 @@ class Round21Test {
         val hit = l.firstOrNull { it.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key("Mandiolo")) >= 0.85 } == true }?.name
         assertEquals("Alemannia Aachen", hit)
     }
+
+    @Test fun roundTotalWithCupPhasesNeedsConfirmedRegistry() {
+        val f = mapOf(K.ROUND_TOTAL to StoredField("43", 1.0, 1L))
+        val nomes = listOf("Atlas Norte", "Borussia Leste", "Cruzeiro Sul", "Dinamo Oeste", "Esporte Vale", "Fortuna Alta", "Gremio Baixo", "Hertha Centro", "Inter Praia", "Juventude Sul",
+            "Karlsruhe Velho", "Lazio Baixa", "Mainz Leste", "Nurnberg Sul", "Osnabruck Alto", "Paderborn Verde", "Quilmes Norte", "Rapid Centro", "Schalke Oeste", "Tigre Branco")
+        val l = reg(*nomes.take(12).toTypedArray())
+        assertNull(Clubs.expected(f, l))                       // faltam clubes: a lista segue aberta
+        val full = reg(*nomes.toTypedArray())
+        assertEquals(20, Clubs.expected(f, full))              // 43 = 38 + 5 de copa
+        assertTrue(Clubs.carouselActive(full, 20))
+    }
+
+    @Test fun truncatedNameOfOneSourceIsNotANewClub() {
+        val l = reg("VfB Stuttgart II", "Atlas Norte")
+        Clubs.learn(l, "VfB Stuttgart", "carrossel", true, 2L)
+        val gone = Clubs.prune(l, null)
+        assertEquals(listOf("VfB Stuttgart (nome cortado)"), gone)
+        assertEquals(2, l.size)
+    }
 }

@@ -59,10 +59,15 @@ object Clubs {
     fun active(l: List<Club>, exp: Int?): Boolean = carouselActive(l, exp)
 
     /** Nº de clubes da liga pelo total de rodadas (38 rodadas = 20 clubes); sem liga normal (Copa/Batalha/desconhecido) = null: a lista nunca fecha. */
-    fun expected(f: Map<String, StoredField>): Int? {
+    fun expected(f: Map<String, StoredField>, reg: List<Club>? = null): Int? {
         if (f[K.COMP_TYPE]?.value == "Batalha") return null
         val t = f[K.ROUND_TOTAL]?.value?.filter { it.isDigit() }?.toIntOrNull() ?: return null
-        return if (t in 14..78 && t % 2 == 0) t / 2 + 1 else null
+        if (t !in 14..90) return null
+        // o total do Hub pode somar as fases da copa (3ª divisão alemã: 38 + 5 = 43): candidatos = liga pura + até 6 rodadas de copa;
+        // só vale o candidato que o cadastro já confirmou (nunca chuta; faltando clubes a lista segue ABERTA)
+        val cands = (0..6).filter { (t - it) % 2 == 0 && t - it >= 14 }.map { (t - it) / 2 + 1 }.toSet()
+        val have = reg?.count { ("carrossel" in it.src && it.votes.values.sum() >= 2) || it.src.size >= 2 } ?: return if (t % 2 == 0) t / 2 + 1 else null
+        return have.takeIf { it in cands }
     }
 
     /** Numeral do time reserva lido com ruído ("Sturm Graz Il", "Rapid Wien I|"): vira II. Um "I" sozinho fica. */
@@ -130,6 +135,9 @@ object Clubs {
         // nomes antigos com numeral sujo ("Stuttgart I|", "Hoffenheim l") são regravados limpos
         for (c in l) { val n = clean(c.name); if (n != c.name) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n } }
         val closed = carouselActive(l, exp)
+        // nome cortado ("VfB Stuttgart" do carrossel, sem o "II") de uma fonte só: é prefixo de outro clube, não clube novo
+        val keys = l.map { it to Txt.key(it.name) }
+        l.removeAll { c -> val k = Txt.key(c.name); (c.src.size < 2 && keys.any { (o, ok) -> o !== c && ok.length > k.length && ok.startsWith(k) }).also { if (it) gone.add(c.name + " (nome cortado)") } }
         val it = l.iterator()
         while (it.hasNext()) {
             val c = it.next()
