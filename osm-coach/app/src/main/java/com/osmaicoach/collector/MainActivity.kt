@@ -1675,7 +1675,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 missing = gameMissing.size,
                 missingNames = gameMissing.map { it.label },
                 nextAt = known(f, K.MATCH_AT)?.toLongOrNull(),
-                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && Director.rivalConfirmed(f, now) && tacticIsForThisGame(tplan, f) },
+                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && (Director.rivalConfirmed(f, now) || Director.beyondWindow(f, now)) && tacticIsForThisGame(tplan, f) },
                 rivalGaps = Director.tacticGaps(f, now).isNotEmpty(),
                 readPre = Director.groups(f, now)[0].ok,
                 readAna = Director.groups(f, now)[1].ok,
@@ -1694,7 +1694,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 rivalFormNote = sf.rival?.note,
                 rivalFormStale = sf.rival?.stale ?: false,
                 prepLevel = f[K.PREP_LEVEL]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value,
-                tacticStale = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && !Director.rivalConfirmed(f, now) },
+                tacticStale = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && !Director.rivalConfirmed(f, now) && !Director.beyondWindow(f, now) },
                 needsResult = awaiting != null,
                 win = tplan?.takeIf { tacticCurrent(it, f) && !Fixtures.seasonEnded(f, all, now) }?.let { Director.winProb(repo, slot, it) },
                 rivalChanged = rivalChangesOf(repo, slot),
@@ -2167,6 +2167,7 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
             else TodoItem(s.slot, "📋", "Montar a tática no OSM", "Já está pronta: abra a tela de Tática do jogo", 3, 4))
         // tática disponível e leituras válidas: só avisa que está pronta (nada de pedir releitura)
         if (s.tacticReady && !s.tacticStale && s.mounted && at != null && at > now) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Já montada no OSM · jogo em ${countdownShort(at)}", 1, 4))
+        else if (s.tacticReady && !s.tacticStale && at != null && at - now > Director.TACTIC_WINDOW_MS) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Gerada antes da hora: vale · monte no OSM perto do jogo (em ${countdownShort(at)})", 1, 4))
     }
     for (w in data.work) {
         val idle = w.seats.filter { it.role != "UNI" && (it.state == "empty" || it.state == "done" || (it.endAt != null && it.endAt <= now)) }
@@ -2364,7 +2365,7 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
         WdlBar(s.win, Modifier.padding(top = 12.dp))
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MetricBar("Dados lidos", s.pct, "${s.pct}%", if (s.pct >= 80) C.OK else if (s.pct >= 50) C.GOLD else C.WARN, Modifier.weight(1f))
-            MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "só nas 8 h antes" else if (s.tacticStale) "reler rival" else "falta", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
+            MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "ainda não gerada" else if (s.tacticStale || s.rivalGaps) "ler o rival" else "falta gerar", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
         }
         TacticStatusLine(s)
         val inWindow = at!! - now <= Director.TACTIC_WINDOW_MS
@@ -2463,7 +2464,7 @@ internal fun TacticStatusLine(s: SlotSummary) {
         s.tacticReady && s.autoChk != null && s.autoChk > (s.autoAt ?: 0L) -> Triple("✅", "Análise do rival conferida ${ago(s.autoChk)}: não mudou, a tática continua valendo", C.OK)
         s.tacticReady && s.autoAt != null -> Triple("✅", "Tática gerada ${ago(s.autoAt)}: monte no OSM antes do jogo", C.OK)
         s.tacticReady -> Triple("✅", "Tática pronta: monte no OSM antes do jogo", C.OK)
-        far -> Triple("⏳", "Jogo longe: a tática é gerada nas últimas 8 h antes dele", C.MUTED)
+        far -> Triple("⏳", "Jogo longe: a tática sai sozinha nas últimas 8 h (ou gere agora na bolha/aba Tática)", C.MUTED)
         s.rivalGaps -> Triple("🔎", "Antes de gerar a tática, leia o rival (passos abaixo)", C.WARN)
         else -> Triple("⚡", "Falta gerar a tática deste jogo", C.GOLD)
     }
@@ -2874,6 +2875,7 @@ internal suspend fun loadDirector(ctx: Context): List<DirSlot> {
         val next = when {
             s.needsResult -> "registrar o resultado do último jogo"
             !s.ended && s.tacticStale && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "reler o rival (Pré-jogo e Análise) para confirmar a tática"
+            !s.ended && !s.tacticReady && s.rivalGaps && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "ler o rival (Pré-jogo e Análise) para poder gerar a tática"
             !s.ended && !s.tacticReady && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "gerar a tática do próximo jogo"
             freeSeat != null -> (if (freeSeat.state == "done") "pegar o treino concluído e " else "") +
                 "ocupar o treinador " + (if (freeSeat.role == "UNI") "universal" else freeSeat.role) +

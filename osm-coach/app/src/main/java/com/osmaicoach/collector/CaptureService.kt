@@ -266,6 +266,23 @@ class CaptureService : AccessibilityService() {
         }
     }
 
+    /** ⚡ Gerar tática a qualquer momento (fora das 8 h também). Sem as leituras do rival, o motivo aparece no cartão. */
+    private fun generateFromBubble(slot: Int) {
+        if (GenState.running("tactic", slot) || GenState.running("tactic_ai", slot)) { Toast.makeText(this, "Já estou gerando a tática do S$slot…", Toast.LENGTH_SHORT).show(); return }
+        Toast.makeText(this, "Gerando a tática do S$slot…", Toast.LENGTH_SHORT).show()
+        startGeneration(applicationContext, "tactic", slot)
+        refreshDecision()
+        scope.launch {
+            var waited = 0
+            while (waited < 150_000 && (GenState.running("tactic", slot) || GenState.running("tactic_ai", slot))) { kotlinx.coroutines.delay(1500); waited += 1500 }
+            val j = GenState.get("tactic", slot)
+            withContext(Dispatchers.Main) {
+                if (j != null && j.ok == false) Toast.makeText(this@CaptureService, j.error ?: "Não consegui gerar a tática.", Toast.LENGTH_LONG).show()
+                refreshDecision()
+            }
+        }
+    }
+
     private fun openAppAt(slot: Int, tab: Int, filter: String?) {
         runCatching {
             startActivity(android.content.Intent(this, MainActivity::class.java).putExtra("slot", slot).putExtra("tab", tab)
@@ -315,6 +332,7 @@ class CaptureService : AccessibilityService() {
         } else {
             if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar detalhes" else "Ver detalhes", 0xFF1C2938.toInt(), dp).apply {
                 setOnClickListener { showFullTable = !showFullTable; refreshDecision() } }, lp())
+            btns.addView(chip(if (v.recomputing) "⚙ Gerando…" else "⚡ Gerar tática", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { generateFromBubble(v.slot) } }, lp())
             btns.addView(chip("🔎 Ver jogos parecidos", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, v.chartFilter) } }, lp())
             btns.addView(chip("📈 Gráficos do slot", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, null) } }, lp())
         }

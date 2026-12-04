@@ -77,7 +77,6 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
         for (m in modes) FilterPill("$m (${current.count { it.mode == m && it.result != null }})", m == mode) { modeSel = m }
     }
     val g = current.filter { it.mode == mode }
-    DecisionPanel(g, mode, onOpenResult)
     val k = SlotBi.kpi(g)
     Text("Temporada atual • $mode" + (if (modes.size > 1) " (Liga, Copa e Batalha nunca são somadas)" else ""), color = C.MUTED, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
 
@@ -89,6 +88,43 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Kpi("Pts por jogo", "%.2f".format(k.ppg).replace('.', ','), "máximo 3,00", Modifier.weight(1f), C.PRIMARY)
         Kpi("Gols", if (k.goalGames > 0) "${k.gf}–${k.ga}" else "sem leitura", if (k.goalGames > 0) "saldo ${if (k.gf - k.ga > 0) "+" else ""}${k.gf - k.ga} (${k.goalGames} jogos com placar)" else "", Modifier.weight(1f), C.INFO)
+    }
+
+    // distribuição V/E/D (barra única)
+    val (dw, de, dd) = SlotBi.distribution(g)
+    if (dw + de + dd > 0) Panel {
+        PanelTitle("Vitórias, empates e derrotas")
+        Row(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))) {
+            if (dw > 0) Box(Modifier.weight(dw.toFloat()).height(22.dp).background(C.OK), contentAlignment = Alignment.Center) { Text("$dw", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = androidx.compose.ui.graphics.Color(0xFF081A3C)) }
+            if (de > 0) Box(Modifier.weight(de.toFloat()).height(22.dp).background(C.GOLD), contentAlignment = Alignment.Center) { Text("$de", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = androidx.compose.ui.graphics.Color(0xFF081A3C)) }
+            if (dd > 0) Box(Modifier.weight(dd.toFloat()).height(22.dp).background(C.BAD), contentAlignment = Alignment.Center) { Text("$dd", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = androidx.compose.ui.graphics.Color(0xFF081A3C)) }
+        }
+        Text("Verde = vitórias • amarelo = empates • vermelho = derrotas (${dw + de + dd} jogos)", color = C.MUTED, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+
+    // gols por rodada + saldo acumulado (só jogos com placar lido)
+    val gr = SlotBi.goalsByRound(g)
+    if (gr.size >= 2) Panel {
+        PanelTitle("Gols por rodada")
+        GoalsBars(gr)
+        Text("Saldo de gols acumulado", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp))
+        LineChart(SlotBi.cumulativeGoalDiff(gr).map { it.toFloat() }, C.INFO, signed = true)
+        Text("Só os ${gr.size} jogos com placar lido (jogo sem placar não vira 0×0).", color = C.MUTED, fontSize = 11.sp)
+    }
+    val rt = SlotBi.goalRates(g)
+    val sa = SlotBi.shotAverages(g)
+    if (rt != null || sa != null) Panel {
+        PanelTitle("Ataque e defesa")
+        rt?.let {
+            Bar("Marcou gol em ${it.scored} de ${it.n} jogos", it.scored.toDouble() / it.n, C.PRIMARY, "média ${"%.1f".format(it.avgFor).replace('.', ',')} gols marcados por jogo") { }
+            Bar("Não sofreu gol em ${it.cleanSheets} de ${it.n} jogos", it.cleanSheets.toDouble() / it.n, C.OK, "média ${"%.1f".format(it.avgAgainst).replace('.', ',')} gols sofridos por jogo") { }
+        }
+        sa?.let {
+            val mx = maxOf(it.forAvg, it.againstAvg, 1.0).toFloat()
+            ShotBar("remates a favor", Math.round(it.forAvg).toInt(), (it.forAvg / mx).toFloat(), C.PRIMARY)
+            ShotBar("remates contra", Math.round(it.againstAvg).toInt(), (it.againstAvg / mx).toFloat(), C.INFO)
+            Text("Média de remates por jogo em ${it.n} jogo(s) com os dois lados lidos" + (it.goalsPerShot?.let { x -> " • ${"%.0f".format(x * 100)}% dos remates viraram gol" } ?: ""), color = C.MUTED, fontSize = 11.sp)
+        }
     }
 
     // achados automáticos
@@ -142,6 +178,12 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
         for (r in st) RowBar(r)
         Text("Só estilos realmente lidos; jogos sem estilo lido ficam de fora.", color = C.MUTED, fontSize = 11.sp)
     }
+    val bsr = SlotBi.byStrength(g)
+    if (bsr.size >= 2) Panel { PanelTitle("Contra rival mais forte × mais fraco"); for (r in bsr) RowBar(r); Text("Pela diferença de força lida no Pré-jogo; jogo sem força lida fica de fora.", color = C.MUTED, fontSize = 11.sp) }
+    val brf = SlotBi.byRivalFormation(g)
+    if (brf.size >= 2) Panel { PanelTitle("Contra a formação do rival"); for (r in brf) RowBar(r); Text("Só formação lida do rival.", color = C.MUTED, fontSize = 11.sp) }
+    val bmf = SlotBi.byMyFormation(g)
+    if (bmf.size >= 2) Panel { PanelTitle("Minha formação (jogada confirmada)"); for (r in bmf) RowBar(r); Text("Só jogos em que a tática jogada foi confirmada; a sugerida não entra.", color = C.MUTED, fontSize = 11.sp) }
     if (all) {
         val bs = SlotBi.bySlot(g)
         if (bs.size > 1) Panel { PanelTitle("Comparação entre slots"); for (r in bs) RowBar(r) }
@@ -167,6 +209,9 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     // cobertura
     val cv = SlotCharts.coverage(g)
     Text("Base dos gráficos: ${cv.total} jogos com resultado • ${cv.withScore} com placar • ${cv.withStats} com remates • ${cv.withApplied} com tática jogada confirmada.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp))
+
+    // por último: o que decide a próxima partida (os gráficos vêm primeiro)
+    DecisionPanel(g, mode, onOpenResult)
 }
 
 @Composable
@@ -185,22 +230,23 @@ private fun RowBar(r: SlotBi.Row) {
 }
 
 @Composable
-private fun LineChart(values: List<Float>, color: androidx.compose.ui.graphics.Color, maxFixed: Float? = null) {
+private fun LineChart(values: List<Float>, color: androidx.compose.ui.graphics.Color, maxFixed: Float? = null, signed: Boolean = false) {
     if (values.size < 2) return
-    val maxV = (maxFixed ?: values.max()).coerceAtLeast(1f)
+    val minV = if (signed) minOf(values.min(), 0f) else 0f
+    val maxV = (maxFixed ?: maxOf(values.max(), if (signed) 0f else 1f)).let { if (it - minV < 1f) minV + 1f else it }
     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(90.dp).padding(vertical = 4.dp)) {
         val w = size.width; val h = size.height
         val step = w / (values.size - 1)
         val path = androidx.compose.ui.graphics.Path()
         values.forEachIndexed { i, v ->
-            val x = i * step; val y = h - (v / maxV) * h
+            val x = i * step; val y = h - ((v - minV) / (maxV - minV)) * h
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawLine(color.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(0f, h), androidx.compose.ui.geometry.Offset(w, h), strokeWidth = 2f)
         drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f))
-        values.forEachIndexed { i, v -> drawCircle(color, 6f, androidx.compose.ui.geometry.Offset(i * step, h - (v / maxV) * h)) }
+        values.forEachIndexed { i, v -> drawCircle(color, 6f, androidx.compose.ui.geometry.Offset(i * step, h - ((v - minV) / (maxV - minV)) * h)) }
     }
-    Text("de ${values.first().toInt()} a ${values.last().toInt()} (pico ${values.max().toInt()})", color = C.MUTED, fontSize = 10.5.sp)
+    Text("de ${values.first().toInt()} a ${values.last().toInt()} (pico ${values.max().toInt()}" + (if (signed) ", pior ${values.min().toInt()}" else "") + ")", color = C.MUTED, fontSize = 10.5.sp)
 }
 
 @Composable
@@ -252,4 +298,22 @@ private fun DecisionPanel(g: List<SlotCharts.Game>, mode: String, onOpenResult: 
         for (x in cmp.take(8)) Text("J${x.round ?: "?"} vs ${x.rival ?: "?"} • ${x.result}" + (if (x.gf != null && x.ga != null) " ${x.gf}×${x.ga}" else "") + (if (x.human == true) " • humano" else "") + (x.tactic?.let { " • $it" } ?: ""),
             fontSize = 12.sp, modifier = Modifier.fillMaxWidth().clickable { onOpenResult(x) }.padding(vertical = 3.dp))
     }
+}
+
+
+/** Gols marcados (azul) e sofridos (laranja) por rodada, lado a lado. */
+@Composable
+private fun GoalsBars(l: List<SlotBi.GoalsRound>) {
+    val mx = (l.maxOf { maxOf(it.gf, it.ga) }).coerceAtLeast(1)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+        for (x in l) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.height(70.dp)) {
+                Box(Modifier.width(10.dp).height((4 + 62 * x.gf / mx).dp).clip(RoundedCornerShape(3.dp)).background(C.PRIMARY))
+                Box(Modifier.width(10.dp).height((4 + 62 * x.ga / mx).dp).clip(RoundedCornerShape(3.dp)).background(C.WARN))
+            }
+            Text("${x.gf}-${x.ga}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Text("J${x.round}", fontSize = 9.5.sp, color = C.MUTED)
+        }
+    }
+    Text("Azul = gols marcados • laranja = gols sofridos", color = C.MUTED, fontSize = 10.5.sp)
 }

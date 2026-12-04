@@ -288,8 +288,8 @@ internal fun NextGameHero(slots: List<SlotSummary>, selected: Int?, onOpen: (Int
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.Center) {
             val tac = when {
                 s.tacticReady -> "✓ tática pronta" to C.OK
-                at - now > Director.TACTIC_WINDOW_MS -> "tática só nas 8 h antes" to C.MUTED
-                s.tacticStale || s.rivalGaps -> "reler o rival" to C.WARN
+                at - now > Director.TACTIC_WINDOW_MS -> "tática: nas 8 h antes (ou gere agora)" to C.MUTED
+                s.tacticStale || s.rivalGaps -> "ler o rival (Análise)" to C.WARN
                 else -> "falta gerar a tática" to C.WARN
             }
             DsChip(tac.first, tac.second)

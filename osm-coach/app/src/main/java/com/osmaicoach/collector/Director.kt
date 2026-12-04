@@ -664,6 +664,10 @@ object Director {
 
     const val TACTIC_WINDOW_MS = 8L * 3600_000L
 
+    /** Jogo ainda MAIS longe que a janela das 8 h: a tática feita antes (à mão) vale; só perto do jogo a leitura velha vira "reler". */
+    fun beyondWindow(f: Map<String, StoredField>, now: Long): Boolean =
+        f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it - now > TACTIC_WINDOW_MS } == true
+
     /**
      * Árbitro DESTE jogo: só vale se foi lido há pouco (3 h). Um árbitro lido num jogo anterior (30 h de validade do campo)
      * fazia o app recomendar desarme "Agressivo/Extremo" com o árbitro de agora desconhecido.

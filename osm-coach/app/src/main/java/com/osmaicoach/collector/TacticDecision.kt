@@ -120,7 +120,7 @@ object TacticDecision {
                     lines.add("Ainda não há tática para ESTE jogo" + (plan?.let { " (a guardada era contra ${it.optString("rival")})" } ?: "") + ".")
                     act = "Falta ler: ${g.name.substringBefore(" (")} (${g.missing.joinToString(", ")}). ${g.where}"
                 }
-                matchAt != null && matchAt - now > Director.TACTIC_WINDOW_MS -> { lines.add("A tática é gerada nas últimas 8 h antes do jogo (o rival humano ainda pode mudar tudo)."); act = null }
+                matchAt != null && matchAt - now > Director.TACTIC_WINDOW_MS -> { lines.add("A tática sai sozinha nas últimas 8 h antes do jogo (o rival humano ainda pode mudar tudo). Se quiser, gere agora."); act = "Toque em ⚡ Gerar tática" }
                 else -> { lines.add("Leituras completas, mas ainda não há tática para este jogo."); act = "Abra o Pré-jogo no OSM para eu gerar" }
             }
             if (rs.label != "atual") lines.add("Leitura do rival: ${rs.label} — ${rs.detail}")

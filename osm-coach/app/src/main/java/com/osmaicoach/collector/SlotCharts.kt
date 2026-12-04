@@ -221,6 +221,43 @@ object SlotBi {
         return out
     }
 
+    /** Distribuição V/E/D (só jogos com resultado lido). */
+    fun distribution(g: List<SlotCharts.Game>): Triple<Int, Int, Int> { val k = kpi(g); return Triple(k.w, k.e, k.d) }
+
+    /** Gols por rodada e saldo acumulado: SÓ jogos com placar lido (sem placar = fora, nunca zero). */
+    class GoalsRound(val round: Int, val gf: Int, val ga: Int)
+    fun goalsByRound(g: List<SlotCharts.Game>): List<GoalsRound> =
+        g.filter { it.result != null && it.round != null && it.gf != null && it.ga != null }.sortedBy { it.round }.map { GoalsRound(it.round!!, it.gf!!, it.ga!!) }
+    fun cumulativeGoalDiff(l: List<GoalsRound>): List<Int> { var a = 0; return l.map { a += it.gf - it.ga; a } }
+
+    /** Jogos marcando / sem sofrer gol, sobre os jogos COM placar lido. */
+    class GoalRates(val n: Int, val scored: Int, val cleanSheets: Int, val avgFor: Double, val avgAgainst: Double)
+    fun goalRates(g: List<SlotCharts.Game>): GoalRates? {
+        val p = g.filter { it.result != null && it.gf != null && it.ga != null }
+        if (p.isEmpty()) return null
+        return GoalRates(p.size, p.count { it.gf!! > 0 }, p.count { it.ga!! == 0 }, p.sumOf { it.gf!! }.toDouble() / p.size, p.sumOf { it.ga!! }.toDouble() / p.size)
+    }
+
+    /** Média de remates a favor/contra e gols por remate, SÓ nos jogos com os dois lados lidos. */
+    class ShotAvg(val n: Int, val forAvg: Double, val againstAvg: Double, val goalsPerShot: Double?)
+    fun shotAverages(g: List<SlotCharts.Game>): ShotAvg? {
+        val p = g.filter { it.result != null && it.shotsFor != null && it.shotsAgainst != null }
+        if (p.isEmpty()) return null
+        val sf = p.sumOf { it.shotsFor!! }
+        val gl = p.filter { it.gf != null }
+        val gps = if (gl.isNotEmpty() && gl.sumOf { it.shotsFor!! } > 0) gl.sumOf { it.gf!! }.toDouble() / gl.sumOf { it.shotsFor!! } else null
+        return ShotAvg(p.size, sf.toDouble() / p.size, p.sumOf { it.shotsAgainst!! }.toDouble() / p.size, gps)
+    }
+
+    /** Pts/jogo por força relativa do rival (favorito/parelho/azarão) e por formação do rival lida; jogos sem leitura ficam de fora. */
+    fun byStrength(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && it.bucket.isNotBlank() }.groupBy { it.bucket }, true)
+    fun byRivalFormation(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && !it.rivalFormation.isNullOrBlank() }.groupBy { it.rivalFormation!! }, true)
+    /** Pts/jogo por formação MINHA (jogada confirmada × só sugerida não se misturam: aqui só confirmada). */
+    fun byMyFormation(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && it.applied && it.tactic != null }.groupBy { it.tactic!!.substringBefore(" • ") }, true)
+
     fun mainMode(g: List<SlotCharts.Game>): String? = g.filter { it.result != null }.groupBy { it.mode }.maxByOrNull { it.value.size }?.key
 }
 
