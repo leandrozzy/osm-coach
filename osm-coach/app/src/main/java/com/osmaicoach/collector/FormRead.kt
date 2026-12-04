@@ -60,7 +60,7 @@ object FormRead {
         return when {
             current -> RivalForm(res, "resultados", last, false, "${res.length} resultado${if (res.length > 1) "s" else ""} confirmado${if (res.length > 1) "s" else ""}, até a rodada $last")
             d != null -> RivalForm(d, "prejogo", null, false, "Bolinhas do Pré-jogo (não são placares confirmados)" + (if (res.isNotEmpty()) "; só ${res.length} resultado(s) confirmado(s) até a rodada $last" else ""))
-            res.isNotEmpty() -> RivalForm(res, "resultados", last, true, "Série desatualizada: resultados só até a rodada $last (faltam as mais recentes). Abra Resultados no OSM.")
+            res.isNotEmpty() -> RivalForm(res, "resultados", last, true, "Série desatualizada: resultados só até a rodada $last. " + (roundDone?.takeIf { it > last }?.let { r -> "Leia no OSM (Resultados) a${if (r - last > 1) "s rodadas ${last + 1} a $r" else " rodada $r"}." } ?: "Abra Resultados no OSM e leia as rodadas mais recentes."))
             else -> null
         }
     }

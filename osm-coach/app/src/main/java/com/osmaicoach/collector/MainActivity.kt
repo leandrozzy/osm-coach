@@ -2365,7 +2365,7 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
         WdlBar(s.win, Modifier.padding(top = 12.dp))
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MetricBar("Dados lidos", s.pct, "${s.pct}%", if (s.pct >= 80) C.OK else if (s.pct >= 50) C.GOLD else C.WARN, Modifier.weight(1f))
-            MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "ainda não gerada" else if (s.tacticStale || s.rivalGaps) "ler o rival" else "falta gerar", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
+            if (s.tacticReady || at!! - now <= Director.TACTIC_WINDOW_MS) MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "ainda não gerada" else if (s.tacticStale || s.rivalGaps) "ler o rival" else "falta gerar", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
         }
         TacticStatusLine(s)
         val inWindow = at!! - now <= Director.TACTIC_WINDOW_MS
@@ -2456,6 +2456,8 @@ internal fun TacticStatusLine(s: SlotSummary) {
     val at = s.nextAt ?: return
     if (at <= now || s.ended) return
     val far = at - now > Director.TACTIC_WINDOW_MS
+    // jogo longe e nada de tática a dizer: não repete "tática isso/aquilo" toda vez que abre o slot
+    if (far && !s.tacticReady && s.rivalChanged.isEmpty() && !GenState.running("tactic", s.slot)) { ReadChips(s); return }
     val (icon, text, col) = when {
         GenState.running("tactic", s.slot) || GenState.running("tactic_ai", s.slot) -> Triple("⚙", "Gerando a tática…", C.PRIMARY)
         s.rivalChanged.isNotEmpty() -> Triple("⚠", "O rival mudou: gere a tática de novo", C.WARN)

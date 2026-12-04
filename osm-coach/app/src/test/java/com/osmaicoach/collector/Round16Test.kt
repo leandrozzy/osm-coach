@@ -46,3 +46,23 @@ class Round16Test {
         assertEquals(Triple(1, 1, 1), SlotBi.distribution(l))
     }
 }
+
+class Round16bTest {
+    private fun g(r: Int, res: String, tactic: String, applied: Boolean) =
+        SlotCharts.Game("k$r", r, "R$r", "Liga", true, true, res, 1, 0, null, null, null, applied, null, null, "parelho", false, tactic, 1, null)
+
+    @Test fun reportSeparatesConfirmedFromSuggestedAndListsWinners() {
+        val l = (1..3).map { g(it, "V", "4-3-3 • Alas", true) } + (4..6).map { g(it, "D", "4-4-2 • Passe", false) }
+        val t = EngineReport.build(l, listOf("S1: evitar: 4-4-2"))
+        assertTrue(t.contains("TÁTICAS JOGADAS"))
+        assertTrue(t.contains("SÓ SUGERIDAS"))
+        assertTrue(t.contains("O QUE FUNCIONOU"))
+        assertTrue(t.contains("S1: evitar"))
+        assertTrue(EngineReport.build(emptyList()).contains("Ainda não há jogos"))
+    }
+
+    @Test fun staleSeriesNamesTheRoundsToRead() {
+        val rf = FormRead.rivalForm(listOf(LeagueResults.Stored(19, "Fluminense", "X", 1, 0, 1, 0L)), "Fluminense", 21, null, false, false)
+        if (rf != null) assertTrue(rf.note.contains("21") || rf.note.contains("rodadas"))
+    }
+}

@@ -629,10 +629,13 @@ class Repo(private val ctx: Context) {
      * parcial mostravam 1–2 bolinhas e apagavam as 5). Guarda a rodada da leitura: o jogo seguinte completa as bolinhas
      * com os resultados novos (`FormRead.mine`). Plano `formread` {tag, round, my, rival, at}.
      */
+    private val lastFormLog = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private fun formLog(slot: Int, msg: String) { if (lastFormLog.put(slot, msg) != msg) Diag.log(msg) }
+
     private suspend fun keepForms(slot: Int, ex: Extraction, now: Long) {
         val my = ex.fields[K.MY_FORM]?.value?.takeIf { it.isNotEmpty() }
         val rv = ex.fields[K.RIVAL_FORM]?.value?.takeIf { it.isNotEmpty() }
-        if (my == null && rv == null) return
+        if (my == null && rv == null) { formLog(slot, "S$slot Pré-jogo: bolinhas NÃO lidas nesta passada (nem as minhas nem as do rival)"); return }
         val f = fieldMap(slot)
         val round = f[K.ROUND]?.value?.toIntOrNull() ?: ex.roundRead ?: -1
         val tag = "$round|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")
@@ -644,6 +647,7 @@ class Repo(private val ctx: Context) {
         }
         val m = pick("my", my)
         val r = pick("rival", rv)
+        formLog(slot, "S$slot bolinhas: meu '${my ?: "não lido"}' rival '${rv ?: "não lido"}' • guardado: meu '$m' rival '$r' • rodada $round, rival '${f[K.RIVAL_TEAM]?.value ?: "?"}'" + if (!same && old.optString("tag").isNotEmpty()) " • jogo/rival mudou desde a leitura anterior" else "")
         dao.putPlan(PlanEntity(slot, "formread", JSONObject().put("tag", tag).put("round", round).put("my", m).put("rival", r).put("at", now).toString(), now))
         if (m.isNotEmpty()) dao.putField(FieldEntity(slot, K.MY_FORM, m, 0.85, now, "ocr"))
         if (r.isNotEmpty()) dao.putField(FieldEntity(slot, K.RIVAL_FORM, r, 0.85, now, "ocr"))

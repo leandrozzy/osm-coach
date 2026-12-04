@@ -828,6 +828,15 @@ internal fun SettingsTab() {
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("📥 Exportar diagnóstico completo") }
             if (exportMsg.isNotBlank()) Text(exportMsg, fontSize = 13.sp, color = if (exported?.zipUri != null) C.OK else C.WARN)
+            var engineText by remember { mutableStateOf("") }
+            OutlinedButton(
+                onClick = { exportScope.launch { engineText = withContext(Dispatchers.IO) { runCatching { EngineReport.load(ctx) }.getOrElse { "Não consegui gerar: " + (it.message ?: it.javaClass.simpleName) } } } },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) { Text("🧠 Diagnóstico do motor de táticas (todos os jogos)") }
+            if (engineText.isNotBlank()) {
+                Text(engineText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                OutlinedButton(onClick = { EngineReport.share(ctx, engineText) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("📤 Enviar este diagnóstico") }
+            }
             // desfazer perda de dados: volta elenco, calendário, campos e planos de um diagnóstico salvo
             var restoreRoot by remember { mutableStateOf<JSONObject?>(null) }
             var restoreMsg by remember { mutableStateOf("") }

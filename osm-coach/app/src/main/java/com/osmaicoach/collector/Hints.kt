@@ -260,6 +260,14 @@ object Hints {
         val gaps = if (activeSlot && gameSoon) Director.tacticGaps(f, now) else emptyList()
         if (gaps.isNotEmpty()) pend.add(Hint("🔎", "Leia o rival antes da tática", Director.checklist(f, now) + " → " + gaps.first().second, true))
         else if (activeSlot && tacticOk.not() && gameSoon) pend.add(Hint("⚡", "Gere a tática deste jogo no app", "Toque em 📱 App → Slots → Tática → Gerar.", true))
+        // leituras que faltam fora da tática: resultado do último jogo e série do rival desatualizada (diz QUAIS rodadas ler)
+        if (activeSlot) runCatching {
+            val all = repo.dao.matchesOf(slot)
+            val due = Fixtures.resultDue(all, repo.scoredRounds(slot), now, f[K.ROUND]?.value?.toIntOrNull(), null)
+            if (due != null) pend.add(Hint("📊", "Leia o resultado do último jogo", "OSM → Resultados/Relatório do jogo (rodada ${due.round ?: "?"}): o app aprende com o placar.", true))
+            val rf = slotForms(repo, slot, f, all, now).rival
+            if (rf != null && rf.stale) pend.add(Hint("📊", "Leia os Resultados da liga", rf.note, true))
+        }
         if (activeSlot && ch.isNotEmpty()) pend.add(Hint("⚠", "O rival mudou: gere a tática de novo", RivalWatch.headline(ch), true))
 
         // tática gerada: montar no OSM é pendência até a tela de tática do jogo confirmar que está igual
