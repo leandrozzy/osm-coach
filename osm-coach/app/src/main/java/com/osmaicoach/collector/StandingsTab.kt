@@ -225,7 +225,7 @@ internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSO
         val valid = all.filter { g -> losers.none { l -> LeagueResults.sameClub(l, g.home!!) || LeagueResults.sameClub(l, g.away!!) } }
             .sortedWith(compareByDescending<CupSlot> { it.gh != null }.thenByDescending { it.n }.thenByDescending { it.at })
         val used = ArrayList<String>(); val keep = ArrayList<CupSlot>()
-        val cap = CUP_SIZE[ph]
+        val cap = LeagueResults.cupCap(ph, canon.size.takeIf { strict })
         for (g in valid) {
             if (cap != null && keep.size >= cap) break
             if (used.any { LeagueResults.sameClub(it, g.home!!) || LeagueResults.sameClub(it, g.away!!) }) continue
@@ -253,7 +253,9 @@ internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSO
         if (list.any { it.mine }) continue                               // já tenho jogo nesta fase
         if (opp != null && out.values.any { l -> l.any { it.mine && (LeagueResults.sameClub(it.home ?: "", opp) || LeagueResults.sameClub(it.away ?: "", opp)) } }) continue
         if (m.result == null && ph <= lastMine) continue                 // jogo sem placar numa fase que já passei
-        if (CUP_SIZE[ph]?.let { list.size >= it } == true) continue
+        if (LeagueResults.cupCap(ph, canon.size.takeIf { strict })?.let { list.size >= it } == true) continue
+        // meu time só entra onde há rival conhecido ou placar lido: nunca chuta que avancei (fases futuras sem rival = fora)
+        if (opp == null && m.result == null) continue
         val mineHome = m.home != false
         val gh = if (mineHome) m.scoreMine else m.scoreOpp; val ga = if (mineHome) m.scoreOpp else m.scoreMine
         prevPh = maxOf(prevPh, ph)
@@ -266,14 +268,16 @@ internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSO
 @Composable
 private fun CupBracket(slot: Int, d: SlotData) {
     val ctx = LocalContext.current
-    val br = rememberLoaded<Map<Int, List<CupSlot>>>(emptyMap(), UiBus.version, "cup$slot") {
+    val brc = rememberLoaded<Pair<Map<Int, List<CupSlot>>, Int?>>(Pair(emptyMap(), null), UiBus.version, "cup$slot") {
         runCatching {
             val repo = Repo(ctx); val f = repo.fieldMap(slot)
             val lres = repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
             val lfix = repo.dao.plan(slot, "lfix")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-            cupBracket(d.matches, lres, lfix, LeagueResults.compKey(f), f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value, ResultsIngest.knownClubs(repo, slot, f))
-        }.getOrDefault(emptyMap())
+            val kc = ResultsIngest.knownClubs(repo, slot, f)
+            Pair(cupBracket(d.matches, lres, lfix, LeagueResults.compKey(f), f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value, kc), kc.size.takeIf { kc.size >= 8 })
+        }.getOrDefault(Pair(emptyMap(), null))
     }
+    val br = brc.first
     if (br.isEmpty()) return
     val names = mapOf(1 to "Fase preliminar", 2 to "Oitavos de final", 3 to "Quartos de final", 4 to "Meias finais", 5 to "Final")
     DsSection("Copa • chaveamento", "do Calendário e dos Resultados")
@@ -288,7 +292,7 @@ private fun CupBracket(slot: Int, d: SlotData) {
                 if (games == null) Text("a definir (ainda não lido)", fontSize = 12.sp, color = C.MUTED)
                 else {
                     for (g in games) CupCard(g)
-                    CUP_SIZE[ph]?.let { cap -> if (games.size < cap) Text("${games.size} de $cap jogos lidos", fontSize = 11.5.sp, color = C.WARN, modifier = Modifier.padding(top = 4.dp)) }
+                    LeagueResults.cupCap(ph, brc.second)?.let { cap -> if (games.size < cap) Text("${games.size} de $cap jogos lidos", fontSize = 11.5.sp, color = C.WARN, modifier = Modifier.padding(top = 4.dp)) }
                 }
             }
         }

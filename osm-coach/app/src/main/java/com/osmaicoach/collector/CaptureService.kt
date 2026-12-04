@@ -484,7 +484,7 @@ class CaptureService : AccessibilityService() {
         // lendo/capturando: arco giratório (dá para ver que está trabalhando e quanto tempo ficar na tela); parado: anel cheio; terminou: anel verde + "pulinho"
         r.background = if (spinning) ArcRing(col, 3.5f * dp) else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke((3.5f * dp).toInt(), col) }
         statusView?.let { s ->
-            val carMsg = Diag.carouselMsg?.takeIf { nowMs - Diag.carouselAt < 25_000L && Diag.currentType == "CALENDAR" && Diag.carouselAt >= Diag.readAt }
+            val carMsg = Diag.carouselMsg?.takeIf { nowMs - Diag.carouselAt < 25_000L && Diag.currentType == "CALENDAR" && ((nowMs / 4000L) % 2L == 0L || !recentRead) }
             s.visibility = if (capturing || done || partial || carMsg != null) View.VISIBLE else View.GONE
             val msg = Diag.readMsg?.takeIf { recentRead }
             val (txt, bg) = when {

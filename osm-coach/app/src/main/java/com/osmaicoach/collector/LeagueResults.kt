@@ -86,7 +86,7 @@ object LeagueResults {
         // cabeçalho de copa na MESMA lista ("Oitavos-de-final", "Quartos de final", "Meias finais", "Final"): nunca vira "Jornada"
         val hasHeader = rounds.isNotEmpty() || stage != null
         val minRows = if (hasHeader) 2 else 3
-        val pend = pendingPairs(o, uniq).let { if ((it.size >= 2 && (hasHeader || uniq.size >= minRows)) || (it.size == 1 && hasHeader && stage != null)) it else emptyList() }
+        val pend = pendingPairs(o, uniq).let { if ((it.size >= 2 && (hasHeader || uniq.size >= minRows || it.size >= 3)) || (it.size == 1 && hasHeader && stage != null)) it else emptyList() }
         if (uniq.size < minRows && pend.isEmpty()) return null
         return Parsed(rounds.firstOrNull(), if (uniq.size >= minRows) uniq else emptyList(), stage, pend)
     }
@@ -187,7 +187,7 @@ object LeagueResults {
                     if (e.optString("h") != h || e.optString("a") != a) { e.put("h", h).put("a", a); changed = true }
                 }
                 // um clube joga UMA vez por rodada/fase e a rodada comporta `cap` jogos: ficam os lidos mais RECENTEMENTE (o resto é de outra edição ou leitura errada)
-                val cap = if (cup) CUP_SIZE[rk.toIntOrNull() ?: 0] else ligaCap
+                val cap = if (cup) cupCap(rk.toIntOrNull() ?: 0, ligaCap?.times(2)) else ligaCap
                 val used = HashSet<String>(); var cnt = 0
                 for (gk in r.keys().asSequence().toList().sortedByDescending { r.optJSONObject(it)?.optLong("at") ?: 0L }) {
                     val e = r.optJSONObject(gk) ?: continue
@@ -198,6 +198,77 @@ object LeagueResults {
             }
         }
         return if (changed) Pair(root, removed) else null
+    }
+
+    /** Tamanho da fase da copa: 8/4/2/1; a preliminar é o que falta para chegar a 16 (20 clubes → 4 jogos, os outros 12 entram nas oitavas). */
+    fun cupCap(stage: Int, clubs: Int?): Int? = CUP_SIZE[stage] ?: if (stage == 1 && clubs != null && clubs in 17..31) clubs - 16 else null
+
+    private class Sec(val key: String, val round: Int, val obj: JSONObject)
+    private fun sections(root: JSONObject?, key: String): List<Sec> {
+        root ?: return emptyList()
+        val c = root.optJSONObject(target(root, key)) ?: return emptyList()
+        return c.keys().asSequence().toList().mapNotNull { rk -> c.optJSONObject(rk)?.let { o -> rk.toIntOrNull()?.let { Sec(key, it, o) } } }
+    }
+    private fun entries(o: JSONObject) = o.keys().asSequence().toList().mapNotNull { k -> o.optJSONObject(k)?.let { Pair(k, it) } }
+    private fun maxAt(o: JSONObject) = entries(o).maxOfOrNull { it.second.optLong("at") } ?: 0L
+
+    /**
+     * Repara o que já está gravado, só com regras do futebol (nada é apagado se não houver prova):
+     * (1) todos os jogos de uma rodada/fase começam juntos: rodada com confronto A JOGAR não tem placar, e vice-versa; vale o mais recente;
+     * (2) rodada da liga/fase da copa acima do que comporta: sai o que também está (mesmo confronto e placar) em outra seção;
+     * (3) mesmo confronto e placar na liga e na copa: fica onde foi lido muito mais vezes. Devolve quantos jogos saíram.
+     */
+    fun reconcile(lres: JSONObject?, lfix: JSONObject?, comp: String, clubs: Int?): Int {
+        var n = 0
+        val ck = "copa|$comp"
+        for (key in listOf(comp, ck)) {
+            for (ps in sections(lfix, key)) {
+                val sc = sections(lres, key).firstOrNull { it.round == ps.round } ?: continue
+                val pAt = maxAt(ps.obj); val sAt = maxAt(sc.obj)
+                if (ps.obj.length() == 0 || sc.obj.length() == 0) continue
+                if (sAt < pAt) { for ((k, _) in entries(sc.obj)) { sc.obj.remove(k); n++ } }
+                else { for ((k, _) in entries(ps.obj)) { ps.obj.remove(k); n++ } }
+            }
+        }
+        val league = sections(lres, comp); val cup = sections(lres, ck)
+        fun sig(e: JSONObject) = Txt.key(e.optString("h")) + "|" + Txt.key(e.optString("a")) + "|" + e.optInt("gh") + "-" + e.optInt("ga")
+        val leagueCap = clubs?.div(2)
+        for (cs in cup) {
+            val cap = cupCap(cs.round, clubs)
+            val over = cap != null && cs.obj.length() > cap   // medido ANTES de remover (senão para no meio)
+            for ((k, e) in entries(cs.obj)) {
+                val twin = league.firstNotNullOfOrNull { ls -> entries(ls.obj).firstOrNull { sig(it.second) == sig(e) }?.let { Pair(ls, it) } } ?: continue
+                val (ls, lk) = twin
+                val overL = leagueCap != null && ls.obj.length() > leagueCap
+                val nc = e.optInt("n", 1); val nl = lk.second.optInt("n", 1)
+                when {
+                    nc >= 4 * nl -> { ls.obj.remove(lk.first); n++ }
+                    nl >= 4 * nc -> { cs.obj.remove(k); n++ }
+                    over && !overL -> { cs.obj.remove(k); n++ }
+                    overL && !over -> { ls.obj.remove(lk.first); n++ }
+                }
+            }
+        }
+        return n
+    }
+
+    /** Seção (liga: rodada; copa: fase) onde o que a tela mostra JÁ está gravado (mesmo confronto e placar; a jogar: mesmo confronto). Só devolve se for UMA só seção. */
+    fun locate(lres: JSONObject?, lfix: JSONObject?, comp: String, games: List<Game>, pend: List<Pair<String, String>>): Triple<Boolean, Int, Int>? {
+        val hits = HashMap<Pair<Boolean, Int>, Int>()
+        for ((cup, key) in listOf(false to comp, true to "copa|$comp")) {
+            for (sc in sections(lres, key)) {
+                val c = games.count { g -> entries(sc.obj).any { (_, e) -> same(e.optString("h"), g.home) && same(e.optString("a"), g.away) && e.optInt("gh") == g.gh && e.optInt("ga") == g.ga } }
+                if (c > 0) hits[cup to sc.round] = (hits[cup to sc.round] ?: 0) + c
+            }
+            for (ps in sections(lfix, key)) {
+                val c = pend.count { (h, a) -> entries(ps.obj).any { (_, e) -> same(e.optString("h"), h) && same(e.optString("a"), a) } }
+                if (c > 0) hits[cup to ps.round] = (hits[cup to ps.round] ?: 0) + c
+            }
+        }
+        if (hits.isEmpty()) return null
+        val best = hits.maxByOrNull { it.value }!!
+        if (hits.count { it.value == best.value } > 1) return null
+        return Triple(best.key.first, best.key.second, best.value)
     }
 
     /** A tela atual manda: jogo guardado na rodada/fase que bate com um clube de jogo NOVO mas com outro adversário é de outra edição/leitura errada e sai. Devolve quantos saíram. */
@@ -259,7 +330,12 @@ object LeagueResults {
         val tk = target(root, comp)
         val c = root.optJSONObject(tk) ?: JSONObject().also { root.put(tk, it) }
         val r = c.optJSONObject(round.toString()) ?: JSONObject().also { c.put(round.toString(), it) }
-        for ((h, a) in pend) r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("at", now))
+        for ((h, a) in pend) {
+            // o mesmo confronto lido com grafia um pouco diferente é UM só (antes ficava duplicado e a rodada "tinha" jogo a mais)
+            val hit = r.keys().asSequence().firstOrNull { k -> r.optJSONObject(k)?.let { e -> same(e.optString("h"), h) && same(e.optString("a"), a) } == true }
+            if (hit != null) r.getJSONObject(hit).put("at", now)
+            else r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("at", now))
+        }
         return root
     }
 
@@ -267,6 +343,7 @@ object LeagueResults {
         val r = unified(j, comp)?.optJSONObject(round.toString()) ?: return emptyList()
         return r.keys().asSequence().mapNotNull { r.optJSONObject(it) }.map { Pair(it.optString("h"), it.optString("a")) }
             .filter { (h, a) -> h.isNotBlank() && a.isNotBlank() && !junkName(h) && !junkName(a) && !Overlay.own(h) && !Overlay.own(a) && played.none { it.round == round && same(it.home, h) && same(it.away, a) } }.toList()
+            .let { l -> val out = ArrayList<Pair<String, String>>(); for (x in l) if (out.none { same(it.first, x.first) && same(it.second, x.second) }) out.add(x); out as List<Pair<String, String>> }
     }
 
     // ------------------------------------------------------------------ copa (fases: cartões com escudos, placar no meio e nomes embaixo)
