@@ -85,7 +85,7 @@ object NextRound {
         val next = last + 1
         val calNext = matches.firstOrNull { it.round == next }
         val calCup = calNext?.let { Fixtures.isCup(it) }
-        fun at(key: String, r: Int): Long? = lfix?.optJSONObject(key)?.optJSONObject(r.toString())?.let { o -> o.keys().asSequence().maxOfOrNull { o.optJSONObject(it)?.optLong("at") ?: 0L } }
+        fun at(key: String, r: Int): Long? = LeagueResults.unified(lfix, key)?.optJSONObject(r.toString())?.let { o -> o.keys().asSequence().maxOfOrNull { o.optJSONObject(it)?.optLong("at") ?: 0L } }
         // liga: "Jornada <próxima>" lida
         if (calCup != true) {
             val pend = LeagueResults.pending(lfix, comp, next, played)

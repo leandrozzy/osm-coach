@@ -80,17 +80,108 @@ object LeagueResults {
             .distinctBy { Txt.key(it.first) + "|" + Txt.key(it.second) }
     }
 
+    // ------------------------------------------------------------------ chave estável da competição
+    // O nome da competição lido pelo OCR varia ("Alemanha 3ª divisão" → "3divisaoo"/"pdivisao", "Brasileirão" → "brasileiraoo"): cada variante criava uma chave nova e os
+    // resultados/jogos a jogar/copa ficavam repartidos. As chaves da MESMA competição (mesmo prefixo copa|, mesmo total de rodadas, nome igual sem letras duplicadas ou ≥0,85 parecido)
+    // são tratadas como uma só: gravação cai na chave que já existe (e funde as outras nela, sem apagar jogo) e a leitura une todas.
+    private val META = setOf("lastAt", "lastComp", "lastRound")
+    private fun splitKey(k: String): Triple<String, String, String> {
+        val cup = k.startsWith("copa|"); val body = if (cup) k.removePrefix("copa|") else k
+        val i = body.lastIndexOf('|')
+        return Triple(if (cup) "copa|" else "", if (i >= 0) body.substring(0, i) else body, if (i >= 0) body.substring(i + 1) else "")
+    }
+    private fun collapse(n: String): String = n.replace(Regex("(.)\\1+"), "$1")
+    fun sameComp(a: String, b: String): Boolean {
+        if (a == b) return true
+        val (pa, na, ta) = splitKey(a); val (pb, nb, tb) = splitKey(b)
+        if (pa != pb || ta != tb) return false
+        return collapse(na) == collapse(nb) || Txt.sim(na, nb) >= 0.85
+    }
+    fun variantKeys(root: JSONObject?, comp: String): List<String> {
+        root ?: return listOf(comp)
+        val out = ArrayList<String>()
+        if (root.has(comp)) out.add(comp)
+        for (k in root.keys()) if (k !in META && k != comp && sameComp(k, comp)) out.add(k)
+        return if (out.isEmpty()) listOf(comp) else out
+    }
+    /** Une as variantes de `comp` numa só (cópia; não altera o original): rodada a rodada, jogo a jogo (o mais confirmado fica). */
+    fun unified(root: JSONObject?, comp: String): JSONObject? {
+        root ?: return null
+        val keys = variantKeys(root, comp).filter { root.has(it) }
+        if (keys.isEmpty()) return null
+        if (keys.size == 1) return root.optJSONObject(keys[0])
+        val out = JSONObject()
+        for (k in keys) { val c = root.optJSONObject(k) ?: continue
+            for (rk in c.keys()) { val r = c.optJSONObject(rk) ?: continue; val tr = out.optJSONObject(rk) ?: JSONObject().also { out.put(rk, it) }
+                for (gk in r.keys()) { val e = r.optJSONObject(gk) ?: continue
+                    val have = tr.optJSONObject(gk)
+                    val dup = tr.keys().asSequence().firstOrNull { x -> tr.optJSONObject(x)?.let { same(it.optString("h"), e.optString("h")) && same(it.optString("a"), e.optString("a")) } == true }
+                    if (dup == null) tr.put(gk, e) else if (have == null && dup != gk) { /* mesmo confronto com outra grafia: já está */ }
+                    else if ((tr.optJSONObject(dup)?.optInt("n", 1) ?: 0) < e.optInt("n", 1)) tr.put(dup, e)
+                } } }
+        return out
+    }
+    /** Chave onde gravar: a variante que já existe (a com mais rodadas), senão a nova; as outras variantes são fundidas nela. */
+    private fun target(root: JSONObject, comp: String): String {
+        val keys = variantKeys(root, comp).filter { root.has(it) }
+        if (keys.isEmpty()) return comp
+        val t = keys.maxByOrNull { root.optJSONObject(it)?.length() ?: 0 }!!
+        if (keys.size > 1) { root.put(t, unified(root, comp)); for (k in keys) if (k != t) root.remove(k) }
+        return t
+    }
+
+    /**
+     * Limpeza do que já está guardado (lres2/lfix): tira jogo cujo nome não é clube da competição (lixo de banner, nome de jogador, "Casa", "Fora"), troca a grafia pela canônica
+     * e tira o jogo repetido (mesma rodada, mesmo confronto escrito de outro jeito). Só roda com a lista de clubes oficial (≥8). Devolve (JSON novo, removidos) ou null se nada mudou.
+     */
+    fun purge(root: JSONObject?, canon: List<String>): Pair<JSONObject, Int>? {
+        root ?: return null
+        if (canon.size < 8) return null
+        var removed = 0; var changed = false
+        for (k in root.keys().asSequence().toList()) {
+            if (k in META) continue
+            val c = root.optJSONObject(k) ?: continue
+            for (rk in c.keys().asSequence().toList()) {
+                val r = c.optJSONObject(rk) ?: continue
+                val seen = HashSet<String>()
+                for (gk in r.keys().asSequence().toList()) {
+                    val e = r.optJSONObject(gk) ?: continue
+                    val h = knownClub(e.optString("h"), canon); val a = knownClub(e.optString("a"), canon)
+                    if (h == null || a == null || h == a || junkName(e.optString("h")) || junkName(e.optString("a")) || !seen.add(Txt.key(h) + "|" + Txt.key(a))) { r.remove(gk); removed++; changed = true; continue }
+                    if (e.optString("h") != h || e.optString("a") != a) { e.put("h", h).put("a", a); changed = true }
+                }
+            }
+        }
+        return if (changed) Pair(root, removed) else null
+    }
+
+    /** Jogos novos que cabem na rodada/fase: nenhum clube repetido com outro adversário (contra o já guardado e entre si) e no máximo `cap` jogos. */
+    fun fitRound(have: List<Stored>, news: List<Game>, cap: Int?): List<Game> {
+        val out = ArrayList<Game>()
+        var total = have.size
+        for (g in news) {
+            val sameGame = have.any { same(it.home, g.home) && same(it.away, g.away) } || out.any { same(it.home, g.home) && same(it.away, g.away) }
+            if (sameGame) { out.add(g); continue }   // releitura do mesmo jogo só confirma
+            val clash = have.any { same(it.home, g.home) || same(it.away, g.home) || same(it.home, g.away) || same(it.away, g.away) } ||
+                out.any { same(it.home, g.home) || same(it.away, g.home) || same(it.home, g.away) || same(it.away, g.away) }
+            if (clash || (cap != null && total >= cap)) continue
+            out.add(g); total++
+        }
+        return out
+    }
+
     /** Confrontos a jogar guardados à parte (plano "lfix": { "<chave>": { "<rodada ou fase>": { "<casa|fora>": {h,a,at} } } }); jogo que já tem placar sai. */
     fun storePending(old: JSONObject?, comp: String, round: Int, pend: List<Pair<String, String>>, now: Long): JSONObject {
         val root = old ?: JSONObject()
-        val c = root.optJSONObject(comp) ?: JSONObject().also { root.put(comp, it) }
+        val tk = target(root, comp)
+        val c = root.optJSONObject(tk) ?: JSONObject().also { root.put(tk, it) }
         val r = c.optJSONObject(round.toString()) ?: JSONObject().also { c.put(round.toString(), it) }
         for ((h, a) in pend) r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("at", now))
         return root
     }
 
     fun pending(j: JSONObject?, comp: String, round: Int, played: List<Stored> = emptyList()): List<Pair<String, String>> {
-        val r = j?.optJSONObject(comp)?.optJSONObject(round.toString()) ?: return emptyList()
+        val r = unified(j, comp)?.optJSONObject(round.toString()) ?: return emptyList()
         return r.keys().asSequence().mapNotNull { r.optJSONObject(it) }.map { Pair(it.optString("h"), it.optString("a")) }
             .filter { (h, a) -> h.isNotBlank() && a.isNotBlank() && !junkName(h) && !junkName(a) && !Overlay.own(h) && !Overlay.own(a) && played.none { it.round == round && same(it.home, h) && same(it.away, a) } }.toList()
     }
@@ -154,7 +245,8 @@ object LeagueResults {
     /** Grava as partidas; devolve quantas são NOVAS. Dado existente só é confirmado (n+1); placar conflitante fica com o mais confirmado. */
     fun store(old: JSONObject?, comp: String, round: Int, games: List<Game>, canon: List<String>, now: Long): Pair<JSONObject, Int> {
         val root = old ?: JSONObject()
-        val c = root.optJSONObject(comp) ?: JSONObject().also { root.put(comp, it) }
+        val tk = target(root, comp)
+        val c = root.optJSONObject(tk) ?: JSONObject().also { root.put(tk, it) }
         val r = c.optJSONObject(round.toString()) ?: JSONObject().also { c.put(round.toString(), it) }
         var added = 0
         fun canonical(n: String): String = canon.firstOrNull { same(it, n) } ?: n.trim()
@@ -178,7 +270,7 @@ object LeagueResults {
     class Stored(val round: Int, val home: String, val away: String, val gh: Int, val ga: Int, val n: Int, val at: Long)
 
     fun games(j: JSONObject?, comp: String): List<Stored> {
-        val c = j?.optJSONObject(comp) ?: return emptyList()
+        val c = unified(j, comp) ?: return emptyList()
         val out = ArrayList<Stored>()
         for (rk in c.keys()) {
             val rn = rk.toIntOrNull() ?: continue
@@ -232,7 +324,7 @@ object LeagueResults {
     }
 
     private fun games0(j: JSONObject?, comp: String): List<Stored> {
-        val c = j?.optJSONObject(comp) ?: return emptyList()
+        val c = unified(j, comp) ?: return emptyList()
         val out = ArrayList<Stored>()
         for (rk in c.keys()) {
             val rn = rk.toIntOrNull() ?: continue

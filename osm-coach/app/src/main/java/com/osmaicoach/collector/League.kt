@@ -20,6 +20,23 @@ object League {
         return t.contains("gm-gs") && t.contains("clube") && t.contains("pts") && t.contains("jog")
     }
 
+    /**
+     * Classificação com ou SEM o cabeçalho da tabela (rolada, o cabeçalho some): abas do topo ("Lista de treinadores", "Valor do plantel")
+     * + várias linhas numéricas (placar de gols "70-14" na coluna da direita e números de J/V/E/D/Pts). Nunca depende só do texto "Gm-Gs".
+     */
+    fun isStandingsScreen(o: OcrResult): Boolean {
+        if (isStandings(o.fullText)) return true
+        val t = Txt.norm(o.fullText)
+        if (!(t.contains("lista de treinadores") && t.contains("valor do plantel"))) return false
+        val goals = o.tokens.count { it.xc > 0.90f && it.yc > 0.25f && RX_GOALS.matches(it.text.trim()) }
+        val pts = o.tokens.count { it.xc in 0.88f..0.94f && it.yc > 0.25f && intOf(it.text) != null }
+        return goals >= 3 && pts >= 3
+    }
+
+    /** Números que cabem numa linha da Classificação (um quadro de transição mistura telas: "361 859" numa linha nunca é J/V/E/D/Pts). */
+    internal fun plausible(j: Int, v: Int, e: Int, d: Int, pts: Int): Boolean =
+        j in 0..80 && v >= 0 && e >= 0 && d >= 0 && v + e + d == j && pts == 3 * v + e
+
     fun isValues(fullText: String): Boolean {
         val t = Txt.norm(fullText)
         return t.contains("valor medio do jogador") && t.contains("clube") && t.contains("jogadores")
@@ -31,7 +48,7 @@ object League {
 
     /** Linhas da tela (rolagem parcial): cada uma começa pelo número da posição à esquerda. */
     fun read(o: OcrResult, myTeam: String? = null): Pair<String, List<Row>>? {
-        val standings = isStandings(o.fullText)
+        val standings = isStandingsScreen(o)
         val values = !standings && isValues(o.fullText)
         if (!standings && !values) return null
         if (standings) return readStandings(o, myTeam)?.let { Pair("st", it) }
@@ -166,6 +183,7 @@ object League {
             val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else repairStats(r.ints)
             if (st == null) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números lidos: ${r.ints}, posição $rank)") }; continue }
             val (j, v, e, d, pts) = st
+            if (!(allZero && r.ints.all { it == 0 }) && !plausible(j, v, e, d, pts)) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números fora do possível: J$j V$v E$e D$d Pts$pts — quadro de transição?)") }; continue }
             out.add(Row(club, r.nick?.text?.trim()?.takeIf { it.length >= 3 }, rank, j, v, e, d, pts, r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
         }
         return out.ifEmpty { null }
@@ -194,6 +212,14 @@ object League {
         val prevAt = j.optLong(kind + "At", 0L)
         // posição que acabou de ser lida de novo por OUTRO nome: a linha antiga daquela posição (leitura cortada/errada como "Cantoe", ou o mesmo clube com outra grafia) sai
         if (kind == "st") for (r in rows) { val rk = r.rank ?: continue; for (k in m.keys().asSequence().toList()) { val o = m.optJSONObject(k) ?: continue; if (!o.isNull("rank") && o.optInt("rank") == rk && k != key(r.club)) m.remove(k) } }
+        var rows = rows
+        if (kind == "st") rows = rows.filter { r ->
+            val o = m.optJSONObject(key(r.club))
+            // a tabela só cresce: J e pontos nunca diminuem dentro da mesma edição (leitura que regride = dígito perdido ou quadro de transição)
+            val bad = o != null && r.j != null && o.optInt("j", -1) >= 0 && (r.j < o.optInt("j") || (r.pts ?: 0) < o.optInt("pts", 0)) && o.optInt("j") > 0 && r.j > 0 && now - o.optLong("at", 0L) < 24 * 3_600_000L
+            if (bad) runCatching { Diag.log("Classificação: leitura de '${r.club}' descartada (J${r.j}/Pts${r.pts} menor que o já lido J${o?.optInt("j")}/Pts${o?.optInt("pts")})") }
+            !bad
+        }
         for (r in rows) m.put(key(r.club), toJson(r).put("at", now))
         j.put(kind, m).put(kind + "At", now)
         if (kind == "st") snapshotPass(j, m, rows, prevAt, now)

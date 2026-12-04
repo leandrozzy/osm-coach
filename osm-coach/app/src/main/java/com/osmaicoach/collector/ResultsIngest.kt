@@ -48,11 +48,42 @@ object ResultsIngest {
         val reg = Clubs.parse(old)
         val before = Clubs.toJson(reg).toString()
         val now = System.currentTimeMillis()
-        listOf(K.TEAM, K.HUB_TITLE, K.RIVAL_TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { Clubs.learn(reg, it, "time", true, now) } }
+        // fontes do cadastro: meu time e os cartões do Calendário (+ o carrossel, em `carousel`); o título do Hub e o "rival" do Pré-jogo trazem texto de jogador/banner e NÃO entram
+        listOf(K.TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { Clubs.learn(reg, it, "time", true, now) } }
         runCatching { repo.dao.matchesOf(slot).forEach { m -> Fixtures.opponent(m)?.let { Clubs.learn(reg, it, "calendario", true, now) } } }
+        Clubs.prune(reg).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro (não são clubes da competição): ${it.joinToString(", ")}") }
         val after = Clubs.toJson(reg).toString()
         if (old == null || after != before) repo.dao.putPlan(PlanEntity(slot, "clubs", after, now))
         return reg
+    }
+
+    /** Carrossel do topo do Calendário: ÚNICA fonte da lista de clubes da competição (nome limpo, apelido, variantes). */
+    suspend fun carousel(repo: Repo, slot: Int, ocr: OcrResult, now: Long) {
+        val entries = Clubs.readCarousel(ocr)
+        if (entries.size < 2) return
+        val f = repo.fieldMap(slot)
+        val reg = registry(repo, slot, f)
+        val before = Clubs.toJson(reg).toString()
+        var n = 0
+        for (e in entries) if (Clubs.learn(reg, e.name, "carrossel", true, now, e.nick) != null) n++
+        Clubs.prune(reg).takeIf { it.isNotEmpty() }?.let { Diag.log("Clubes S$slot: removidos do cadastro: ${it.joinToString(", ")}") }
+        val after = Clubs.toJson(reg).toString()
+        if (after != before) repo.dao.putPlan(PlanEntity(slot, "clubs", after, now))
+        val total = reg.count { "carrossel" in it.src }
+        runCatching { cleanStored(repo, slot, repo.fieldMap(slot), now) }
+        Diag.log("Carrossel S$slot: $n clubes lidos nesta tela, $total no cadastro (${reg.size} ao todo)")
+    }
+
+    /** Limpa o que já estava gravado (jogos de resultados e a jogar) com a lista oficial de clubes; só regrava se mudou. */
+    suspend fun cleanStored(repo: Repo, slot: Int, f: Map<String, StoredField>, now: Long) {
+        val reg = registry(repo, slot, f)
+        if (!Clubs.carouselActive(reg)) return
+        val canon = knownClubs(repo, slot, f)
+        for (kind in listOf("lres2", "lfix")) {
+            val r = LeagueResults.purge(plan(repo, slot, kind), canon) ?: continue
+            repo.dao.putPlan(PlanEntity(slot, kind, r.first.toString(), now))
+            Diag.log("Limpeza S$slot ($kind): ${r.second} jogo(s) removido(s) do que já estava gravado (não eram clubes da competição ou repetidos)")
+        }
     }
 
     /** Troca o nome lido pelo nome conhecido; com a lista de clubes completa (≥8), descarta o que não é clube dela (ex.: "Casa", "35/45 PONTOS"). */
@@ -104,13 +135,22 @@ object ResultsIngest {
         val key = if (stage != null) "copa|$comp" else comp
         val rr = stage ?: round
         if (rr == null) { Diag.log("Resultados da liga S$slot: ${p.games.size} jogos sem cabeçalho de jornada/fase (sem continuidade), nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: sem o cabeçalho da jornada — role do topo"); return }
+        runCatching { cleanStored(repo, slot, f, now) }
         val canon = knownClubs(repo, slot, f)
         // copa e jogos a jogar: só clubes conhecidos (os clubes não mudam na temporada); liga: só troca pelo nome conhecido
-        val games = if (stage != null) p.games.mapNotNull { clean(it, canon) } else p.games
+        val closed = Clubs.carouselActive(registry(repo, slot, f))   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
+        val games0 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
+        if (games0.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games0.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games0.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
         val pend = p.pending.mapNotNull { cleanPair(it, canon) }
+        if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
         var added = 0
+        // regra do futebol: um clube joga UMA vez por rodada/fase e a rodada comporta clubes/2 jogos (fase da copa: 8/4/2/1); jogo que quebra isso (clube repetido com outro adversário, rodada cheia) é descartado com o motivo
+        val capNow = if (stage != null) CUP_SIZE[stage] else canon.size.takeIf { it >= 8 }?.div(2)
+        val kept = LeagueResults.fitRound(LeagueResults.games(plan(repo, slot, "lres2"), key).filter { it.round == rr }, games0, capNow)
+        if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
+        val games = kept
         if (games.isNotEmpty()) {
-            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, games, if (stage != null) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
+            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, games, if (stage != null || closed) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
             repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now)); added = n
         }
         if (pend.isNotEmpty()) repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(plan(repo, slot, "lfix"), key, rr, pend, now).toString(), now))

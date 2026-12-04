@@ -2,6 +2,7 @@ package com.osmaicoach.collector
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 
 /**
  * Cadastro de CLUBES da temporada, um por slot (plano `clubs`): cada clube tem um ID estável, o nome canônico, as grafias já vistas
@@ -10,7 +11,8 @@ import org.json.JSONObject
  * conhecido vira só mais uma variante (nunca um clube novo), e, com a lista fechada, nome que não bate com nenhum é descartado.
  */
 object Clubs {
-    class Club(val id: String, var name: String, val aliases: MutableList<String>, var seen: Int, var trusted: Boolean, val src: MutableSet<String>, var at: Long)
+    class Club(val id: String, var name: String, val aliases: MutableList<String>, var seen: Int, var trusted: Boolean, val src: MutableSet<String>, var at: Long,
+               val votes: MutableMap<String, Int> = LinkedHashMap(), var nick: String? = null)
 
     /** Mínimo de clubes confirmados para a lista valer como filtro (liga pequena tem ≥8). */
     const val ACTIVE_MIN = 8
@@ -24,14 +26,15 @@ object Clubs {
             val o = a.optJSONObject(i) ?: continue
             val al = ArrayList<String>(); o.optJSONArray("al")?.let { for (k in 0 until it.length()) al.add(it.optString(k)) }
             val sr = LinkedHashSet<String>(); o.optJSONArray("src")?.let { for (k in 0 until it.length()) sr.add(it.optString(k)) }
-            out.add(Club(o.optString("id"), o.optString("name"), al, o.optInt("seen", 1), o.optBoolean("trusted"), sr, o.optLong("at")))
+            val vt = LinkedHashMap<String, Int>(); o.optJSONObject("vt")?.let { v -> v.keys().forEach { k -> vt[k] = v.optInt(k, 1) } }
+            out.add(Club(o.optString("id"), o.optString("name"), al, o.optInt("seen", 1), o.optBoolean("trusted"), sr, o.optLong("at"), vt, o.optString("nick").takeIf { it.isNotBlank() }))
         }
         return out
     }
 
     fun toJson(l: List<Club>): JSONObject = JSONObject().put("list", JSONArray().also { a ->
         for (c in l) a.put(JSONObject().put("id", c.id).put("name", c.name).put("al", JSONArray(c.aliases)).put("seen", c.seen)
-            .put("trusted", c.trusted).put("src", JSONArray(c.src.toList())).put("at", c.at))
+            .put("trusted", c.trusted).put("src", JSONArray(c.src.toList())).put("at", c.at).put("vt", JSONObject(c.votes as Map<*, *>)).put("nick", c.nick ?: ""))
     })
 
     /** Texto que não pode ser clube: placar/botão/mensagem da bolha/cabeçalho. */
@@ -53,23 +56,93 @@ object Clubs {
         l.firstOrNull { c -> same(c.name, name) || c.aliases.any { same(it, name) } }
 
     fun confirmed(l: List<Club>): List<Club> = l.filter { it.trusted || it.seen >= SEEN_CONFIRM }
-    fun active(l: List<Club>): Boolean = confirmed(l).size >= ACTIVE_MIN
+    fun active(l: List<Club>): Boolean = carouselActive(l) || confirmed(l).size >= ACTIVE_MIN
 
-    /** Registra uma leitura. Devolve o clube (novo ou já conhecido) ou null se o texto não é nome de clube. */
-    fun learn(l: MutableList<Club>, name: String, src: String, trusted: Boolean, now: Long): Club? {
-        val n = name.trim()
-        if (junk(n)) return null
+    /** Numeral do time reserva lido com ruído ("Sturm Graz Il", "Rapid Wien I|"): vira II. Um "I" sozinho fica. */
+    fun clean(n: String): String {
+        val t = n.trim().replace(Regex("\\s+[|!]+$"), "")   // só barras no fim = borda da linha, não numeral
+        // "III" escrito certo (só I) fica como está: é outro time reserva; ruído (l, |, 1, !) misturado vira II
+        return Regex("^(.*\\S)\\s+([Il1|!]{2,})$").find(t)?.takeIf { it.groupValues[2].any { c -> c != 'I' } }?.let { it.groupValues[1] + " II" } ?: t
+    }
+
+    /** Texto com cara de lixo de OCR (letras demais estranhas, pontuação, "vs"): nunca vira clube nem fica no cadastro. */
+    fun junkLike(n: String): Boolean {
+        val t = n.trim()
+        if (t.count { it.isLetter() } < 4) return true
+        if (t.any { it in "!?|@#$%&*<>" && !(it == '|' && t.endsWith("|")) }) return true
+        if (t.any { it.isLetter() && it.code > 0x24F }) return true
+        if (Regex("(?i)\\bvs\\b").containsMatchIn(t)) return true
+        return false
+    }
+
+    /** Registra uma leitura. Devolve o clube (novo ou já conhecido) ou null se o texto não é nome de clube.
+     *  src: "carrossel" (topo do Calendário), "calendario" (cartão), "time" (meu time), "classificacao". Fontes confiáveis não contam `seen` de novo (o plano não é regravado à toa). */
+    fun learn(l: MutableList<Club>, name: String, src: String, trusted: Boolean, now: Long, nick: String? = null): Club? {
+        val n = clean(name)
+        if (junk(n) || junkLike(n)) return null
         val c = find(l, n)
         if (c != null) {
-            c.seen++; c.src.add(src); c.at = now
+            var changed = false
+            if (src == "carrossel") {
+                c.votes.merge(n, 1, Int::plus); changed = true
+                val best = c.votes.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length }).first()
+                if (best.value >= 2 && best.key != c.name) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = best.key; changed = true }
+                if (nick != null && c.nick != nick) { c.nick = nick; changed = true }
+            }
+            if (src !in c.src) { c.src.add(src); changed = true }
+            if (trusted && !c.trusted) { c.trusted = true; changed = true }
+            if (!trusted && src == "classificacao") { c.seen++; changed = true }
+            if (!changed) return c
             if (!same(c.name, n) || Txt.key(c.name) != Txt.key(n)) { if (n !in c.aliases && n != c.name && c.aliases.size < 8) c.aliases.add(n) }
             // grafia de fonte confiável (Calendário/meu time) vence a lida por OCR
-            if (trusted && !c.trusted) { if (c.name != n && c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n }
-            if (trusted) c.trusted = true
+            if (trusted && src != "carrossel" && c.src.none { it == "carrossel" } && c.name != n && !same(c.name, n)) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n }
+            c.at = now
             return c
         }
         val id = "c" + ((l.mapNotNull { it.id.removePrefix("c").toIntOrNull() }.maxOrNull() ?: 0) + 1).toString().padStart(2, '0')
-        return Club(id, n, ArrayList(), 1, trusted, linkedSetOf(src), now).also { l.add(it) }
+        return Club(id, n, ArrayList(), 1, trusted, linkedSetOf(src), now, if (src == "carrossel") linkedMapOf(n to 1) else LinkedHashMap(), nick).also { l.add(it) }
+    }
+
+    /** O carrossel de clubes do Calendário já tem clubes suficientes: é a lista oficial da competição. */
+    fun carouselActive(l: List<Club>): Boolean = l.count { "carrossel" in it.src } >= ACTIVE_MIN
+
+    /**
+     * Limpeza (uma vez e a cada gravação): com a lista do carrossel completa, só ficam clubes vindos dele, do Calendário ou do meu time;
+     * sem ela, saem os que não são confiáveis, foram vistos <3 vezes e têm cara de lixo. Nunca apaga clube válido.
+     * Devolve os nomes removidos (para o log).
+     */
+    fun prune(l: MutableList<Club>): List<String> {
+        val gone = ArrayList<String>()
+        val closed = carouselActive(l)
+        val it = l.iterator()
+        while (it.hasNext()) {
+            val c = it.next()
+            val official = c.src.any { s -> s == "carrossel" || s == "calendario" || s == "time" }
+            val drop = junk(c.name) || junkLike(c.name) && !official || (closed && !official) || (!c.trusted && c.seen < SEEN_CONFIRM && !official && junkLike(c.name))
+            if (drop) { gone.add(c.name); it.remove() }
+        }
+        return gone
+    }
+
+    /** Carrossel de clubes do topo do Calendário: uma linha de nomes (colunas espaçadas) e, logo abaixo de cada um, o apelido do treinador. */
+    class Entry(val name: String, val nick: String?)
+    fun readCarousel(o: OcrResult): List<Entry> {
+        val jorn = o.lines.filter { Regex("jornada\\s*\\d").containsMatchIn(Txt.norm(it.text)) }
+        val cutoff = (jorn.minOfOrNull { it.yc } ?: 1f) - 0.12f
+        val cand = o.lines.filter { it.yc in 0.14f..cutoff && it.xc in 0.02f..0.98f && Txt.letters(it.text) >= 3 && !junk(it.text.trim()) && Money.extract(it.text) == null }
+        if (cand.size < 2) return emptyList()
+        // a linha de nomes é o grupo de y parecido com MAIS membros (≥2); os apelidos ficam logo abaixo
+        val groups = ArrayList<MutableList<OcrLine>>()
+        for (ln in cand.sortedBy { it.yc }) { val g = groups.lastOrNull(); if (g != null && ln.yc - g.first().yc <= 0.02f) g.add(ln) else groups.add(arrayListOf(ln)) }
+        val row = groups.maxByOrNull { it.size }?.takeIf { it.size >= 2 } ?: return emptyList()
+        val out = ArrayList<Entry>()
+        for (ln in row.sortedBy { it.xc }) {
+            val nm = clean(ln.text)
+            if (junkLike(nm)) continue
+            val nick = cand.firstOrNull { it !== ln && it !in row && abs(it.xc - ln.xc) <= 0.045f && it.yc - ln.yc in 0.02f..0.07f }?.text?.trim()
+            out.add(Entry(nm, nick))
+        }
+        return out
     }
 
     /** Nome canônico do clube já conhecido (ou null). */

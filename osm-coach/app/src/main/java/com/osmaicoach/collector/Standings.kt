@@ -20,10 +20,10 @@ object Standings {
         val suspects: List<String> = emptyList()
     )
 
-    const val PASS_MS = 180_000L
+    const val PASS_MS = 20 * 60_000L   // a rolagem lenta leva minutos; vale por linha (cada clube com a própria hora), a posição repetida fica com a mais recente
 
     /** `leagueDone` = jogos da LIGA (sem copa) com resultado lido no calendário do slot, ou null se não sabe. */
-    fun build(all: List<League.Row>, stAt: Long, myTeam: String?, leagueDone: Int?, hasNext: Boolean, battle: Boolean = false): View? {
+    fun build(all: List<League.Row>, stAt: Long, myTeam: String?, leagueDone: Int?, hasNext: Boolean, battle: Boolean = false, expected: Int? = null): View? {
         val dedup = League.dedupe(all).filter { it.rank != null && it.pts != null }
         if (dedup.isEmpty()) return null
         val last = dedup.maxOf { it.at ?: 0L }
@@ -32,7 +32,7 @@ object Standings {
         val byRank = pass.groupBy { it.rank!! }.mapValues { (_, l) -> l.maxByOrNull { it.at ?: 0L }!! }
         val rows = byRank.toSortedMap().values.toList()
         if (rows.size < 2) return null
-        val top = rows.maxOf { it.rank!! }
+        val top = maxOf(rows.maxOf { it.rank!! }, expected?.takeIf { it in 8..40 } ?: 0)   // lista oficial do carrossel: faltando as últimas posições a tabela NÃO está completa
         val missing = (1..top).filter { it !in byRank }
         // tabela completa fecha as contas: toda vitória é a derrota de alguém e todo gol marcado é sofrido por alguém. Faltando um clube, não fecha.
         val balanced = rows.all { it.v != null && it.d != null } && rows.sumOf { it.v!! } == rows.sumOf { it.d!! } &&

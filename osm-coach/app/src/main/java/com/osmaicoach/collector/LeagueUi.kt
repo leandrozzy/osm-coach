@@ -205,7 +205,7 @@ internal suspend fun loadStandings(repo: Repo, slot: Int, matches: List<MatchEnt
     val leagueDone = matches.count { it.result != null && it.round != null && !Fixtures.isCup(it) }.takeIf { it > 0 }
     val hasNext = f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > System.currentTimeMillis() } == true
     val reg = Clubs.parse(repo.dao.plan(slot, "clubs")?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
-    return Standings.build(Clubs.fixRows(reg, League.table(lg, "st")), lg.optLong("stAt", 0L), my, leagueDone, hasNext, f[K.COMP_TYPE]?.value == "Batalha")
+    return Standings.build(Clubs.fixRows(reg, League.table(lg, "st")), lg.optLong("stAt", 0L), my, leagueDone, hasNext, f[K.COMP_TYPE]?.value == "Batalha", if (Clubs.carouselActive(reg)) reg.count { "carrossel" in it.src } else null)
 }
 
 /** Posição na liga: do jeito que a Classificação do OSM mostra (posição, pontos, jogos, V/E/D, gols), com o escudo de cada clube. */

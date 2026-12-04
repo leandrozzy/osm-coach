@@ -1221,7 +1221,9 @@ class Repo(private val ctx: Context) {
                 // clubes não mudam na temporada: grafia do cadastro (id estável); lista fechada = nome desconhecido (OCR/bolha) não vira clube
                 val reg = ResultsIngest.registry(this, slot, fieldMap(slot))
                 val act = Clubs.active(reg)
+                // com a lista do carrossel completa a Classificação NUNCA cria clube (só reconhece/ajusta a grafia); sem ela, vale a regra das 3 leituras
                 for (r in rows) if (!Clubs.junk(r.club) && (!act || Clubs.find(reg, r.club) != null)) Clubs.learn(reg, r.club, "classificacao", false, now)
+                Clubs.prune(reg)
                 rows = Clubs.fixRows(reg, rows)
                 dao.putPlan(PlanEntity(slot, "clubs", Clubs.toJson(reg).toString(), now))
             }
@@ -1229,13 +1231,15 @@ class Repo(private val ctx: Context) {
             dao.putPlan(PlanEntity(slot, "league", merged.toString(), now))
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
-                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha")
-                if (v != null && v.complete) Diag.setReadMsg(2, "OTHER_OSM", "✓ Classificação lida (${v.rows.size} clubes)")
-                else Diag.setReadMsg(1, "OTHER_OSM", if (v == null) "● Classificação: poucas linhas lidas, role devagar" else "● Classificação: ${v.rows.size} clubes lidos — role até o fim")
+                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha",
+                    ResultsIngest.registry(this, slot, fieldMap(slot)).let { rg -> if (Clubs.carouselActive(rg)) rg.count { "carrossel" in it.src } else null })
+                if (v != null && v.complete) Diag.setReadMsg(2, "OTHER_OSM", "✓ Classificação completa (${v.rows.size} clubes)")
+                else Diag.setReadMsg(1, "OTHER_OSM", if (v == null) "● Classificação: poucas linhas lidas, role devagar" else if (v.suspects.isNotEmpty()) "⚠ Classificação: ${v.suspects.size} linha(s) duvidosa(s) — releia" else if (v.missingRanks.isNotEmpty()) "● Classificação: faltam posições ${v.missingRanks.joinToString(", ")} — role mais" else "● Classificação: ${v.rows.size} clubes lidos — role até o fim")
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este
         }
-        if (League.isStandings(ocr.fullText) && League.read(ocr, fieldMap(slot)[K.TEAM]?.value) == null) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Classificação: não consegui ler a tabela")
+        if (League.isStandingsScreen(ocr) && League.read(ocr, fieldMap(slot)[K.TEAM]?.value) == null) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Classificação: não consegui ler a tabela")
+        if (type == ScreenType.CALENDAR) runCatching { ResultsIngest.carousel(this, slot, ocr, now) }
         runCatching { ResultsIngest.onScreen(this, slot, type, ocr, now) }
         val deals = Sponsors.parse(ocr)
         if (deals.size >= 2) {
