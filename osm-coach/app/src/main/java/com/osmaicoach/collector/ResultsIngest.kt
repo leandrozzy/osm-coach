@@ -33,22 +33,52 @@ object ResultsIngest {
         } finally { lock.unlock() }
     }
 
+    /** Clubes da temporada: não mudam (só o treinador). Classificação lida + meu time + rivais do calendário; com ≥8 nomes vira filtro do que a lista de Resultados trouxe. */
+    internal suspend fun knownClubs(repo: Repo, slot: Int, f: Map<String, StoredField>): List<String> {
+        val out = ArrayList<String>()
+        League.table(plan(repo, slot, "league"), "st").forEach { out.add(it.club) }
+        listOf(K.TEAM, K.HUB_TITLE, K.RIVAL_TEAM).forEach { k -> f[k]?.value?.takeIf { FieldMerge.known(it) }?.let { out.add(it) } }
+        runCatching { repo.dao.matchesOf(slot).forEach { m -> Fixtures.opponent(m)?.let { out.add(it) } } }
+        return out.distinctBy { Txt.key(it) }
+    }
+
+    /** Troca o nome lido pelo nome conhecido; com a lista de clubes completa (≥8), descarta o que não é clube dela (ex.: "Casa", "35/45 PONTOS"). */
+    internal fun clean(g: LeagueResults.Game, canon: List<String>): LeagueResults.Game? {
+        if (LeagueResults.junkName(g.home) || LeagueResults.junkName(g.away)) return null
+        if (canon.size < 8) return g
+        val h = LeagueResults.knownClub(g.home, canon) ?: return null
+        val a = LeagueResults.knownClub(g.away, canon) ?: return null
+        return if (h == a) null else g.copy(home = h, away = a)
+    }
+    internal fun cleanPair(p: Pair<String, String>, canon: List<String>): Pair<String, String>? =
+        clean(LeagueResults.Game(p.first, p.second, 0, 0), canon)?.let { Pair(it.home, it.away) }
+
     /** Copa: guardada à parte (chave "copa|…", "jornada" = fase 1..5), nunca misturada com as rodadas da liga. */
     private suspend fun cupStore(repo: Repo, slot: Int, f: Map<String, StoredField>, cup: LeagueResults.CupParsed, now: Long) {
         val comp = LeagueResults.compKey(f) ?: return
-        var root = plan(repo, slot, "lres2"); var added = 0
+        val canon = knownClubs(repo, slot, f)
+        var root = plan(repo, slot, "lres2"); var added = 0; var kept = 0
         for ((phase, games) in cup.games.groupBy({ it.first }, { it.second })) {
-            val (j, n) = LeagueResults.store(root, "copa|$comp", phase, games, emptyList(), now); root = j; added += n
+            val ok = games.mapNotNull { clean(it, canon) }; kept += ok.size
+            if (ok.isEmpty()) continue
+            val (j, n) = LeagueResults.store(root, "copa|$comp", phase, ok, canon, now); root = j; added += n
         }
-        repo.dao.putPlan(PlanEntity(slot, "lres2", root!!.toString(), now))
-        Diag.log("Copa S$slot: ${cup.games.size} jogos jogados lidos, $added novos")
+        if (root != null) repo.dao.putPlan(PlanEntity(slot, "lres2", root.toString(), now))
+        Diag.log("Copa S$slot: ${cup.games.size} jogos lidos, $kept de clubes conhecidos, $added novos")
+        if (kept > 0) Diag.setReadMsg(2, "OTHER_OSM", "✓ Copa lida: $kept jogos") else Diag.setReadMsg(3, "OTHER_OSM", "⚠ Copa: nenhum jogo de clube conhecido")
         if (added > 0) UiBus.bump()
     }
 
+    /** A tela parece Resultados (cabeçalho "Jornada N" ou fase da copa sob as bolinhas) mas nada foi lido. */
+    private fun looksLikeResults(ocr: OcrResult): Boolean = ocr.lines.any { l ->
+        l.yc < 0.40f && l.xc in 0.25f..0.75f && (Regex("(?:jornada|rodada)\\s*\\d{1,2}").containsMatchIn(Txt.norm(l.text)) || LeagueResults.phaseOf(l.text) != null)
+    } && !Txt.norm(ocr.fullText).let { it.contains("classificacao") && it.contains("gm-gs") }
+
     private suspend fun league(repo: Repo, slot: Int, f: Map<String, StoredField>, ocr: OcrResult, now: Long) {
-        val p = LeagueResults.parse(ocr) ?: return
+        val p = LeagueResults.parse(ocr)
+        if (p == null) { if (looksLikeResults(ocr)) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: não consegui ler os confrontos (role devagar)"); return }
         val comp = LeagueResults.compKey(f)
-        if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); return }
+        if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: competição do slot não lida"); return }
         // fase da copa: do cabeçalho, ou herdada da mesma rolagem (≤40 s); jornada: idem. Cabeçalho novo troca o contexto (copa nunca herda a jornada anterior e vice-versa)
         var stage = p.stage
         var round: Int? = null
@@ -60,17 +90,25 @@ object ResultsIngest {
         }
         val key = if (stage != null) "copa|$comp" else comp
         val rr = stage ?: round
-        if (rr == null) { Diag.log("Resultados da liga S$slot: ${p.games.size} jogos sem cabeçalho de jornada/fase (sem continuidade), nada salvo"); return }
-        val st = if (stage != null) emptyList() else League.table(plan(repo, slot, "league"), "st").map { it.club }
+        if (rr == null) { Diag.log("Resultados da liga S$slot: ${p.games.size} jogos sem cabeçalho de jornada/fase (sem continuidade), nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: sem o cabeçalho da jornada — role do topo"); return }
+        val canon = knownClubs(repo, slot, f)
+        // copa e jogos a jogar: só clubes conhecidos (os clubes não mudam na temporada); liga: só troca pelo nome conhecido
+        val games = if (stage != null) p.games.mapNotNull { clean(it, canon) } else p.games
+        val pend = p.pending.mapNotNull { cleanPair(it, canon) }
         var added = 0
-        if (p.games.isNotEmpty()) {
-            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, p.games, st, now)
+        if (games.isNotEmpty()) {
+            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, games, if (stage != null) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
             repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now)); added = n
         }
-        if (p.pending.isNotEmpty()) repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(plan(repo, slot, "lfix"), key, rr, p.pending, now).toString(), now))
-        Diag.log("Resultados S$slot ${if (stage != null) "fase $stage (copa)" else "J$rr"}: ${p.games.size} jogos lidos, $added novos, ${p.pending.size} a jogar")
-        if (added > 0 || p.pending.isNotEmpty()) UiBus.bump()
+        if (pend.isNotEmpty()) repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(plan(repo, slot, "lfix"), key, rr, pend, now).toString(), now))
+        val label = if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"
+        Diag.log("Resultados S$slot $label: ${p.games.size} jogos lidos (${games.size} válidos), $added novos, ${p.pending.size} a jogar (${pend.size} válidos)")
+        if (games.isEmpty() && pend.isEmpty()) Diag.setReadMsg(3, "OTHER_OSM", "⚠ $label: nada válido lido (role a lista)")
+        else Diag.setReadMsg(2, "OTHER_OSM", "✓ $label lida: ${games.size} jogos" + if (pend.isNotEmpty()) ", ${pend.size} a jogar" else "")
+        if (added > 0 || pend.isNotEmpty()) UiBus.bump()
     }
+
+    internal fun phaseLabel(n: Int) = when (n) { 1 -> "Fase preliminar"; 2 -> "Oitavos de final"; 3 -> "Quartos de final"; 4 -> "Meias finais"; else -> "Final" }
 
     private suspend fun battle(repo: Repo, slot: Int, p: Battle.Parsed, now: Long) {
         val my = repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM).ifBlank { Battle.DEFAULT_TEAM }

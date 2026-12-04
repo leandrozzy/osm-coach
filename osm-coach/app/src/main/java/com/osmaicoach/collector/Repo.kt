@@ -1221,10 +1221,12 @@ class Repo(private val ctx: Context) {
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
                 val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha")
-                Diag.setRead(if (v != null && v.complete) 2 else 1, "OTHER_OSM")
+                if (v != null && v.complete) Diag.setReadMsg(2, "OTHER_OSM", "✓ Classificação lida (${v.rows.size} clubes)")
+                else Diag.setReadMsg(1, "OTHER_OSM", if (v == null) "● Classificação: poucas linhas lidas, role devagar" else "● Classificação: ${v.rows.size} clubes lidos — role até o fim")
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este
         }
+        if (League.isStandings(ocr.fullText) && League.read(ocr, fieldMap(slot)[K.TEAM]?.value) == null) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Classificação: não consegui ler a tabela")
         runCatching { ResultsIngest.onScreen(this, slot, type, ocr, now) }
         val deals = Sponsors.parse(ocr)
         if (deals.size >= 2) {

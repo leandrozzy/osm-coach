@@ -34,7 +34,10 @@ object Diag {
     @Volatile var readState = 0
     @Volatile var readType = ""
     @Volatile var readAt = 0L
-    fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis() }
+    /** Texto próprio da bolha para leituras que não são lista (Resultados, Classificação): diz o que foi lido ou por que não deu. */
+    @Volatile var readMsg: String? = null
+    fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis(); readMsg = null }
+    fun setReadMsg(state: Int, type: String, msg: String) { setRead(state, type); readMsg = msg; log("Bolha: $msg") }
     @Volatile var currentType = "—"
     @Volatile var currentSlot = 0
     @Volatile var lastUpdateAt = 0L

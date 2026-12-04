@@ -60,20 +60,50 @@ object NextRound {
         return Scen(range(3), range(1), range(0), covered.size + 1, rows.size)
     }
 
-    /** Dados da próxima rodada para a aba: a rodada é a seguinte à do seu clube na tabela lida (jogos + 1). */
-    class View(val round: Int?, val pending: List<Pair<String, String>>, val scen: Scen?, val missing: Boolean, val partial: Boolean, val readAt: Long?)
+    /**
+     * Dados da próxima rodada. O número da rodada é o do OSM (bolinha): a ÚLTIMA rodada com resultado (meu calendário + resultados lidos) + 1; as rodadas de copa
+     * ocupam números da mesma sequência, então a próxima pode ser da COPA (e eu nem jogar: eliminado ou fora da fase). Liga: confrontos da "Jornada N" lida;
+     * copa: confrontos sem placar da fase lida. Sem leitura = [missing].
+     */
+    class View(
+        val round: Int?, val pending: List<Pair<String, String>>, val scen: Scen?, val missing: Boolean, val partial: Boolean, val readAt: Long?,
+        val cupPhase: Int? = null, val iPlay: Boolean = true, val note: String? = null
+    )
 
-    fun build(lfix: JSONObject?, lres: JSONObject?, comp: String?, v: Standings.View?, rival: String?, hasNext: Boolean): View? {
+    fun lastRound(matches: List<MatchEntity>, games: List<LeagueResults.Stored>): Int? =
+        listOfNotNull(matches.filter { it.result != null }.mapNotNull { it.round }.maxOrNull(), games.maxOfOrNull { it.round }).maxOrNull()
+
+    fun build(lfix: JSONObject?, lres: JSONObject?, comp: String?, v: Standings.View?, rival: String?, hasNext: Boolean, matches: List<MatchEntity> = emptyList(), myTeam: String? = null): View? {
         val me = v?.me ?: return null
-        val j = me.j ?: return null
-        if (comp == null || !hasNext) return null
-        val round = j + 1
+        if (comp == null) return null
         val played = LeagueResults.games(lres, comp)
-        val pend = LeagueResults.pending(lfix, comp, round, played)
-        if (pend.isEmpty()) return View(round, emptyList(), null, true, false, null)
-        val at = lfix?.optJSONObject(comp)?.optJSONObject(round.toString())?.let { r -> r.keys().asSequence().maxOfOrNull { r.optJSONObject(it)?.optLong("at") ?: 0L } }
-        val scen = scenarios(v.rows, me, pend, rival)
-        return View(round, pend, scen, false, pend.size * 2 < v.rows.size, at)
+        val last = lastRound(matches, played) ?: me.j ?: return null
+        val next = last + 1
+        val calNext = matches.firstOrNull { it.round == next }
+        val calCup = calNext?.let { Fixtures.isCup(it) }
+        fun at(key: String, r: Int): Long? = lfix?.optJSONObject(key)?.optJSONObject(r.toString())?.let { o -> o.keys().asSequence().maxOfOrNull { o.optJSONObject(it)?.optLong("at") ?: 0L } }
+        // liga: "Jornada <próxima>" lida
+        if (calCup != true) {
+            val pend = LeagueResults.pending(lfix, comp, next, played)
+            if (pend.isNotEmpty()) return View(next, pend, scenarios(v.rows, me, pend, rival), false, pend.size * 2 < v.rows.size, at(comp, next))
+        }
+        // copa: fase lida com confrontos a jogar (a do meu cartão do calendário, ou a mais baixa ainda por jogar)
+        val cupKey = "copa|$comp"
+        val cupPlayed = LeagueResults.games(lres, cupKey)
+        val inferred = Fixtures.inferStages(matches)
+        val wanted = calNext?.takeIf { calCup == true }?.let { cupPhaseOf(it, inferred) }
+        val phase = wanted?.takeIf { LeagueResults.pending(lfix, cupKey, it, cupPlayed).isNotEmpty() }
+            ?: (1..5).firstOrNull { LeagueResults.pending(lfix, cupKey, it, cupPlayed).isNotEmpty() }?.takeIf { calCup != false }
+        if (phase != null) {
+            val pend = LeagueResults.pending(lfix, cupKey, phase, cupPlayed)
+            val mine = myTeam != null && pend.any { LeagueResults.sameClub(it.first, myTeam) || LeagueResults.sameClub(it.second, myTeam) }
+            val out = Fixtures.cupOutRound(matches)
+            val note = if (mine) "Você joga esta fase da copa." else if (out != null) "Você não joga esta fase: já foi eliminado da copa." else "Você não joga esta fase da copa."
+            return View(next, pend, null, false, false, at(cupKey, phase), phase, mine, note)
+        }
+        val hint = if (calCup == true) "A rodada $next é da COPA${calNext?.let { cupPhaseOf(it, inferred) }?.let { " (" + ResultsIngest.phaseLabel(it) + ")" } ?: ""}."
+        else if (calNext == null) "A rodada $next pode ser da liga ou da copa (se você não joga, o calendário não mostra)." else null
+        return View(next, emptyList(), null, true, false, null, note = hint)
     }
 }
 
@@ -85,7 +115,8 @@ internal suspend fun loadNextRound(repo: Repo, slot: Int, matches: List<MatchEnt
     val lres = repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
     val hasNext = f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > System.currentTimeMillis() } == true
     val rival = f[K.RIVAL_TEAM]?.value?.takeIf { FieldMerge.known(it) }
-    return Pair(v, NextRound.build(lfix, lres, LeagueResults.compKey(f), v, rival, hasNext))
+    val my = f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value
+    return Pair(v, NextRound.build(lfix, lres, LeagueResults.compKey(f), v, rival, hasNext, matches, my))
 }
 
 /** Aba "Classificação" (logo depois do Calendário): tabela lida + próxima rodada + chaveamento da copa. Tudo do que o app LEU; nada é inventado. */
@@ -105,18 +136,20 @@ internal fun SlotStandingsTab(slot: Int, d: SlotData) {
 
 @Composable
 private fun NextRoundBlock(v: Standings.View, n: NextRound.View) {
-    DsSection("Próxima rodada", n.round?.let { "rodada $it" })
+    val title = if (n.cupPhase != null) "Copa • " + ResultsIngest.phaseLabel(n.cupPhase) else n.round?.let { "rodada $it" }
+    DsSection("Próxima rodada", title)
     if (n.missing) {
         Panel {
-            Text("Falta ler a próxima rodada", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = C.WARN)
-            Text("OSM → Resultados → toque na bolinha da rodada ${n.round} (\"Jornada ${n.round}\") e role a lista inteira. O app lê todos os confrontos e calcula o que pode acontecer com cada resultado do seu jogo.", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+            Text("Falta ler a rodada ${n.round}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = C.WARN)
+            Text("OSM → Resultados → toque na bolinha ${n.round} e role a lista inteira. " + (n.note?.let { "$it " } ?: "") + "O app reconhece sozinho se é liga ou copa pelo título (\"Jornada N\" ou a fase) e calcula o que pode acontecer.", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
         }
         return
     }
     val me = v.me
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(DS.RADIUS_CARD)).background(DS.SURFACE).border(1.dp, C.BORDER, RoundedCornerShape(DS.RADIUS_CARD)).padding(12.dp)) {
+        n.note?.let { Text(it, fontSize = 12.5.sp, color = if (n.iPlay) C.GOLD else C.MUTED, modifier = Modifier.padding(bottom = 6.dp)) }
         for ((h, a) in n.pending) {
-            val mineGame = me != null && (League.find(v.rows, h) === me || League.find(v.rows, a) === me)
+            val mineGame = n.cupPhase == null && me != null && (League.find(v.rows, h) === me || League.find(v.rows, a) === me) || n.cupPhase != null && n.iPlay && me != null && (LeagueResults.sameClub(h, me.club) || LeagueResults.sameClub(a, me.club))
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).then(if (mineGame) Modifier.clip(RoundedCornerShape(10.dp)).background(C.GOLD.copy(alpha = 0.14f)) else Modifier).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RivalShield(h, 22.dp); Spacer(Modifier.width(6.dp))
                 Text(h, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (mineGame) FontWeight.ExtraBold else FontWeight.Normal)
@@ -149,27 +182,77 @@ internal fun cupPhaseOf(m: MatchEntity, inferred: Map<String, String>): Int? {
     return lab?.let { LeagueResults.phaseOf(it) }
 }
 
-internal class CupSlot(val home: String?, val away: String?, val gh: Int?, val ga: Int?, val mine: Boolean)
+internal class CupSlot(val home: String?, val away: String?, val gh: Int?, val ga: Int?, val mine: Boolean, val n: Int = 0, val at: Long = 0L)
 
-/** Chaveamento da copa: o que o Calendário (meus jogos) e os Resultados (jogos de todos) mostram; fase sem leitura fica "a definir". */
-internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSONObject?, comp: String?, myTeam: String?): Map<Int, List<CupSlot>> {
-    val out = sortedMapOf<Int, MutableList<CupSlot>>()
-    val inferred = Fixtures.inferStages(matches)
-    val key = comp?.let { "copa|$it" }
-    val played = key?.let { LeagueResults.games(lres, it) } ?: emptyList()
-    for (g in played) out.getOrPut(g.round) { ArrayList() }.add(CupSlot(g.home, g.away, g.gh, g.ga, myTeam != null && (Txt.key(g.home) == Txt.key(myTeam) || Txt.key(g.away) == Txt.key(myTeam))))
-    if (key != null) for (ph in 1..5) for ((h, a) in LeagueResults.pending(lfix, key, ph, played)) out.getOrPut(ph) { ArrayList() }.add(CupSlot(h, a, null, null, myTeam != null && (Txt.key(h) == Txt.key(myTeam) || Txt.key(a) == Txt.key(myTeam))))
-    for (m in matches.filter { Fixtures.isCup(it) }) {
-        val ph = cupPhaseOf(m, inferred) ?: continue
-        val opp = Fixtures.opponent(m)
-        val list = out.getOrPut(ph) { ArrayList() }
-        // o meu jogo do calendário entra só se a leitura de Resultados ainda não trouxe esse confronto
-        if (opp != null && list.any { it.mine && (Txt.key(it.home ?: "") == Txt.key(opp) || Txt.key(it.away ?: "") == Txt.key(opp)) }) continue
-        val mineHome = m.home != false
-        val me = myTeam ?: "Meu time"
-        val gh = if (mineHome) m.scoreMine else m.scoreOpp; val ga = if (mineHome) m.scoreOpp else m.scoreMine
-        list.add(CupSlot(if (mineHome) me else opp, if (mineHome) opp else me, gh.takeIf { m.result != null }, ga.takeIf { m.result != null }, true))
+/** Jogos por fase de um mata-mata (16 clubes: oitavos 8, quartos 4, meias 2, final 1). A preliminar varia com o sorteio. */
+internal val CUP_SIZE = mapOf(2 to 8, 3 to 4, 4 to 2, 5 to 1)
+
+/**
+ * Chaveamento da copa com as regras do futebol: só clubes da temporada (nome conhecido), um jogo por clube em cada fase, quem perdeu não aparece nas fases seguintes,
+ * nunca mais jogos que a fase comporta, e MEU time só entra onde ainda estou vivo (nada de me pôr em todas as fases).
+ */
+internal fun cupBracket(matches: List<MatchEntity>, lres: JSONObject?, lfix: JSONObject?, comp: String?, myTeam: String?, canon: List<String> = emptyList()): Map<Int, List<CupSlot>> {
+    val key = comp?.let { "copa|$it" } ?: return emptyMap()
+    val strict = canon.size >= 8
+    fun nm(n: String?): String? {
+        if (n == null || LeagueResults.junkName(n)) return null
+        val k = LeagueResults.knownClub(n, canon)
+        return k ?: if (strict) null else n.trim()
     }
+    fun isMe(n: String?) = myTeam != null && n != null && LeagueResults.sameClub(n, myTeam)
+    val played = LeagueResults.games(lres, key)
+    val phases = (1..5)
+    val byPhase = HashMap<Int, MutableList<CupSlot>>()
+    for (g in played) {
+        val h = nm(g.home); val a = nm(g.away)
+        if (h == null || a == null || h == a) continue
+        byPhase.getOrPut(g.round) { ArrayList() }.add(CupSlot(h, a, g.gh, g.ga, isMe(h) || isMe(a), g.n, g.at))
+    }
+    for (ph in phases) for ((h0, a0) in LeagueResults.pending(lfix, key, ph, played)) {
+        val h = nm(h0); val a = nm(a0)
+        if (h == null || a == null || h == a) continue
+        byPhase.getOrPut(ph) { ArrayList() }.add(CupSlot(h, a, null, null, isMe(h) || isMe(a), 1, 0L))
+    }
+    // regras por fase, da primeira à última: quem perdeu antes não joga depois; um jogo por clube; no máximo o que a fase comporta
+    val losers = HashSet<String>()
+    val out = sortedMapOf<Int, MutableList<CupSlot>>()
+    for (ph in phases) {
+        val all = byPhase[ph] ?: continue
+        val valid = all.filter { g -> losers.none { l -> LeagueResults.sameClub(l, g.home!!) || LeagueResults.sameClub(l, g.away!!) } }
+            .sortedWith(compareByDescending<CupSlot> { it.gh != null }.thenByDescending { it.n }.thenByDescending { it.at })
+        val used = ArrayList<String>(); val keep = ArrayList<CupSlot>()
+        val cap = CUP_SIZE[ph]
+        for (g in valid) {
+            if (cap != null && keep.size >= cap) break
+            if (used.any { LeagueResults.sameClub(it, g.home!!) || LeagueResults.sameClub(it, g.away!!) }) continue
+            used.add(g.home!!); used.add(g.away!!); keep.add(g)
+        }
+        if (keep.isEmpty()) continue
+        out[ph] = keep
+        for (g in keep) if (g.gh != null && g.ga != null && g.gh != g.ga) losers.add(if (g.gh > g.ga) g.away!! else g.home!!)
+    }
+    // meus jogos do calendário: só onde estou vivo e o jogo ainda não está na lista (fase certa, nunca chutada)
+    val me = myTeam ?: "Meu time"
+    val inferred = Fixtures.inferStages(matches)
+    val myOut = Fixtures.cupOutRound(matches)
+    val myPlayed = out.filter { (_, l) -> l.any { it.mine && it.gh != null } }.keys
+    val lastMine = myPlayed.maxOrNull() ?: 0
+    val lostMine = out.entries.any { (_, l) -> l.any { it.mine && it.gh != null && it.ga != null && ((isMe(it.home) && it.gh < it.ga) || (isMe(it.away) && it.ga < it.gh)) } }
+    for (m in matches.filter { Fixtures.isCup(it) }.sortedBy { it.round ?: Int.MAX_VALUE }) {
+        val ph = cupPhaseOf(m, inferred) ?: continue
+        if (myOut != null && (m.round ?: Int.MAX_VALUE) > myOut) continue
+        if (lostMine && ph > lastMine) continue
+        val opp = nm(Fixtures.opponent(m))
+        val list = out.getOrPut(ph) { ArrayList() }
+        if (list.any { it.mine }) continue                               // já tenho jogo nesta fase
+        if (opp != null && out.values.any { l -> l.any { it.mine && (LeagueResults.sameClub(it.home ?: "", opp) || LeagueResults.sameClub(it.away ?: "", opp)) } }) continue
+        if (m.result == null && ph <= lastMine) continue                 // jogo sem placar numa fase que já passei
+        if (CUP_SIZE[ph]?.let { list.size >= it } == true) continue
+        val mineHome = m.home != false
+        val gh = if (mineHome) m.scoreMine else m.scoreOpp; val ga = if (mineHome) m.scoreOpp else m.scoreMine
+        list.add(CupSlot(if (mineHome) me else opp, if (mineHome) opp else me, gh.takeIf { m.result != null }, ga.takeIf { m.result != null }, true, 1, 0L))
+    }
+    out.entries.removeAll { it.value.isEmpty() }
     return out
 }
 
@@ -181,7 +264,7 @@ private fun CupBracket(slot: Int, d: SlotData) {
             val repo = Repo(ctx); val f = repo.fieldMap(slot)
             val lres = repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
             val lfix = repo.dao.plan(slot, "lfix")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-            cupBracket(d.matches, lres, lfix, LeagueResults.compKey(f), f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value)
+            cupBracket(d.matches, lres, lfix, LeagueResults.compKey(f), f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value, ResultsIngest.knownClubs(repo, slot, f))
         }.getOrDefault(emptyMap())
     }
     if (br.isEmpty()) return
@@ -195,7 +278,10 @@ private fun CupBracket(slot: Int, d: SlotData) {
                 Text((if (ph == 5) "🏆 " else "") + names.getValue(ph), fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = if (ph == 5) C.GOLD else C.TEXT)
                 Spacer(Modifier.height(6.dp))
                 if (games == null) Text("a definir (ainda não lido)", fontSize = 12.sp, color = C.MUTED)
-                else for (g in games) CupCard(g)
+                else {
+                    for (g in games) CupCard(g)
+                    CUP_SIZE[ph]?.let { cap -> if (games.size < cap) Text("${games.size} de $cap jogos lidos", fontSize = 11.5.sp, color = C.WARN, modifier = Modifier.padding(top = 4.dp)) }
+                }
             }
         }
     }

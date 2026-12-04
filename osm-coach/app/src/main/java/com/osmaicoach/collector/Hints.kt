@@ -270,7 +270,7 @@ object Hints {
             // Classificação desatualizada (jogou depois da leitura) e próxima rodada ainda não lida: a aba Classificação precisa dos dois
             val (sv, nr) = loadNextRound(repo, slot, all)
             if (sv != null && sv.stale) pend.add(Hint("🏆", "Leia a Classificação", "Você jogou depois da última leitura: OSM → Classificação e role a tabela inteira.", true))
-            if (nr != null && nr.missing && sv != null && !sv.stale) pend.add(Hint("🗓", "Leia a próxima rodada", "OSM → Resultados → Jornada ${nr.round ?: ""}: o app calcula o que pode acontecer com vitória, empate ou derrota.", true))
+            if (nr != null && nr.missing && sv != null && !sv.stale) pend.add(Hint("🗓", "Leia a rodada ${nr.round ?: ""} em Resultados", (nr.note?.let { "$it " } ?: "") + "OSM → Resultados → bolinha ${nr.round ?: ""} (liga ou copa): o app calcula o que pode acontecer.", true))
         }
         if (activeSlot && ch.isNotEmpty()) pend.add(Hint("⚠", "O rival mudou: gere a tática de novo", RivalWatch.headline(ch), true))
 

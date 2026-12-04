@@ -63,12 +63,48 @@ class Round18Test {
         assertFalse(v2.missing); assertNotNull(v2.scen)
     }
 
-    @Test fun cupBracketFromResultsAndPending() {
-        val res = LeagueResults.store(null, "copa|liga|34", 2, listOf(LeagueResults.Game("Liefering", "Graz II", 2, 3)), emptyList(), 1L).first
-        val fx = LeagueResults.storePending(null, "copa|liga|34", 3, listOf(Pair("Liefering", "X")), 2L)
+    private fun cupRes(vararg g: Triple<Int, LeagueResults.Game, Int>): JSONObject {
+        var root: JSONObject? = null
+        for ((ph, game, n) in g) repeat(n) { root = LeagueResults.store(root, "copa|liga|34", ph, listOf(game), emptyList(), 1L).first }
+        return root!!
+    }
+    private fun gm(h: String, a: String, x: Int, y: Int) = LeagueResults.Game(h, a, x, y)
+
+    @Test fun cupBracketDropsEliminatedClubFromLaterPhases() {
+        val res = cupRes(Triple(2, gm("Liefering", "Graz II", 2, 3), 1))
+        val fx = LeagueResults.storePending(null, "copa|liga|34", 3, listOf(Pair("Liefering", "X"), Pair("Graz II", "Y")), 2L)
         val br = cupBracket(emptyList(), res, fx, "liga|34", "Liefering")
         assertEquals(listOf(2, 3), br.keys.toList())
-        assertEquals(3, br.getValue(2)[0].ga); assertTrue(br.getValue(2)[0].mine); assertNull(br.getValue(3)[0].gh)
+        assertEquals(1, br.getValue(3).size); assertEquals("Graz II", br.getValue(3)[0].home)   // quem perdeu não joga a fase seguinte
+    }
+
+    @Test fun cupBracketKeepsOnlyKnownClubsAndOneGamePerClub() {
+        val canon = listOf("Alfa", "Bravo", "Cruzeiro", "Dínamo", "Eco", "Foco", "Gama", "Hotel", "Meu")
+        val res = cupRes(Triple(2, gm("Alfa", "Bravo", 1, 0), 2), Triple(2, gm("Casa", "Fora", 0, 0), 1), Triple(2, gm("35/45 PONTOS", "Eco", 0, 0), 1),
+            Triple(2, gm("Alfa", "Dinamo", 3, 3), 1), Triple(2, gm("Cruzeiro", "Dínamo", 1, 2), 1))
+        val g = cupBracket(emptyList(), res, null, "liga|34", "Meu", canon).getValue(2)
+        assertEquals(2, g.size)                                                                  // Casa/Fora e PONTOS fora; Alfa só uma vez
+        assertTrue(g.any { it.home == "Alfa" && it.away == "Bravo" })
+    }
+
+    @Test fun cupPhaseNeverHoldsMoreGamesThanFootballAllows() {
+        val names = listOf("A1", "B2", "C3", "D4", "E5", "F6", "G7")
+        val res = cupRes(*(0 until 3).map { Triple(5, gm("Cl${it}x", "Cl${it}y", 1, 0), 1) }.toTypedArray())
+        assertEquals(1, cupBracket(emptyList(), res, null, "liga|34", null).getValue(5).size)    // só 1 final
+        assertEquals(7, names.size)
+    }
+
+    @Test fun nextRoundIsCupWhenCalendarSaysSo() {
+        val st = Standings.build(listOf("Alfa", "Bravo", "Cruzeiro", "Dínamo").mapIndexed { i, n -> row(i + 1, n, 22, 40 - i).copy(at = 1000L) }, 1000L, "Bravo", 22, true)!!
+        val fx = LeagueResults.storePending(null, "copa|liga|34", 3, listOf(Pair("Alfa", "Cruzeiro"), Pair("Dínamo", "Eco")), 5L)
+        // sem calendário: a rodada pode ser liga ou copa → lê a copa pendente e avisa que não jogo
+        val v = NextRound.build(fx, null, "liga|34", st, null, true, emptyList(), "Bravo")!!
+        assertEquals(3, v.cupPhase); assertFalse(v.iPlay); assertFalse(v.missing); assertNull(v.scen)
+    }
+
+    @Test fun lastRoundComesFromCalendarAndResults() {
+        val res = LeagueResults.store(null, "liga|34", 28, listOf(gm("A", "B", 1, 0)), emptyList(), 1L).first
+        assertEquals(28, NextRound.lastRound(emptyList(), LeagueResults.games(res, "liga|34")))
     }
 
     @Test fun standingsTabRightAfterCalendar() {

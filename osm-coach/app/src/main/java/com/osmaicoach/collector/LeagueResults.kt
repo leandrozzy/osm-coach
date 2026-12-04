@@ -66,7 +66,7 @@ object LeagueResults {
         val scoreYs = o.lines.filter { it.xc in 0.30f..0.70f && RX_SCORE.find(it.text.trim()) != null }.map { it.yc }
         // tela de cartões da copa (placar com os nomes embaixo, "VS" nos jogos a definir): não é lista de confrontos
         if ((scoreYs.isNotEmpty() && played.isEmpty()) || o.lines.any { Txt.norm(it.text) == "vs" }) return emptyList()
-        val names = o.lines.filter { it.yc >= 0.12f && Txt.letters(it.text) >= 3 && RX_SCORE.find(it.text.trim()) == null && phaseOf(it.text) == null && !Txt.norm(it.text).contains("jornada") }
+        val names = o.lines.filter { it.yc >= 0.12f && Txt.letters(it.text) >= 3 && RX_SCORE.find(it.text.trim()) == null && phaseOf(it.text) == null && !junkName(it.text) }
         val left = names.filter { it.xc < 0.40f && it.r <= 0.52f }.sortedBy { it.yc }
         val right = names.filter { it.xc > 0.60f && it.l >= 0.48f }
         class P(val yc: Float, val h: String, val a: String)
@@ -139,6 +139,17 @@ object LeagueResults {
     }
 
     private fun same(a: String, b: String): Boolean = Txt.key(a) == Txt.key(b) || Txt.sim(Txt.key(a), Txt.key(b)) >= 0.85
+    fun sameClub(a: String, b: String): Boolean = same(a, b)
+
+    /** Texto que NÃO é clube: coluna "Casa/Fora", faixa "35/45 PONTOS", "25- ANNIVERSARY", fase da copa, vaga a definir. */
+    fun junkName(n: String): Boolean {
+        val t = Txt.norm(n)
+        return Fixtures.notAClub(n) || t in setOf("casa", "fora", "vs", "resultados", "classificacao", "calendario") ||
+            t.contains("pontos") || t.contains("anniver") || t.contains("jornada") || t.contains("resultado")
+    }
+
+    /** Nome do clube conhecido (Classificação do início da temporada, meu time, rivais do calendário): os clubes não mudam durante a temporada. */
+    fun knownClub(n: String, canon: List<String>): String? = canon.firstOrNull { same(it, n) }
 
     /** Grava as partidas; devolve quantas são NOVAS. Dado existente só é confirmado (n+1); placar conflitante fica com o mais confirmado. */
     fun store(old: JSONObject?, comp: String, round: Int, games: List<Game>, canon: List<String>, now: Long): Pair<JSONObject, Int> {

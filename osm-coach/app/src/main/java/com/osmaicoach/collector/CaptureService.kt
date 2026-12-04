@@ -485,10 +485,11 @@ class CaptureService : AccessibilityService() {
         r.background = if (spinning) ArcRing(col, 3.5f * dp) else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke((3.5f * dp).toInt(), col) }
         statusView?.let { s ->
             s.visibility = if (capturing || done || partial) View.VISIBLE else View.GONE
+            val msg = Diag.readMsg?.takeIf { recentRead }
             val (txt, bg) = when {
-                done -> "✓ Capturado" to 0xF2B9F363.toInt()
-                partial -> "⚠ Incompleto" to 0xF2F5B942.toInt()
-                reading -> "● Lendo… fique e role" to 0xF239BDF8.toInt()
+                done -> (msg ?: "✓ Capturado") to 0xF2B9F363.toInt()
+                partial -> (msg ?: "⚠ Incompleto") to 0xF2F5B942.toInt()
+                reading -> (msg ?: "● Lendo… fique e role") to 0xF239BDF8.toInt()
                 else -> "● Capturando" to 0xF239BDF8.toInt()
             }
             s.text = txt
