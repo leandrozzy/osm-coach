@@ -71,6 +71,50 @@ object EngineReport {
         return build(games, lessons)
     }
 
+    // ---- pasta PRÓPRIA (separada da do diagnóstico completo)
+    private const val TREE = "engine_tree"
+    private const val FOLDER = "OSM Coach Motor"
+
+    fun folder(ctx: Context): android.net.Uri? = Settings.get(ctx, TREE, "").takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
+
+    fun setFolder(ctx: Context, tree: android.net.Uri?) {
+        val old = folder(ctx)
+        val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (old != null && old != tree) runCatching { ctx.contentResolver.releasePersistableUriPermission(old, rw) }
+        if (tree != null) ctx.contentResolver.takePersistableUriPermission(tree, rw)
+        Settings.put(ctx, TREE, tree?.toString() ?: "")
+    }
+
+    fun folderLabel(ctx: Context): String {
+        val t = folder(ctx) ?: return "Download/$FOLDER (padrão)"
+        val id = runCatching { android.provider.DocumentsContract.getTreeDocumentId(t) }.getOrNull() ?: return t.toString()
+        val path = id.substringAfter(':', "")
+        return (if (id.substringBefore(':') == "primary") "" else "cartão/USB ${id.substringBefore(':')}: ") + path.ifBlank { "raiz" }
+    }
+
+    /** Salva o texto na pasta do motor (a escolhida, ou Download/OSM Coach Motor). Devolve onde salvou ou null. */
+    fun save(ctx: Context, text: String): Pair<android.net.Uri, String>? {
+        val name = "diagnostico-motor-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        val r = ctx.contentResolver
+        folder(ctx)?.let { tree ->
+            runCatching {
+                val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+                val doc = android.provider.DocumentsContract.createDocument(r, parent, "text/plain", name)
+                if (doc != null) { r.openOutputStream(doc)?.use { it.write(text.toByteArray()) }; return Pair(doc, folderLabel(ctx)) }
+            }
+        }
+        return runCatching {
+            val v = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/" + FOLDER)
+            }
+            val u = r.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return null
+            r.openOutputStream(u)?.use { it.write(text.toByteArray()) }
+            Pair(u, "Download/$FOLDER" + if (folder(ctx) != null) " (a pasta escolhida não aceitou: escolha de novo)" else "")
+        }.getOrNull()
+    }
+
     fun share(ctx: Context, text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, "Diagnóstico do motor — OSM Coach")
         ctx.startActivity(Intent.createChooser(send, "Enviar diagnóstico do motor").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

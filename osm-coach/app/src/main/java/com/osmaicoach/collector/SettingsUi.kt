@@ -828,11 +828,36 @@ internal fun SettingsTab() {
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("📥 Exportar diagnóstico completo") }
             if (exportMsg.isNotBlank()) Text(exportMsg, fontSize = 13.sp, color = if (exported?.zipUri != null) C.OK else C.WARN)
+            // bloco SEPARADO: diagnóstico do motor de táticas, com pasta própria
+            Title("Diagnóstico do motor de táticas")
+            Hint("Texto com todos os jogos lidos (táticas que funcionaram ou não, estilos, formações, lições da IA). Salvo em pasta própria, separada do diagnóstico completo.", "o que vai no texto")
             var engineText by remember { mutableStateOf("") }
+            var engineMsg by remember { mutableStateOf("") }
+            var engineFolder by remember { mutableStateOf(EngineReport.folderLabel(ctx)) }
+            val pickEngineFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri != null) {
+                    engineMsg = try { EngineReport.setFolder(ctx, uri); "Pasta do motor escolhida." } catch (e: Exception) { "Essa pasta não deixou gravar: escolha outra." }
+                    engineFolder = EngineReport.folderLabel(ctx)
+                }
+            }
+            KV("📁 Salvar em", engineFolder)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { pickEngineFolder.launch(EngineReport.folder(ctx)) }, modifier = Modifier.weight(1f)) { Text("📁 Escolher pasta", fontSize = 13.sp) }
+                if (EngineReport.folder(ctx) != null) OutlinedButton(onClick = { EngineReport.setFolder(ctx, null); engineFolder = EngineReport.folderLabel(ctx) }, modifier = Modifier.weight(1f)) { Text("Voltar ao padrão", fontSize = 13.sp) }
+            }
             OutlinedButton(
-                onClick = { exportScope.launch { engineText = withContext(Dispatchers.IO) { runCatching { EngineReport.load(ctx) }.getOrElse { "Não consegui gerar: " + (it.message ?: it.javaClass.simpleName) } } } },
+                onClick = {
+                    engineMsg = "Gerando…"
+                    exportScope.launch {
+                        val t = withContext(Dispatchers.IO) { runCatching { EngineReport.load(ctx) }.getOrElse { "Não consegui gerar: " + (it.message ?: it.javaClass.simpleName) } }
+                        engineText = t
+                        val saved = withContext(Dispatchers.IO) { EngineReport.save(ctx, t) }
+                        engineMsg = if (saved != null) "Salvo em ${saved.second}" else "Não consegui salvar no celular; use Enviar."
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            ) { Text("🧠 Diagnóstico do motor de táticas (todos os jogos)") }
+            ) { Text("🧠 Gerar e salvar diagnóstico do motor") }
+            if (engineMsg.isNotBlank()) Text(engineMsg, fontSize = 13.sp, color = if (engineMsg.startsWith("Salvo")) C.OK else C.WARN)
             if (engineText.isNotBlank()) {
                 Text(engineText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 OutlinedButton(onClick = { EngineReport.share(ctx, engineText) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("📤 Enviar este diagnóstico") }
