@@ -1,6 +1,7 @@
 package com.osmaicoach.collector
 
 import android.content.Context
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -208,6 +209,12 @@ object GenState {
         return started
     }
 
+    /** Última tática gerada por slot (texto para a bolha/aba: "nova tática gerada", com ou sem IA). */
+    data class Done(val at: Long, val text: String)
+    private val done = java.util.concurrent.ConcurrentHashMap<Int, Done>()
+    fun lastDone(slot: Int): Done? = done[slot]
+    fun markDone(slot: Int, text: String) { done[slot] = Done(System.currentTimeMillis(), text) }
+
     fun finish(kind: String, slot: Int, ok: Boolean, error: String?) {
         val j = get(kind, slot) ?: return
         jobs["$kind:$slot"] = j.copy(finishedAt = System.currentTimeMillis(), ok = ok, error = error)
@@ -243,6 +250,17 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
             }
         } catch (e: Exception) {
             Director.Outcome(false, null, e.message ?: e.javaClass.simpleName)
+        }
+        if (r.ok && (kind == "tactic" || kind == "tactic_ai")) runCatching {
+            // geração à mão (bolha/aba) também "confere" as leituras de agora: sem isto o cartão ficava eternamente em "recalculando"
+            val repo = Repo(app)
+            val f = repo.fieldMap(slot)
+            val old = repo.dao.plan(slot, "autogen")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val now = System.currentTimeMillis()
+            repo.dao.putPlan(PlanEntity(slot, "autogen", JSONObject().put("sig", TacticDecision.sigOf(f)).put("at", now)
+                .apply { old?.optLong("chk", 0L)?.takeIf { it > 0L }?.let { put("chk", it) } }.toString(), now))
+            val by = r.json?.let { runCatching { JSONObject(it).optString("aiBy") }.getOrNull() }?.takeIf { it.isNotBlank() }
+            GenState.markDone(slot, if (by != null) "✅ Nova tática gerada e revisada pela IA ($by)." else "✅ Nova tática gerada pela simulação (a IA não foi usada).")
         }
         GenState.finish(kind, slot, r.ok, r.error)
     }

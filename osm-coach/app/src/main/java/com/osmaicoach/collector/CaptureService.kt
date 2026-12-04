@@ -278,6 +278,7 @@ class CaptureService : AccessibilityService() {
             val j = GenState.get("tactic", slot)
             withContext(Dispatchers.Main) {
                 if (j != null && j.ok == false) Toast.makeText(this@CaptureService, j.error ?: "Não consegui gerar a tática.", Toast.LENGTH_LONG).show()
+                else if (j != null && j.ok == true) Toast.makeText(this@CaptureService, GenState.lastDone(slot)?.text ?: "✅ Nova tática gerada.", Toast.LENGTH_LONG).show()
                 refreshDecision()
             }
         }
@@ -309,11 +310,12 @@ class CaptureService : AccessibilityService() {
             TacticDecision.State.FALTA -> 0xFF39BDF8.toInt(); TacticDecision.State.SLOT_DESCONHECIDO -> 0xFFEF5350.toInt()
         }
         lv.addView(tv(v.state.label, col, 13f, true))
+        v.slot?.let { sl -> GenState.lastDone(sl)?.takeIf { System.currentTimeMillis() - it.at < 6 * 3600_000L && !v.recomputing }?.let { d -> lv.addView(tv(d.text, 0xFF22C55E.toInt(), 13f, true)) } }
         for (l in TacticDecision.alertLines(v)) lv.addView(tv(l, 0xFFFF5252.toInt(), 13.5f, true))
         for (c in v.changes) lv.addView(tv("• ${c.label}: ${c.read} → ${c.rec}", android.graphics.Color.WHITE, 13.5f, true))
         v.reason?.takeIf { v.state == TacticDecision.State.AJUSTE || v.state == TacticDecision.State.MANTENHA }?.let { lv.addView(tv("Motivo: $it", 0xFFC3D3EE.toInt(), 12f)) }
         v.action?.let { lv.addView(tv("➜ $it", 0xFFB9F363.toInt(), 12.5f, true)) }
-        if (v.state == TacticDecision.State.FALTA) TacticDecision.detailLines(v).firstOrNull()?.let { lv.addView(tv(it, 0xFFC3D3EE.toInt(), 12f)) }
+        if (v.state == TacticDecision.State.FALTA && !showFullTable) TacticDecision.detailLines(v).firstOrNull()?.let { lv.addView(tv(it, 0xFFC3D3EE.toInt(), 12f)) }
         if (showFullTable) {
             for (l in TacticDecision.detailLines(v)) lv.addView(tv(l, 0xFFC3D3EE.toInt(), 12f))
             v.tableNote?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 11.5f)) }
@@ -332,7 +334,7 @@ class CaptureService : AccessibilityService() {
         } else {
             if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar detalhes" else "Ver detalhes", 0xFF1C2938.toInt(), dp).apply {
                 setOnClickListener { showFullTable = !showFullTable; refreshDecision() } }, lp())
-            btns.addView(chip(if (v.recomputing) "⚙ Gerando…" else "⚡ Gerar tática", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { generateFromBubble(v.slot) } }, lp())
+            btns.addView(chip(if (v.recomputing) "⚙ Gerando…" else if (GenState.lastDone(v.slot)?.let { System.currentTimeMillis() - it.at < 6 * 3600_000L } == true) "✅ Gerada · gerar de novo" else "⚡ Gerar tática", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { generateFromBubble(v.slot) } }, lp())
             btns.addView(chip("🔎 Ver jogos parecidos", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, v.chartFilter) } }, lp())
             btns.addView(chip("📈 Gráficos do slot", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, null) } }, lp())
         }
@@ -670,7 +672,7 @@ class CaptureService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 0
-            y = (resources.displayMetrics.heightPixels * 0.30f).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.105f).toInt()   // posição FIXA (canto superior esquerdo, sob o avatar do OSM)
         }
         overlayLp = lp
         fun dragOrTap(v: View, snap: Boolean, onTap: () -> Unit) {
@@ -687,7 +689,7 @@ class CaptureService : AccessibilityService() {
                     MotionEvent.ACTION_MOVE -> {
                         val dx = e.rawX - downX
                         val dy = e.rawY - downY
-                        if (kotlin.math.abs(dx) > 12 * dp || kotlin.math.abs(dy) > 12 * dp) moved = true
+                        // bolha FIXA: não arrasta (arrasto cai como toque)
                         if (moved) {
                             lp.x = (startX + if (lp.gravity and Gravity.END == Gravity.END) -dx.toInt() else dx.toInt()).coerceAtLeast(0)
                             lp.y = (startY + dy.toInt()).coerceAtLeast(0)
