@@ -331,3 +331,35 @@ internal fun KnowledgeFold(scope: kotlinx.coroutines.CoroutineScope) {
 
 // ---------------------------------------------------------------- Por quê / Lado a lado / Último jogo / Aprendizado
 
+
+/** Ajustes: atualização semanal de dicas (última tentativa/atualização, próxima janela, fontes, novidades; regra oficial separada de relato). */
+@Composable
+internal fun TipsWeeklyFold(scope: kotlinx.coroutines.CoroutineScope) {
+    val ctx = LocalContext.current
+    val tick = rememberTick(4000L)
+    var msg by remember { mutableStateOf("") }
+    val st = rememberLoaded<TipsWeekly.State?>(null, tick, msg + UiBus.version) { TipsWeekly.state(Repo(ctx)) }
+    val tips = rememberLoaded<List<Tips.Tip>?>(null, UiBus.version, "tipsweekly") { runCatching { Tips.load(Repo(ctx)).first }.getOrNull() }
+    val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+    fun at(t: Long?) = if (t == null || t <= 0L) "nunca" else fmt.format(java.util.Date(t))
+    Fold("🗓", "Atualização semanal de dicas", st?.takeIf { it.lastOk != null }?.let { "válida em ${at(it.lastOk)}" } ?: "ainda não buscou") {
+        Text("1× por semana, em segundo plano e sem notificação, o app procura publicações novas (suporte oficial, fórum, Reddit; YouTube só título e canal) por formação e estilo. Dica nova é só ALTERNATIVA para avaliar: não muda sozinha a tática preparada nem vira receita fixa. Sem rede, a última base continua valendo.", fontSize = 12.5.sp, color = C.MUTED)
+        if (st != null) {
+            KV("Última tentativa", at(st.lastTry))
+            KV("Última atualização válida", at(st.lastOk))
+            KV("Próxima janela estimada", if (st.nextAt <= 0L) "na próxima abertura/monitor" else at(st.nextAt) + " (o Android pode adiar)")
+            if (st.lastTry > 0L) Text(TipsWeekly.summary(st, null), fontSize = 13.sp, color = if (st.verifiedAny) C.OK else C.WARN, modifier = Modifier.padding(top = 4.dp))
+            Text("Dicas aproveitadas: ${st.newLast} na última busca • ${st.newTotal} no total" + if (st.review > 0) " • ${st.review} marcada(s) para revisão" else "", fontSize = 12.5.sp)
+            for (s in st.sources) Text((if (s.err == null) "✅ " else "⚠ ") + s.label + " — " + (s.err ?: "${s.found} resultado(s)") + " (${at(s.tried)})", fontSize = 12.sp, color = if (s.err == null) C.MUTED else C.GOLD)
+        }
+        tips?.let { l ->
+            val off = l.filter { it.kind == "oficial" }; val rel = l.filter { it.kind == "relato" }; val tit = l.filter { it.kind == "titulo" }
+            Text("Base offline: ${off.size} regra(s)/mudança(s) OFICIAL(is) • ${rel.size} relato(s) da comunidade • ${tit.size} só título/descrição", fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
+            for (t in (off.take(3) + rel.take(3))) Text((if (t.kind == "oficial") "🏛 " else "💬 ") + (t.formation ?: "?") + (t.playStyle?.let { " • $it" } ?: "") + " — " + t.url.substringAfter("//").take(60) + (if (t.review) " (revisar)" else ""), fontSize = 11.5.sp, color = C.MUTED)
+        }
+        if (msg.isNotBlank()) Text(msg, fontSize = 13.sp, color = C.PRIMARY, modifier = Modifier.padding(top = 4.dp))
+        OutlinedButton(onClick = { msg = "Buscando…"; scope.launch { msg = withContext(Dispatchers.IO) { runCatching { TipsWeekly.run(Repo(ctx), force = true).message }.getOrElse { "Não foi possível verificar: " + (it.message ?: "erro") } } } }, enabled = !TipsWeekly.running, modifier = Modifier.padding(top = 8.dp)) {
+            Text(if (TipsWeekly.running) "🗓 Buscando…" else "🗓 Atualizar agora")
+        }
+    }
+}

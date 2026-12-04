@@ -72,6 +72,19 @@ internal fun LabCard(slot: Int) {
             rec.optJSONObject("planB")?.let { b -> Text("Plano B: ${b.optString("formation")} • ${b.optString("playStyle")} — ${b.optString("trigger")}", modifier = Modifier.padding(top = 4.dp), fontSize = 12.5.sp) }
             Fold("❓", "Por que esta tática?", null, startOpen = false) { Why(rec, ctxInfo, tips, t, now) }
         }
+        val cs = rememberLoaded<JSONObject?>(null, UiBus.version, "labcand$slot") { Repo(ctx).dao.plan(slot, LabCandidates.KIND)?.json?.let { runCatching { JSONObject(it) }.getOrNull() } }
+        cs?.let { c ->
+            val arr = c.optJSONArray("entries")
+            Fold("🔀", "Alternativas em teste (escolha voluntária)", null, startOpen = false) {
+                Text("Recorte: " + c.optString("recorte"), fontSize = 12.5.sp, color = C.MUTED)
+                Text("Nada é aplicado sozinho e o plano recomendado não muda. Estimativa do simulador (não é promessa); o risco é o pior cenário plausível.", fontSize = 12.sp, color = C.MUTED)
+                for (k in 0 until (arr?.length() ?: 0)) arr?.optJSONObject(k)?.let { e ->
+                    Text(e.optString("role") + ": " + e.optString("formation") + " • " + e.optString("style"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text("cenário principal %.2f pts • pior cenário %.2f pts".format(e.optDouble("main"), e.optDouble("worst")).replace('.', ',') + " • " + e.optString("note"), fontSize = 12.sp, color = C.MUTED)
+                }
+                Text("Critério: " + c.optString("criteria"), fontSize = 11.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
         Column(Modifier.padding(top = 8.dp)) {
             Text("Contra técnicos humanos (tática aplicada confirmada)", fontWeight = FontWeight.SemiBold)
             stats?.let { s ->

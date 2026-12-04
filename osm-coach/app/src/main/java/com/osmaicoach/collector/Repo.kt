@@ -529,6 +529,8 @@ class Repo(private val ctx: Context) {
             moves.add(SeasonArchive.Move("calendar_snapshot_${tag}", "old_" + tag + "_matches", arr.toString(), now))
         }
         SeasonArchive.archive(io, slot, moves)   // copia + confere + só então remove os originais (lança se algo não bate)
+        MatchIdentity.renewEdition(this, slot, now)   // edição nova = ID novo (mesmas equipes/liga em outra edição não são a mesma partida)
+        dao.deletePlan(slot, "idmig")
         clearCompetitionState(slot)
         dao.deleteMatches(slot)
         // competição nova = linha de base nova: semanas (valor do elenco) e livro de caixa do que acabou não valem

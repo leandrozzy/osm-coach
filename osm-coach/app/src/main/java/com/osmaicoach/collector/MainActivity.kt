@@ -189,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         runCatching { WebKnow.refreshIfStale(applicationContext) }
+        runCatching { TipsWeekly.tick(applicationContext) }
         runCatching { GptGuide.refreshIfStale(applicationContext) }
         AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PhotoWeb.run(applicationContext) } }
         super.onResume()
@@ -1637,6 +1638,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
     val maintain = now - TodayCache.maintainedAt > 20000L || Diag.lastUpdateAt > TodayCache.maintainedAt
     if (maintain) TodayCache.maintainedAt = now
     for (slot in 1..4) try {
+        if (maintain) runCatching { MatchIdentity.migrate(repo, slot) }   // identidade estável das partidas (idempotente)
         if (maintain) try {
             repo.relinkResults(slot)
             repo.validateHuman(slot)

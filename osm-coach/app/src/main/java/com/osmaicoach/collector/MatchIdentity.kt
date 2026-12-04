@@ -43,12 +43,68 @@ object MatchIdentity {
         return if (same.size == 1) Link.CONFIRMED else Link.AMBIGUOUS
     }
 
+    // ---------------------------------------------------------------- identidade estável (edição + partida canônica)
+    /** ID persistente da EDIÇÃO da competição do slot (plano `edition`). Muda só quando a edição é arquivada: mesmo clube/liga/total em outra edição NÃO é o mesmo ID. */
+    suspend fun edition(repo: Repo, slot: Int, now: Long = System.currentTimeMillis()): String {
+        repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return it }
+        return renewEdition(repo, slot, now)
+    }
+
+    suspend fun renewEdition(repo: Repo, slot: Int, now: Long): String {
+        val id = "e" + java.lang.Long.toString(now, 36) + slot
+        repo.dao.putPlan(PlanEntity(slot, "edition", JSONObject().put("id", id).put("since", now).toString(), now))
+        return id
+    }
+
+    /** ID canônico: slot + edição + tipo + rodada (+ fase/perna quando existir). Rival fica como validação (parecido não é identidade). */
+    fun cid(slot: Int, eid: String, type: String, round: Int?, phase: String? = null): String =
+        (listOf(slot.toString(), eid, type, "R" + (round ?: -1)) + listOfNotNull(phase?.takeIf { it.isNotBlank() }?.let { Txt.key(it).take(24) })).joinToString("|")
+
+    /** Log com identidade completa (edição + cid + tipo): só esses podem alimentar o aprendizado. */
+    fun hasIdentity(log: JSONObject): Boolean =
+        (log.optString("eid").isNotBlank() && log.optString("cid").isNotBlank() && log.optString("mtype").isNotBlank()) ||
+            // edição ARQUIVADA: o próprio arquivo (tlog_X…) separa a edição; basta o id da partida com tipo carimbado (logs a partir da 39ª rodada)
+            (log.optBoolean("archived", false) && log.optString("mid").isNotBlank() && log.optString("mtype").isNotBlank())
+
+    /**
+     * Migração local versionada e idempotente (`idmig` v1): log SEM identidade da edição atual recebe `eid`/`cid`/`mtype` só se houver UMA partida
+     * comprovada no Calendário (mesma rodada e rival, tipo coerente). Ambíguo ou sem partida fica guardado e consultável, fora do aprendizado.
+     * Nunca apaga nem sobrescreve nada que já tem identidade. Devolve quantos logs foram carimbados.
+     */
+    suspend fun migrate(repo: Repo, slot: Int, now: Long = System.currentTimeMillis()): Int {
+        if (repo.dao.plan(slot, "idmig")?.json?.contains("\"v\":1") == true) return 0
+        val eid = edition(repo, slot, now)
+        val f = repo.fieldMap(slot)
+        val slotMode = if (f[K.COMP_TYPE]?.value == "Batalha") BATALHA else LIGA
+        val ms = repo.dao.matchesOf(slot)
+        var n = 0
+        for (p in repo.dao.tacticLogs(slot)) {
+            if (!p.kind.startsWith("tlog_R")) continue   // arquivadas (tlog_X…) e deslocadas (tlog_Q…) ficam como estão
+            val j = runCatching { JSONObject(p.json) }.getOrNull() ?: continue
+            if (hasIdentity(j)) continue
+            val cands = candidates(j, ms).filter { c -> link(j, c, ms, slotMode) == Link.CONFIRMED }
+            if (cands.size != 1) continue
+            val m = cands.first()
+            val type = j.optString("mtype").takeIf { it.isNotBlank() } ?: typeOfMatch(m, slotMode)
+            j.put("mtype", type).put("eid", eid).put("cid", cid(slot, eid, type, m.round))
+            repo.dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
+            n++
+        }
+        repo.dao.putPlan(PlanEntity(slot, "idmig", JSONObject().put("v", 1).put("stamped", n).put("at", now).toString(), now))
+        return n
+    }
+
     /** Chave de reserva quando o `tlog_R<rodada>` já guarda OUTRA partida (outro tipo) da mesma rodada: nada é sobrescrito. */
     fun displacedKind(mtype: String, round: Int) = "tlog_Q${mtype.lowercase()}_R$round"
 
     /** Grava o log de tática da rodada; se o que está lá é de outro tipo de partida, move-o para a reserva em vez de sobrescrever. */
     suspend fun putTlog(repo: Repo, slot: Int, round: Int?, log: JSONObject, now: Long) {
         val kind = "tlog_R${round ?: 0}"
+        if (log.optString("eid").isBlank()) {
+            val eid = edition(repo, slot, now)
+            val t = log.optString("mtype").takeIf { it.isNotBlank() } ?: type(repo.fieldMap(slot)).also { log.put("mtype", it) }
+            log.put("eid", eid).put("cid", cid(slot, eid, t, round, log.optString("phase")))
+        }
         val old = repo.dao.plan(slot, kind)
         val oj = old?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
         val ot = oj?.optString("mtype")?.takeIf { it.isNotBlank() }

@@ -186,7 +186,7 @@ object TacticEngine {
         val rivalStyle: String? = null,
         /** Treino secreto do rival (cadeado): tática e força dele escondidas. */
         val rivalSecret: Boolean = false,
-        /** Batalha: só a vitória conta. */
+        /** Batalha: preferência por buscar a vitória (não é fato matemático sem regra/placar/jogos pendentes confirmados). */
         val mustWin: Boolean = false
     )
 
@@ -577,7 +577,7 @@ object TacticEngine {
             if (styleF == "Contra-ataque" && Osm.style(inp.rivalStyle) == "Contra-ataque") {
                 styleF = "Jogo de passe"; win.add("jogo de passe (o rival também espera no contra-ataque)")
             }
-            notes.add(0, "⚔ Batalha: só a vitória conta" + (if (win.isNotEmpty()) " — " + win.joinToString(", ") else "") + ".")
+            notes.add(0, "⚔ Batalha: priorizo a vitória (preferência; empate só basta se a regra e os outros jogos confirmarem)" + (if (win.isNotEmpty()) " — " + win.joinToString(", ") else "") + ".")
         }
         // Treino secreto: o rival humano escondeu a tática e a força. Nada de aposta que depende de saber o que ele faz.
         if (inp.rivalSecret) {

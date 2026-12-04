@@ -693,6 +693,7 @@ internal fun SettingsTab() {
         var exportMsg by remember { mutableStateOf("") }
         var metaMsg by remember { mutableStateOf("") }
         KnowledgeFold(exportScope)
+        TipsWeeklyFold(exportScope)
         Fold("🌐", "Táticas da comunidade (avançado)", startOpen = false) {
             val metaTick = rememberTick(5000L)
             val mv = rememberLoaded<MetaRefresh.View?>(null, metaTick, metaMsg) { MetaRefresh.view(Repo(ctx)) }

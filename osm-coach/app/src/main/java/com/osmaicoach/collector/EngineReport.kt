@@ -19,7 +19,7 @@ object EngineReport {
         note?.let { out.append("  ").append(it).append("\n") }
     }
 
-    fun build(games: List<SlotCharts.Game>, lessons: List<String> = emptyList(), now: Long = System.currentTimeMillis()): String {
+    fun build(games: List<SlotCharts.Game>, lessons: List<String> = emptyList(), now: Long = System.currentTimeMillis(), learn: Pair<Int, Map<String, Int>>? = null): String {
         val out = StringBuilder()
         val played = games.filter { it.result != null }
         out.append("DIAGNÓSTICO DO MOTOR — OSM AI Coach\n")
@@ -50,6 +50,11 @@ object EngineReport {
         out.append("\nCOBERTURA DOS DADOS\n• ${cv.total} jogos com resultado • ${cv.withScore} com placar • ${cv.withStats} com remates • ${cv.withApplied} com tática jogada confirmada\n")
         val unknown = played.size - cv.withApplied
         if (unknown > 0) out.append("• $unknown jogo(s) sem tática confirmada: o motor não sabe com certeza o que foi jogado neles (abra a tela Tática do OSM antes dos jogos).\n")
+        learn?.let { (ok, ex) ->
+            out.append("\nAPRENDIZADO DO MOTOR (o que pode bonificar, punir ou vetar)\n• Entram: $ok registro(s) com partida inequívoca, resultado e tática jogada INTEIRA confirmada\n")
+            if (ex.isNotEmpty()) out.append("• Ficam de fora (${ex.values.sum()}): " + ex.entries.sortedByDescending { it.value }.joinToString("; ") { "${it.key}: ${it.value}" } + "\n")
+            out.append("• Os de fora continuam no total de resultados acima (descritivo), mas não influenciam formação, estilo nem slider.\n")
+        }
         if (lessons.isNotEmpty()) { out.append("\nO QUE A IA APRENDEU (lições dos últimos jogos)\n"); lessons.forEach { out.append("• ").append(it).append("\n") } }
         out.append("\nLIMITES: amostra pequena; correlação não é causa; Liga, Copa e Batalha nunca são somadas na análise do motor.\n")
         return out.toString()
@@ -68,7 +73,14 @@ object EngineReport {
                 }
             }
         }
-        return build(games, lessons)
+        var ok = 0; val ex = java.util.TreeMap<String, Int>()
+        for (s in 1..4) runCatching { for (p in repo.dao.tacticLogs(s)) {
+            val j = runCatching { JSONObject(p.json) }.getOrNull() ?: continue
+            if (p.kind.startsWith("tlog_X")) j.put("archived", true)
+            if (j.isNull("result")) continue   // jogo ainda sem resultado não é "excluído": não entrou na conta
+            val r = PlayedTactic.excludedReason(j); if (r == null) ok++ else ex[r] = (ex[r] ?: 0) + 1
+        } }
+        return build(games, lessons, learn = Pair(ok, ex))
     }
 
     // ---- pasta PRÓPRIA (separada da do diagnóstico completo)

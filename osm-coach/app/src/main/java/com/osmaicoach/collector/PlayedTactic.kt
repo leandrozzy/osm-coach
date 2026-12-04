@@ -204,6 +204,24 @@ object PlayedTactic {
      */
     fun attributable(log: JSONObject): Boolean = !(log.has("usage") && log.optString("usage") == NAO)
 
+    /**
+     * Pode ALIMENTAR o aprendizado (bonificar, punir ou vetar formação/estilo/slider)? Exige partida inequívoca (identidade `eid`+`cid`+`mtype`),
+     * resultado confirmado e configuração jogada INTEIRA confirmada neste jogo. Legado sem `usage`, parcial, herdada de outro jogo e só sugerida
+     * ficam de fora (continuam no total descritivo de resultados, via [attributable]).
+     */
+    fun learnable(log: JSONObject): Boolean =
+        MatchIdentity.hasIdentity(log) && !log.isNull("result") && log.optString("result") in listOf("V", "E", "D") && fullyConfirmed(log) && !log.optBoolean("ambiguous", false)
+
+    /** Motivo curto de exclusão do aprendizado (para o diagnóstico mostrar o denominador). null = entra. */
+    fun excludedReason(log: JSONObject): String? = when {
+        log.isNull("result") || log.optString("result") !in listOf("V", "E", "D") -> "sem resultado confirmado"
+        !MatchIdentity.hasIdentity(log) -> "partida sem identidade confirmada"
+        !log.has("usage") -> "registro legado (sem leitura da tática jogada)"
+        usageOf(log) == NAO -> "tática jogada não confirmada"
+        !fullyConfirmed(log) -> "configuração jogada só parcial"
+        else -> null
+    }
+
     /** Previsão registrada na geração só mede a SUGERIDA se o jogo foi "seguiu" (novo) ou é registro antigo sem usage (não conta como nada além do que já era). */
     fun confirmedOrLegacy(log: JSONObject): Boolean = !log.has("usage") || log.optString("usage") == SEGUIU
 
