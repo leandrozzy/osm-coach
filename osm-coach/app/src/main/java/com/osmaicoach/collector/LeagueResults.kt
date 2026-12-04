@@ -26,11 +26,45 @@ object LeagueResults {
         t.contains("primeira parte") || t.contains("homem do jogo") || t.contains("resumo da epoca") || t.contains("zonas de acao") ||
             t.contains("gm-gs") || t.contains("plantel") && t.contains("idade") || t.contains("preparacao para o jogo")
 
+    /** Cabeçalhos da lista (jornada ou fase) com a altura em que aparecem; o de cima é a barra fixa, os de baixo são títulos de seção DENTRO da lista. */
+    private class Head(val yc: Float, val round: Int?, val stage: Int?)
+    private fun heads(o: OcrResult): List<Head> = o.lines.filter { it.yc >= 0.10f && it.xc in 0.25f..0.75f }.mapNotNull { l ->
+        val r = RX_ROUND.find(Txt.norm(l.text))?.groupValues?.get(1)?.toIntOrNull()
+        if (r != null) Head(l.yc, r, null) else phaseOf(l.text)?.let { Head(l.yc, null, it) }
+    }.sortedBy { it.yc }
+
+    /**
+     * A lista de Resultados é contínua: a barra azul do topo mostra a jornada/fase da seção que está no alto, mas mais abaixo pode começar OUTRA seção (título "Jornada N"
+     * ou "Fase preliminar" no meio da lista). Cada jogo pertence ao último cabeçalho acima dele; sem isso jogos de uma jornada eram gravados na outra.
+     */
+    fun sections(o: OcrResult): List<Parsed> {
+        val hs = heads(o)
+        val distinct = ArrayList<Head>()
+        for (h in hs) { val last = distinct.lastOrNull(); if (last == null || last.round != h.round || last.stage != h.stage) distinct.add(h) }
+        if (distinct.size <= 1) return listOfNotNull(parse(o))
+        val out = ArrayList<Parsed>()
+        for ((i, h) in distinct.withIndex()) {
+            val from = if (i == 0) 0f else h.yc - 0.01f
+            val to = if (i + 1 < distinct.size) distinct[i + 1].yc - 0.01f else 2f
+            val band = OcrResult(o.lines.filter { it.yc >= from && it.yc < to }, o.tokens.filter { (it.t + it.b) / 2 >= from && (it.t + it.b) / 2 < to })
+            val sub = parseCore(band, h.round?.let { listOf(it) } ?: emptyList(), h.stage, true)
+            if (sub != null) out.add(sub)
+        }
+        return out
+    }
+
     fun parse(o: OcrResult): Parsed? {
         val t = Txt.norm(o.fullText)
         if (isOtherScreen(t)) return null
         val rounds = o.lines.filter { it.yc < 0.40f }.mapNotNull { RX_ROUND.find(Txt.norm(it.text))?.groupValues?.get(1)?.toIntOrNull() }.distinct()
-        if (rounds.size > 1) return null                  // dois cabeçalhos diferentes: ambíguo
+        if (rounds.size > 1) return null                  // dois cabeçalhos diferentes: ambíguo (sections() separa)
+        val stage = if (rounds.isEmpty()) o.lines.filter { it.yc < 0.40f && it.xc in 0.25f..0.75f }.mapNotNull { phaseOf(it.text) }.distinct().singleOrNull() else null
+        return parseCore(o, rounds, stage, false)
+    }
+
+    private fun parseCore(o: OcrResult, rounds: List<Int>, stage: Int?, sectionBand: Boolean): Parsed? {
+        val t = Txt.norm(o.fullText)
+        if (isOtherScreen(t)) return null
         val games = ArrayList<Game>()
         for (ln in o.lines) {
             val tx = ln.text.trim()
@@ -50,7 +84,6 @@ object LeagueResults {
         }
         val uniq = games.distinctBy { Txt.key(it.home) + "|" + Txt.key(it.away) }
         // cabeçalho de copa na MESMA lista ("Oitavos-de-final", "Quartos de final", "Meias finais", "Final"): nunca vira "Jornada"
-        val stage = if (rounds.isEmpty()) o.lines.filter { it.yc < 0.40f && it.xc in 0.25f..0.75f }.mapNotNull { phaseOf(it.text) }.distinct().singleOrNull() else null
         val hasHeader = rounds.isNotEmpty() || stage != null
         val minRows = if (hasHeader) 2 else 3
         val pend = pendingPairs(o, uniq).let { if ((it.size >= 2 && (hasHeader || uniq.size >= minRows)) || (it.size == 1 && hasHeader && stage != null)) it else emptyList() }
@@ -200,6 +233,27 @@ object LeagueResults {
     }
 
     /** Confrontos a jogar guardados à parte (plano "lfix": { "<chave>": { "<rodada ou fase>": { "<casa|fora>": {h,a,at} } } }); jogo que já tem placar sai. */
+    /**
+     * A leitura atual, com o cabeçalho da jornada/fase à vista, manda: o mesmo mandante x visitante gravado em OUTRA rodada/fase da mesma chave (leitura antiga atribuída
+     * ao cabeçalho errado) sai. Serve ao plano de jogados (`lres2`) e de a jogar (`lfix`); a rodada atual não é tocada. Devolve quantos saíram.
+     */
+    fun evictElsewhere(root: JSONObject?, comp: String, round: Int, pairs: List<Pair<String, String>>): Int {
+        root ?: return 0
+        if (pairs.isEmpty()) return 0
+        val c = root.optJSONObject(target(root, comp)) ?: return 0
+        var n = 0
+        for (rk in c.keys().asSequence().toList()) {
+            if (rk == round.toString()) continue
+            val r = c.optJSONObject(rk) ?: continue
+            for (gk in r.keys().asSequence().toList()) {
+                val e = r.optJSONObject(gk) ?: continue
+                if (pairs.any { (h, a) -> same(h, e.optString("h")) && same(a, e.optString("a")) }) { r.remove(gk); n++ }
+            }
+            if (r.length() == 0) c.remove(rk)
+        }
+        return n
+    }
+
     fun storePending(old: JSONObject?, comp: String, round: Int, pend: List<Pair<String, String>>, now: Long): JSONObject {
         val root = old ?: JSONObject()
         val tk = target(root, comp)

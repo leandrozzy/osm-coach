@@ -26,9 +26,11 @@ object ResultsIngest {
             }
             if (!isBattleSlot) {
                 // lista com cabeçalho de copa ("Oitavos-de-final"…) é a MESMA lista da liga: lê primeiro por ela (o leitor de cartões olharia a linha de baixo)
-                val lp = LeagueResults.parse(ocr)
-                val cup = if (lp?.stage != null) null else LeagueResults.parseCup(ocr)
-                if (cup != null) cupStore(repo, slot, f, cup, now) else league(repo, slot, f, ocr, now)
+                val secs = LeagueResults.sections(ocr)
+                val cup = if (secs.any { it.stage != null }) null else LeagueResults.parseCup(ocr)
+                if (cup != null) cupStore(repo, slot, f, cup, now)
+                else if (secs.isEmpty()) league(repo, slot, f, ocr, now, null)
+                else for (sp in secs) league(repo, slot, f, ocr, now, sp)
             }
         } finally { lock.unlock() }
     }
@@ -137,8 +139,7 @@ object ResultsIngest {
         l.yc < 0.40f && l.xc in 0.25f..0.75f && (Regex("(?:jornada|rodada)\\s*\\d{1,2}").containsMatchIn(Txt.norm(l.text)) || LeagueResults.phaseOf(l.text) != null)
     } && !Txt.norm(ocr.fullText).let { it.contains("classificacao") && it.contains("gm-gs") }
 
-    private suspend fun league(repo: Repo, slot: Int, f: Map<String, StoredField>, ocr: OcrResult, now: Long) {
-        val p = LeagueResults.parse(ocr)
+    private suspend fun league(repo: Repo, slot: Int, f: Map<String, StoredField>, ocr: OcrResult, now: Long, p: LeagueResults.Parsed?) {
         if (p == null) { if (looksLikeResults(ocr)) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: não consegui ler os confrontos (role devagar)"); return }
         val comp = LeagueResults.compKey(f)
         if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: competição do slot não lida"); return }
@@ -162,10 +163,7 @@ object ResultsIngest {
         val closed = Clubs.carouselActive(regL, exp)   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
         val games00 = if (stage != null || closed) p.games.mapNotNull { clean(it, canon, closed) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
         if (games00.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games00.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games00.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
-        // o jogo não se repete: mesmo mandante x visitante já confirmado (2+ leituras) em OUTRA jornada da liga = leitura nova errada (cabeçalho/clube trocado)
-        val games0 = if (stage == null) games00.filter { g ->
-            LeagueResults.games(plan(repo, slot, "lres2"), key).none { s -> s.round != rr && s.n >= 2 && LeagueResults.sameClub(s.home, g.home) && LeagueResults.sameClub(s.away, g.away) }
-        }.also { kept0 -> if (kept0.size < games00.size) Diag.log("Resultados S$slot Jornada $rr: ${games00.size - kept0.size} jogo(s) ignorado(s) (esse confronto, com mando, já foi lido em outra jornada)") } else games00
+        val games0 = games00
         val pend = p.pending.mapNotNull { cleanPair(it, canon, closed) }
         if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
         var added = 0
@@ -175,6 +173,15 @@ object ResultsIngest {
         val rootNow = plan(repo, slot, "lres2")
         val dropped = LeagueResults.dropClashes(rootNow, key, rr, games0)
         if (dropped > 0) { repo.dao.putPlan(PlanEntity(slot, "lres2", rootNow.toString(), now)); Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: $dropped jogo(s) antigo(s) removido(s) (a tela atual mostra outro confronto para o mesmo clube)") }
+        // o jogo não se repete (liga: cada confronto com mando só uma vez): o que a tela atual mostra sob ESTE cabeçalho tira o mesmo confronto de outra jornada (leitura antiga errada)
+        if (stage == null && games0.isNotEmpty()) {
+            val pairsNow = games0.map { Pair(it.home, it.away) }
+            val ev = LeagueResults.evictElsewhere(rootNow, key, rr, pairsNow)
+            if (ev > 0) { repo.dao.putPlan(PlanEntity(slot, "lres2", rootNow.toString(), now)); Diag.log("Resultados S$slot Jornada $rr: $ev jogo(s) guardado(s) em outra jornada removido(s) (a tela atual os mostra na $rr)") }
+        }
+        val fixNow = plan(repo, slot, "lfix")
+        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games0.map { Pair(it.home, it.away) } + pend))
+        if (evP > 0) { repo.dao.putPlan(PlanEntity(slot, "lfix", fixNow.toString(), now)); Diag.log("Resultados S$slot: $evP confronto(s) a jogar de outra rodada removido(s)") }
         val kept = LeagueResults.fitRound(LeagueResults.games(rootNow, key).filter { it.round == rr }, games0, capNow)
         if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
         val games = kept
@@ -194,7 +201,9 @@ object ResultsIngest {
             // progresso ACUMULADO da rodada (o OSM mostra uns 5 por tela): jogados guardados + a jogar, contra o que a rodada comporta; diz EXATAMENTE quais clubes ainda faltam
             val lres = plan(repo, slot, "lres2")
             val have = LeagueResults.games(lres, key).filter { it.round == rr }
-            val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have)
+            val playedClubs = HashSet<String>().also { ps -> have.forEach { ps.add(Txt.key(it.home)); ps.add(Txt.key(it.away)) } }
+            // um clube joga UMA vez por rodada: confronto a jogar com clube que já tem jogo lido na rodada é leitura velha, não conta
+            val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have).filter { (h, a) -> Txt.key(h) !in playedClubs && Txt.key(a) !in playedClubs }
             val total = have.size + pendAll.size
             val expected = if (stage != null) CUP_SIZE[stage] else exp?.div(2)
             val seen = HashSet<String>().also { sset -> have.forEach { sset.add(Txt.key(it.home)); sset.add(Txt.key(it.away)) }; pendAll.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }

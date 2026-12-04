@@ -95,7 +95,7 @@ object Clubs {
         val n = clean(name)
         if (junk(n) || junkLike(n)) return null
         // apelido de treinador de OUTRO clube nunca é clube (o carrossel tem o apelido logo abaixo do nome)
-        if (src == "carrossel" && l.any { o -> o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(n)) >= 0.85 } == true }) return null
+        if (!trusted && l.any { o -> o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(n)) >= 0.85 } == true }) return null
         val c = find(l, n)
         if (c != null) {
             var changed = false

@@ -14,7 +14,7 @@ object ScreenClassifier {
         if (hubHits >= 2 || (hubHits >= 1 && t.contains("espacos de treinador"))) return ScreenType.HUB
         if (ocr.tokens.size < 4) return ScreenType.NOISE
         // Resultados de TODOS os jogos da liga (Casa | Jornada N | Fora) e fases da copa: não são o calendário/resultado do seu clube; nunca podem trocar a competição do slot.
-        if (t.contains("casa") && t.contains("fora") && LeagueResults.parse(ocr) != null) return ScreenType.OTHER_OSM
+        if (t.contains("casa") && t.contains("fora") && LeagueResults.sections(ocr).isNotEmpty()) return ScreenType.OTHER_OSM
         if (!t.contains("jornada") && (LeagueResults.parseCup(ocr)?.games?.size ?: 0) >= 2) return ScreenType.OTHER_OSM
         // Classificação (também rolada, sem o cabeçalho): nunca vira Fim de temporada/Pré-jogo/Elenco
         if (League.isStandingsScreen(ocr)) return ScreenType.OTHER_OSM
