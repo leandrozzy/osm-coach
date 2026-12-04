@@ -228,8 +228,8 @@ class Round7Test {
 
     // ------------------------------------------------------------------ navegação
     @Test fun chartsTabSitsNextToHistoryWithoutChangingOldIds() {
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 9, 7, 8), SlotNav.ORDER)
+        assertEquals(listOf(0, 1, 2, 3, 10, 4, 5, 6, 9, 7, 8), SlotNav.ORDER)
         assertEquals(6, SlotNav.ORDER[SlotNav.ORDER.indexOf(SlotNav.CHARTS) - 1])
-        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6, 7, 8), SlotNav.ORDER.filter { it != SlotNav.CHARTS }.toSet())
+        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6, 7, 8), SlotNav.ORDER.filter { it != SlotNav.CHARTS && it != SlotNav.STANDINGS }.toSet())
     }
 }

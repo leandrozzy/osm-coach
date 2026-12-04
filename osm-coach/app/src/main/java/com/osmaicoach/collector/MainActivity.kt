@@ -3073,7 +3073,7 @@ internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
 
 /** Abas de decisão à vista (Pré-jogo, Tática, Resultado, Gráficos); o resto fica em "Mais". Os ids das abas não mudam (atalhos/notificações). */
 object SlotTabsLayout {
-    val PRIMARY = listOf(0, 1, 2, 3, 4, 9)
+    val PRIMARY = listOf(0, 1, 2, 3, 10, 4, 9)
     val MORE = listOf(5, 6, 7, 8)
 }
 
@@ -3085,7 +3085,7 @@ internal fun SlotTabsMain(tab: Int, names: Map<Int, String>, onTab: (Int) -> Uni
     val inMore = tab in SlotTabsLayout.MORE
     SlotTabs(prim.map { names.getValue(it) } + (if (inMore) "Mais • ${names.getValue(tab)}" else if (more) "Mais ▴" else "Mais ▾"),
         if (tab in prim) prim.indexOf(tab) else prim.size, { pos -> if (pos < prim.size) onTab(prim[pos]) else more = !more },
-        listOf("eye", "swords", "users", "cal", "target", "chart", "dir"))
+        listOf("eye", "swords", "users", "cal", "trophy", "target", "chart", "dir"))
     if (more) {
         val rest = SlotTabsLayout.MORE
         SlotTabs(rest.map { names.getValue(it) }, rest.indexOf(tab), { pos -> onTab(rest[pos]) }, listOf("trophy", "clock", "dir", "dir"))
@@ -3101,7 +3101,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
     // slot sem competição em andamento: só a Visão geral (resumo do que foi) e o estado no topo; nada de Elenco/Calendário/Tática da competição antiga
     // "Gráficos" (id 9) aparece ao lado de Histórico sem mudar os ids antigos (7 Diretor, 8 Aprendizado), que atalhos e notificações usam
     val order = if (idle != null) listOf(0) else SlotNav.ORDER
-    val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
+    val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 10 to "Classificação", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
     val tabs = order.map { names.getValue(it) }
     val tab = if (idle != null) 0 else tab
     val title = if (idle != null) "Slot $slot" else known(data.fields, K.TEAM) ?: known(data.fields, K.HUB_TITLE) ?: if (data.ready) "Slot $slot ainda não lido" else "carregando…"
@@ -3157,6 +3157,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     1 -> SlotPregame(slot, data)
                     2 -> SlotSquad(slot, data)
                     3 -> SlotCalendar(slot, data)
+                    10 -> SlotStandingsTab(slot, data)
                     4 -> SlotTactic(slot, data)
                     5 -> SlotResult(slot, data, goCharts = { onTab(9) }) { onTab(4) }
                     6 -> SlotHistory(slot, data)

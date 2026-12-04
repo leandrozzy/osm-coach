@@ -12,9 +12,10 @@ import kotlin.math.abs
  */
 object LeagueResults {
     data class Game(val home: String, val away: String, val gh: Int, val ga: Int)
-    data class Parsed(val round: Int?, val games: List<Game>)
+    /** [stage] = fase da copa (2 oitavos … 5 final) quando o cabeçalho da lista é "Oitavos-de-final" etc. em vez de "Jornada N"; [pending] = confrontos SEM placar (a jogar). */
+    data class Parsed(val round: Int?, val games: List<Game>, val stage: Int? = null, val pending: List<Pair<String, String>> = emptyList())
     /** Contexto da rolagem: o cabeçalho "Jornada N" some ao rolar; só herda dentro da mesma sessão de tela. */
-    class Session { var slot: Int = -1; var round: Int = -1; var at: Long = 0L }
+    class Session { var slot: Int = -1; var round: Int = -1; var at: Long = 0L; var stage: Int = 0 }
     const val INHERIT_MS = 40_000L
 
     private val RX_SCORE = Regex("^(\\d{1,2})\\s*[-–:xX×]\\s*(\\d{1,2})$")
@@ -48,9 +49,50 @@ object LeagueResults {
             games.add(Game(left.text.trim(), right.text.trim(), sc.groupValues[1].toInt(), sc.groupValues[2].toInt()))
         }
         val uniq = games.distinctBy { Txt.key(it.home) + "|" + Txt.key(it.away) }
-        val minRows = if (rounds.isNotEmpty()) 2 else 3
-        if (uniq.size < minRows) return null
-        return Parsed(rounds.firstOrNull(), uniq)
+        // cabeçalho de copa na MESMA lista ("Oitavos-de-final", "Quartos de final", "Meias finais", "Final"): nunca vira "Jornada"
+        val stage = if (rounds.isEmpty()) o.lines.filter { it.yc < 0.40f && it.xc in 0.25f..0.75f }.mapNotNull { phaseOf(it.text) }.distinct().singleOrNull() else null
+        val hasHeader = rounds.isNotEmpty() || stage != null
+        val minRows = if (hasHeader) 2 else 3
+        val pend = pendingPairs(o, uniq).let { if (it.size >= 2 && (hasHeader || uniq.size >= minRows)) it else emptyList() }
+        if (uniq.size < minRows && pend.isEmpty()) return null
+        return Parsed(rounds.firstOrNull(), if (uniq.size >= minRows) uniq else emptyList(), stage, pend)
+    }
+
+    /**
+     * Confrontos SEM placar da lista de resultados (jogo ainda por fazer: no lugar do placar o OSM mostra o árbitro e o termômetro): nome da casa à esquerda e do
+     * visitante à direita na MESMA altura, sem número no meio. A linha do apelido do treinador (logo abaixo do nome) não conta como confronto.
+     */
+    fun pendingPairs(o: OcrResult, played: List<Game>): List<Pair<String, String>> {
+        val scoreYs = o.lines.filter { it.xc in 0.30f..0.70f && RX_SCORE.find(it.text.trim()) != null }.map { it.yc }
+        // tela de cartões da copa (placar com os nomes embaixo, "VS" nos jogos a definir): não é lista de confrontos
+        if ((scoreYs.isNotEmpty() && played.isEmpty()) || o.lines.any { Txt.norm(it.text) == "vs" }) return emptyList()
+        val names = o.lines.filter { it.yc >= 0.12f && Txt.letters(it.text) >= 3 && RX_SCORE.find(it.text.trim()) == null && phaseOf(it.text) == null && !Txt.norm(it.text).contains("jornada") }
+        val left = names.filter { it.xc < 0.40f && it.r <= 0.52f }.sortedBy { it.yc }
+        val right = names.filter { it.xc > 0.60f && it.l >= 0.48f }
+        class P(val yc: Float, val h: String, val a: String)
+        val pairs = left.mapNotNull { l ->
+            val r = right.filter { abs(it.yc - l.yc) <= 0.02f }.minByOrNull { abs(it.yc - l.yc) } ?: return@mapNotNull null
+            if (scoreYs.any { abs(it - l.yc) <= 0.03f }) return@mapNotNull null
+            P(l.yc, l.text.trim(), r.text.trim())
+        }
+        val rows = pairs.filter { p -> pairs.none { q -> p.yc - q.yc in 0.01f..0.045f } }
+        return rows.map { Pair(it.h, it.a) }.filter { (h, a) -> !same(h, a) && played.none { g -> same(g.home, h) && same(g.away, a) } }
+            .distinctBy { Txt.key(it.first) + "|" + Txt.key(it.second) }
+    }
+
+    /** Confrontos a jogar guardados à parte (plano "lfix": { "<chave>": { "<rodada ou fase>": { "<casa|fora>": {h,a,at} } } }); jogo que já tem placar sai. */
+    fun storePending(old: JSONObject?, comp: String, round: Int, pend: List<Pair<String, String>>, now: Long): JSONObject {
+        val root = old ?: JSONObject()
+        val c = root.optJSONObject(comp) ?: JSONObject().also { root.put(comp, it) }
+        val r = c.optJSONObject(round.toString()) ?: JSONObject().also { c.put(round.toString(), it) }
+        for ((h, a) in pend) r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("at", now))
+        return root
+    }
+
+    fun pending(j: JSONObject?, comp: String, round: Int, played: List<Stored> = emptyList()): List<Pair<String, String>> {
+        val r = j?.optJSONObject(comp)?.optJSONObject(round.toString()) ?: return emptyList()
+        return r.keys().asSequence().mapNotNull { r.optJSONObject(it) }.map { Pair(it.optString("h"), it.optString("a")) }
+            .filter { (h, a) -> h.isNotBlank() && a.isNotBlank() && played.none { it.round == round && same(it.home, h) && same(it.away, a) } }.toList()
     }
 
     // ------------------------------------------------------------------ copa (fases: cartões com escudos, placar no meio e nomes embaixo)

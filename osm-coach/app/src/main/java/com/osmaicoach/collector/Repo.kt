@@ -493,7 +493,7 @@ class Repo(private val ctx: Context) {
     private suspend fun clearCompetitionState(slot: Int) {
         for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis",
             // resultados lidos e classificação são DESTA competição: liga nova com o mesmo nome/nº de rodadas não pode herdar os placares da anterior
-            "lres", "lres2", "league"))
+            "lres", "lres2", "lfix", "league"))
             dao.deletePlan(slot, k)
         for (k in listOf(K.MY_FORM, K.RIVAL_FORM)) dao.deleteField(slot, k)
         dao.deleteRivalFields(slot)
@@ -520,7 +520,7 @@ class Repo(private val ctx: Context) {
         val moves = ArrayList<SeasonArchive.Move>()
         for (p in dao.matchReports(slot)) moves.add(SeasonArchive.Move(p.kind, "old_" + tag + "_" + p.kind, p.json, p.at))
         for (p in dao.tacticLogs(slot)) if (p.kind.startsWith("tlog_R") || p.kind.startsWith("tlog_Q")) moves.add(SeasonArchive.Move(p.kind, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
-        for (k in listOf("board", "season", "league", "lres", "lres2")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
+        for (k in listOf("board", "season", "league", "lres", "lres2", "lfix")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
         // calendário da edição que acaba (jogos, placares, rivais) também fica no histórico
         dao.matchesOf(slot).takeIf { it.isNotEmpty() }?.let { ms ->
             val arr = org.json.JSONArray()

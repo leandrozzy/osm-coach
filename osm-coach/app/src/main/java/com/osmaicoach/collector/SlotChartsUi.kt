@@ -32,7 +32,8 @@ import androidx.compose.ui.unit.sp
 /** Ordem de exibição das abas do slot: "Gráficos" (id 9) fica ao lado de Histórico e os ids antigos (7 Diretor, 8 Aprendizado) não mudam. */
 object SlotNav {
     const val CHARTS = 9
-    val ORDER = listOf(0, 1, 2, 3, 4, 5, 6, CHARTS, 7, 8)
+    const val STANDINGS = 10
+    val ORDER = listOf(0, 1, 2, 3, STANDINGS, 4, 5, 6, CHARTS, 7, 8)
 }
 
 /** Aba "Gráficos" (estilo BI, automática): o app escolhe o que mostrar; só dá para alternar "Este slot / Todos os slots" e, havendo mais de um tipo de competição, qual deles. */

@@ -25,7 +25,9 @@ object ResultsIngest {
                 if (isBattleSlot || mine) { Diag.log("Batalha: tela lida mas o slot não é certo, nada salvo"); return }
             }
             if (!isBattleSlot) {
-                val cup = LeagueResults.parseCup(ocr)
+                // lista com cabeçalho de copa ("Oitavos-de-final"…) é a MESMA lista da liga: lê primeiro por ela (o leitor de cartões olharia a linha de baixo)
+                val lp = LeagueResults.parse(ocr)
+                val cup = if (lp?.stage != null) null else LeagueResults.parseCup(ocr)
                 if (cup != null) cupStore(repo, slot, f, cup, now) else league(repo, slot, f, ocr, now)
             }
         } finally { lock.unlock() }
@@ -47,13 +49,27 @@ object ResultsIngest {
         val p = LeagueResults.parse(ocr) ?: return
         val comp = LeagueResults.compKey(f)
         if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); return }
-        val round = LeagueResults.resolveRound(p, slot, now, session)
-        if (round == null) { Diag.log("Resultados da liga S$slot: ${p.games.size} jogos sem cabeçalho de jornada (sem continuidade), nada salvo"); return }
-        val st = League.table(plan(repo, slot, "league"), "st").map { it.club }
-        val (j, added) = LeagueResults.store(plan(repo, slot, "lres2"), comp, round, p.games, st, now)
-        repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now))
-        Diag.log("Resultados da liga S$slot J$round: ${p.games.size} jogos lidos, $added novos")
-        if (added > 0) UiBus.bump()
+        // fase da copa: do cabeçalho, ou herdada da mesma rolagem (≤40 s); jornada: idem. Cabeçalho novo troca o contexto (copa nunca herda a jornada anterior e vice-versa)
+        var stage = p.stage
+        var round: Int? = null
+        if (stage != null) { session.slot = slot; session.stage = stage; session.round = -1; session.at = now }
+        else {
+            round = LeagueResults.resolveRound(p, slot, now, session)
+            if (p.round != null) session.stage = 0
+            else if (round == null && session.slot == slot && session.stage > 0 && now - session.at <= LeagueResults.INHERIT_MS) { stage = session.stage; session.at = now }
+        }
+        val key = if (stage != null) "copa|$comp" else comp
+        val rr = stage ?: round
+        if (rr == null) { Diag.log("Resultados da liga S$slot: ${p.games.size} jogos sem cabeçalho de jornada/fase (sem continuidade), nada salvo"); return }
+        val st = if (stage != null) emptyList() else League.table(plan(repo, slot, "league"), "st").map { it.club }
+        var added = 0
+        if (p.games.isNotEmpty()) {
+            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, p.games, st, now)
+            repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now)); added = n
+        }
+        if (p.pending.isNotEmpty()) repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(plan(repo, slot, "lfix"), key, rr, p.pending, now).toString(), now))
+        Diag.log("Resultados S$slot ${if (stage != null) "fase $stage (copa)" else "J$rr"}: ${p.games.size} jogos lidos, $added novos, ${p.pending.size} a jogar")
+        if (added > 0 || p.pending.isNotEmpty()) UiBus.bump()
     }
 
     private suspend fun battle(repo: Repo, slot: Int, p: Battle.Parsed, now: Long) {

@@ -215,7 +215,7 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
     if (v == null) {
         Panel {
             Text("Posição na liga: ainda não li a Classificação.", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text("No jogo: menu → Classificação, e role a tabela inteira (uma vez).", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+            Text("No jogo: menu → Classificação, e role a tabela inteira. Leia de novo depois de cada jogo para atualizar.", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
         }
         return
     }
@@ -251,8 +251,9 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
             Text("#", Modifier.width(28.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold)
             Text("CLUBE", Modifier.weight(1f).padding(start = 34.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold)
-            Text("J", Modifier.width(30.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Text("PTS", Modifier.width(40.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            for (h in listOf("J", "V", "E", "D")) Text(h, Modifier.width(24.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("SG", Modifier.width(34.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("PTS", Modifier.width(36.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         for (r in v.rows) {
             val mine = r === me
@@ -263,9 +264,10 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
                 Text("${r.rank}", Modifier.width(28.dp), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = if (mine) C.GOLD else C.MUTED)
                 RivalShield(r.club, 26.dp)
                 Spacer(Modifier.width(8.dp))
-                Text(r.club, Modifier.weight(1f), fontSize = 14.sp, fontWeight = if (mine) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (mine) C.GOLD else C.TEXT)
-                Text("${r.j ?: ""}", Modifier.width(30.dp), fontSize = 13.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Text("${r.pts}", Modifier.width(40.dp), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                Text(r.club, Modifier.weight(1f), fontSize = 13.sp, fontWeight = if (mine) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (mine) C.GOLD else C.TEXT)
+                for (x in listOf(r.j, r.v, r.e, r.d)) Text("${x ?: ""}", Modifier.width(24.dp), fontSize = 12.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(if (r.gf != null && r.ga != null) (r.gf - r.ga).let { if (it > 0) "+$it" else "$it" } else "", Modifier.width(34.dp), fontSize = 12.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("${r.pts}", Modifier.width(36.dp), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
         }
     }
