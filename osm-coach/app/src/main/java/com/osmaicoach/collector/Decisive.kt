@@ -67,7 +67,7 @@ object Decisive {
     data class Result(
         val kind: Kind, val headline: String, val changes: List<Change> = emptyList(), val reason: String? = null, val risk: String? = null,
         val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0, val cmp: Cmp? = null,
-        val mid: String? = null, val stamp: String? = null, val referee: String? = null
+        val mid: String? = null, val stamp: String? = null, val referee: String? = null, val ctx: String? = null
     ) {
         val ok get() = kind == Kind.MANTENHA || kind == Kind.AJUSTE
         fun copyText(): String = buildString {
@@ -121,6 +121,15 @@ object Decisive {
     /** Impressão digital da tática-base (todos os campos que a consulta enxerga + escalação + rival + horário). */
     fun stamp(plan: JSONObject): String = (FIELDS.values.joinToString("|") { plan.opt(it.first)?.toString() ?: "" } + "#" + (plan.opt("lineup")?.toString() ?: "") + "#" +
         Txt.key(plan.optString("rival")) + "#" + plan.optLong("matchAt", 0L)).hashCode().toString()
+
+    /**
+     * Leitura crítica do jogo no momento da consulta: horário OBSERVADO (K.MATCH_AT), rival, árbitro, competição, rodada e edição.
+     * Qualquer mudança invalida a resposta (antes de mostrar e antes de gravar), mesmo com o mesmo plano salvo.
+     */
+    suspend fun readCtx(repo: Repo, slot: Int, f: Map<String, StoredField>): String {
+        val ed = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() } ?: ""
+        return listOf(f[K.MATCH_AT]?.value ?: "", key(f[K.RIVAL_TEAM]?.value), key(Director.refereeNow(f)), key(f[K.COMPETITION]?.value), f[K.ROUND]?.value ?: "", ed).joinToString("|")
+    }
 
     private val applyLock = kotlinx.coroutines.sync.Mutex()
 
@@ -196,18 +205,19 @@ object Decisive {
             val referee = Director.refereeNow(f)
             val allowed = Osm.allowedTackles(referee)
             val mid = PlayedTactic.matchId(slot, f)
+            val ctx0 = readCtx(repo, slot, f)
             val p = prompt(slim(Director.context(repo, slot)), plan, allowed, referee)
             val r = runCatching { AiClient.ask(ctx, p, null, 90000L) }.getOrNull()
             if (r == null || !r.ok || r.text.isNullOrBlank()) return Result(Kind.ERRO, "A IA não respondeu", rival = rival, slot = slot, reason = "Sem resposta agora (limite, rede ou tempo). A tática montada não mudou.")
             // revalida: a partida/tática mudou enquanto a IA respondia?
             val f2 = repo.fieldMap(slot)
             val plan2 = planFor(repo, slot, f2)
-            if (PlayedTactic.matchId(slot, f2) != mid || plan2?.optString("formation") != plan.optString("formation") || plan2?.optLong("matchAt") != plan.optLong("matchAt"))
+            if (PlayedTactic.matchId(slot, f2) != mid || plan2?.optString("formation") != plan.optString("formation") || plan2?.optLong("matchAt") != plan.optLong("matchAt") || readCtx(repo, slot, f2) != ctx0)
                 return Result(Kind.ANTIGA, "A resposta chegou depois de o jogo ou a tática mudar", rival = rival, slot = slot, reason = "Descartada: peça de novo para o jogo atual.")
             val mine = repo.dao.playersOf(slot).filter { it.owner == "MY" }
             var res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }
             if (res.kind == Kind.AJUSTE) res = res.copy(cmp = runCatching { compare(repo, slot, plan, res.changes, mine) }.getOrNull())
-            res = res.copy(mid = mid, stamp = stamp(plan), referee = referee)
+            res = res.copy(mid = mid, stamp = stamp(plan), referee = referee, ctx = ctx0)
             runCatching { record(repo, slot, mid, rival, res, r.text.length) }
             return res
         } finally { inFlight.remove(slot) }
@@ -239,7 +249,8 @@ object Decisive {
         val repo = Repo(ctx)
         val f = repo.fieldMap(r.slot)
         val stale = "O jogo ou o plano mudou: peça o Jogo decisivo de novo. Nada foi gravado."
-        if (r.mid == null || r.stamp == null) return@withLock stale
+        if (r.mid == null || r.stamp == null || r.ctx == null) return@withLock stale
+        if (readCtx(repo, r.slot, f) != r.ctx) return@withLock "A leitura do jogo mudou (horário, rival, árbitro, competição ou edição) desde a consulta. Peça de novo. Nada foi gravado."
         if (PlayedTactic.matchId(r.slot, f) != r.mid) return@withLock stale                       // outro jogo (rival, rodada, horário, competição)
         val rivalNow = f[K.RIVAL_TEAM]?.value
         if (r.rival != null && key(rivalNow) != key(r.rival)) return@withLock stale

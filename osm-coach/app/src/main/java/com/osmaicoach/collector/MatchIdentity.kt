@@ -44,6 +44,14 @@ object MatchIdentity {
     }
 
     // ---------------------------------------------------------------- identidade estável (edição + partida canônica)
+    /** Jogo do Calendário (já filtrado pela rodada) do tipo e rival do relatório; ambíguo/sem prova = null (nunca "o jogo da rodada"). */
+    fun pickCalendar(inRound: List<MatchEntity>, cup: Boolean, opponent: String?): MatchEntity? {
+        val ok = opponent?.let { Txt.key(it) }?.takeIf { it.length >= 3 }
+        val typed = inRound.filter { Fixtures.isCup(it) == cup }
+        val same = typed.filter { m -> ok != null && Fixtures.opponent(m)?.let { SlotMatcher.nameSim(Txt.key(it), ok) >= 0.8 } == true }
+        return (if (same.size == 1) same[0] else null) ?: typed.singleOrNull()?.takeIf { ok == null || Fixtures.opponent(it) == null }
+    }
+
     /** ID persistente da EDIÇÃO da competição do slot (plano `edition`). Muda só quando a edição é arquivada: mesmo clube/liga/total em outra edição NÃO é o mesmo ID. */
     suspend fun edition(repo: Repo, slot: Int, now: Long = System.currentTimeMillis()): String {
         repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return it }

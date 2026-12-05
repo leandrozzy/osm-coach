@@ -492,6 +492,23 @@ object Director {
     }
 
     /** Preenche o resultado das táticas já usadas quando o jogo daquela rodada aparece no calendário. */
+    /**
+     * Jogo do Calendário a que a tática pertence: MESMO tipo (Liga/Copa/Batalha gravado no tlog) e mesmo rival; nunca "o primeiro jogo da rodada".
+     * Tipo desconhecido (tlog antigo) só vale se o rival distingue um único jogo; ambíguo = null (fica sem resultado, fora do aprendizado).
+     */
+    internal fun tacticMatch(j: JSONObject, round: Int, matches: List<MatchEntity>): MatchEntity? {
+        var c = matches.filter { it.round == round && it.result != null }
+        val t = j.optString("mtype")
+        if (t.isNotBlank()) c = c.filter { Fixtures.isCup(it) == (t == MatchIdentity.COPA) }
+        val rv = Txt.key(j.optString("rival")).takeIf { it.length >= 3 }
+        if (rv != null) {
+            val same = c.filter { m -> Fixtures.opponent(m)?.let { SlotMatcher.nameSim(Txt.key(it), rv) >= 0.8 } == true }
+            if (same.size == 1) return same[0]
+            c = c.filter { Fixtures.opponent(it) == null }   // rival do jogo desconhecido: só vale se for o único candidato
+        }
+        return if (t.isNotBlank() || c.size == 1) c.singleOrNull() else null
+    }
+
     suspend fun resolveTacticLogs(repo: Repo, slot: Int) {
         val logs = repo.dao.tacticLogs(slot)
         if (logs.isEmpty()) return
@@ -501,7 +518,7 @@ object Director {
             if (!j.isNull("result")) continue
             val r = j.optInt("round", -1)
             if (r < 0) continue
-            val m = matches.firstOrNull { it.round == r && it.result != null } ?: continue
+            val m = tacticMatch(j, r, matches) ?: continue
             j.put("result", m.result)
             j.put("scoreMine", m.scoreMine ?: JSONObject.NULL)
             j.put("scoreOpp", m.scoreOpp ?: JSONObject.NULL)

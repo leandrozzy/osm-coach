@@ -1486,10 +1486,20 @@ class Repo(private val ctx: Context) {
         dao.deleteField(slot, key)
     }
 
-    suspend fun setManualMatch(slot: Int, round: Int, opponent: String?, mine: Int?, opp: Int?, home: Boolean?) {
-        val key = "L$round"
-        val old = dao.match(slot, key)
+    /**
+     * Grava o placar no jogo do Calendário. `cup` = tipo PROVADO do relatório (null = digitado à mão, comportamento antigo na Liga).
+     * Com tipo conhecido o alvo é o jogo DAQUELE tipo (e rival) na rodada: resultado de Copa nunca cai em `L<rodada>`, e ambíguo = não grava.
+     */
+    suspend fun setManualMatch(slot: Int, round: Int, opponent: String?, mine: Int?, opp: Int?, home: Boolean?, cup: Boolean? = null) {
         val result = if (mine != null && opp != null) (if (mine > opp) "V" else if (mine == opp) "E" else "D") else null
+        val inRound = dao.matchesOf(slot).filter { it.round == round }
+        val target: MatchEntity? = if (cup == null) dao.match(slot, "L$round") else MatchIdentity.pickCalendar(inRound, cup, opponent)
+        if (cup != null && target == null) {
+            // Liga sem card no calendário: cria `L<rodada>` só se a rodada não tem outro jogo de liga (rival diferente); Copa nunca cria.
+            if (cup || inRound.any { !Fixtures.isCup(it) }) return
+        }
+        val key = target?.mkey ?: "L$round"
+        val old = target ?: dao.match(slot, key)
         val name = opponent?.trim()?.ifBlank { null } ?: old?.opponent
         dao.putMatch(
             MatchEntity(
@@ -1669,8 +1679,10 @@ class Repo(private val ctx: Context) {
     ) {
         val now = System.currentTimeMillis()
         val f = fieldMap(slot)
-        val key = ReportKey.key(round, roundIsCup(slot, round))
-        val old = dao.plan(slot, key)
+        val cupM = roundIsCup(slot, round)
+        if (!cupM) ReportKey.isolateLegacyCup(dao, slot, round)
+        val key = ReportKey.key(round, cupM)
+        val old = ReportKey.find(dao, slot, round, cupM)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
         val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
         val myTeam = f[K.TEAM]?.value ?: "Meu time"
@@ -1817,8 +1829,9 @@ class Repo(private val ctx: Context) {
             round = done ?: next?.let { it - 1 }
         }
         if (round == null || round <= 0) return 0
+        if (!cupRep) ReportKey.isolateLegacyCup(dao, slot, round)
         val key = ReportKey.key(round, cupRep)
-        val old = dao.plan(slot, key)
+        val old = ReportKey.find(dao, slot, round, cupRep)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
         var changed = 0
         fun put(k: String, v: Any?) {
@@ -1941,12 +1954,6 @@ class Repo(private val ctx: Context) {
         val mine = if (hasScore) (if (mineHome) j.optInt("sh") else j.optInt("sa")) else null
         val opp = if (hasScore) (if (mineHome) j.optInt("sa") else j.optInt("sh")) else null
         val oppName = (if (mineHome) j.optString("awayTeam") else j.optString("homeTeam")).ifBlank { null }
-        if (mine != null && opp != null) {
-            setManualMatch(slot, round, oppName, mine, opp, mineHome)
-            // jogo desta rodada acabou: a "próxima rodada" passa a ser a seguinte e o horário antigo sai
-            // (o pré-jogo ou o calendário confirmam depois)
-            syncRound(slot, now)
-        }
         // Tática usada neste jogo: a da rodada, ou (rodada lida diferente) a última sem resultado contra o mesmo rival.
         fun sameRival(js: String): Boolean = try {
             val rv = Txt.key(org.json.JSONObject(js).optString("rival"))
@@ -1957,6 +1964,17 @@ class Repo(private val ctx: Context) {
             val ms = dao.matchesOf(slot).filter { it.round == round && oppName != null && SlotMatcher.nameSim(Txt.key(it.opponent.orEmpty()), Txt.key(oppName)) >= 0.8 }
             val cup = ms.any { Fixtures.isCup(it) }; val lg = ms.any { !Fixtures.isCup(it) }
             if (cup && !lg) MatchIdentity.COPA else if (lg && !cup) (if (fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha") MatchIdentity.BATALHA else MatchIdentity.LIGA) else null
+        }
+        // tipo do relatório: o gravado nele; senão o que o Calendário prova; sem prova e com Copa na rodada = ambíguo (nada é escrito no Calendário)
+        val repCup: Boolean? = j.optString("mtype").takeIf { it.isNotBlank() }?.let { it == MatchIdentity.COPA }
+            ?: (if (j.optString("stage").isNotBlank()) true else null)
+            ?: rType?.let { it == MatchIdentity.COPA }
+            ?: (if (dao.matchesOf(slot).none { it.round == round && Fixtures.isCup(it) }) false else null)
+        if (mine != null && opp != null && repCup != null) {
+            setManualMatch(slot, round, oppName, mine, opp, mineHome, repCup)
+            // jogo desta rodada acabou: a "próxima rodada" passa a ser a seguinte e o horário antigo sai
+            // (o pré-jogo ou o calendário confirmam depois)
+            syncRound(slot, now)
         }
         fun typeOk(js: String) = rType == null || org.json.JSONObject(js).optString("mtype").let { it.isBlank() || it == rType }
         val p = (dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) && typeOk(it.json) }
@@ -2094,8 +2112,18 @@ class Repo(private val ctx: Context) {
                 j.remove("mom")
                 dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
             }
-            val m = dao.match(slot, "L$round")
-            val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+            val cupRep = ReportKey.isCupKind(p.kind) || ReportKey.isCupJson(p.json)
+            val teamKeys = listOf(j.optString("homeTeam"), j.optString("awayTeam")).map { Txt.key(it) }.filter { it.length >= 3 }
+            // jogo do Calendário DO MESMO TIPO e rival (nunca o `L<rodada>` por coincidência de rodada)
+            val typedMs = dao.matchesOf(slot).filter { it.round == round && Fixtures.isCup(it) == cupRep }
+            val m = typedMs.filter { x -> Fixtures.opponent(x)?.let { o -> teamKeys.any { SlotMatcher.nameSim(Txt.key(o), it) >= 0.8 } } == true }.singleOrNull()
+                ?: typedMs.singleOrNull()?.takeIf { Fixtures.opponent(it) == null }
+            // tlog do mesmo tipo: o da rodada só se o tipo gravado bate; senão o que foi deslocado para `tlog_Q<tipo>_R<n>`
+            val wantType = if (cupRep) MatchIdentity.COPA else null
+            fun tlOf(pl: PlanEntity?) = pl?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+            val tlMain = tlOf(dao.plan(slot, "tlog_R$round"))
+            val tl = tlMain?.takeIf { t -> t.optString("mtype").let { if (wantType != null) it == wantType else it != MatchIdentity.COPA } }
+                ?: tlOf(dao.plan(slot, MatchIdentity.displacedKind(wantType ?: MatchIdentity.LIGA, round)))
             // tática ainda sem resultado contra um dos times do relatório, numa rodada próxima (rodada lida diferente)
             val teams = listOf(j.optString("homeTeam"), j.optString("awayTeam")).map { Txt.key(it) }.filter { it.length >= 3 }
             val orphan = tl == null && dao.tacticLogs(slot).any { lp ->
