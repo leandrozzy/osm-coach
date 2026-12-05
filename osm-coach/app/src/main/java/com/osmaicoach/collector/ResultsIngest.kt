@@ -15,7 +15,7 @@ object ResultsIngest {
         try {
             val f = repo.fieldMap(slot)
             val isBattleSlot = f[K.COMP_TYPE]?.value == "Batalha"
-            val vs = if (Battle.parse(ocr) == null) Battle.parseVs(ocr) else emptyList()
+            val vs = Battle.parseVs(ocr)
             if (vs.isNotEmpty()) {
                 // lista de Batalhas (um confronto por faixa "Jornada N"): grava cada um no slot de batalha (o único; ambíguo = não mistura slots)
                 val my0 = repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM).ifBlank { Battle.DEFAULT_TEAM }
