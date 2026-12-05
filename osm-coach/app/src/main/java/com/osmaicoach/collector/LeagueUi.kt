@@ -1,5 +1,6 @@
 package com.osmaicoach.collector
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.text.style.TextOverflow
@@ -173,7 +174,16 @@ internal fun BattleCard(slot: Int, d: SlotData) {
             Battle.state(j, null, repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM))
         }.getOrNull()
     }
+    val myTeamSetting = remember(slot) { Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM) }
     Fold("⚔", "Central da batalha", st?.let { if (it.aggA != null) "${it.aggA}×${it.aggB}" else null }, startOpen = true) {
+        // Minha equipe (nome configurado + escudo) sempre visível, mesmo antes de achar o lado na tela lida
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BattleCrest(myTeamSetting, 40)
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(Battle.myNames(myTeamSetting).first().let { n -> if (Txt.key(n) == "uzmitaofc") "UZMITÃO FC" else n }, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Text("Minha equipe de batalha • " + Battle.myNames(myTeamSetting).joinToString(", "), fontSize = 11.5.sp, color = C.MUTED)
+            }
+        }
         if (st == null || st.aggA == null) { Text("Placar oficial ainda não lido: abra os resultados da batalha no OSM com a captura ligada.", fontSize = 13.sp, color = C.MUTED); return@Fold }
         val mineA = st.mine == "A"
         val me = if (mineA) st.teamA else st.teamB; val opp = if (mineA) st.teamB else st.teamA
@@ -181,7 +191,7 @@ internal fun BattleCard(slot: Int, d: SlotData) {
         if (st.mine == null) Text("Não achei sua equipe pelo nome (Ajustes → Minha equipe de batalha). Mostrando o placar real.", fontSize = 12.5.sp, color = C.WARN)
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).dsHero(C.INFO).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (st.mine != null) Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(44.dp).padding(bottom = 4.dp))
+                if (st.mine != null) BattleCrest(myTeamSetting, 44)
                 Text(me, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
             Box(Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).background(C.INFO.copy(alpha = 0.2f)).padding(horizontal = 14.dp, vertical = 6.dp)) {
@@ -279,5 +289,16 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
                 Text("${r.pts}", Modifier.width(36.dp), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
         }
+    }
+}
+
+
+/** Escudo da MINHA equipe de batalha: o do UZMITÃO FC quando o nome configurado é dele; senão um espaço reservado com a inicial (sem inventar escudo). */
+@Composable
+internal fun BattleCrest(configured: String, size: Int) {
+    val isUz = Txt.key(configured.split(',', ';', '|', '/').firstOrNull().orEmpty()).let { it.isBlank() || it == "uzmitaofc" }
+    if (isUz) Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(size.dp))
+    else Box(Modifier.size(size.dp).clip(RoundedCornerShape(50)).background(C.INFO.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+        Text(Battle.myNames(configured).first().take(1).uppercase(), fontWeight = FontWeight.ExtraBold, fontSize = (size / 2.2).sp, color = C.INFO)
     }
 }

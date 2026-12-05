@@ -22,15 +22,15 @@ object TipsWeekly {
 
     class Found(val url: String, val source: String, val kind: String, val title: String?, val author: String?, val published: String?, val text: String)
     class Src(val id: String, val label: String, val tried: Long, val ok: Long?, val err: String?, val found: Int)
-    class State(val lastTry: Long, val lastOk: Long?, val nextAt: Long, val fails: Int, val newLast: Int, val newTotal: Int, val cursor: Int, val review: Int, val verifiedAny: Boolean, val sources: List<Src>) {
+    class State(val lastTry: Long, val lastOk: Long?, val nextAt: Long, val fails: Int, val newLast: Int, val newTotal: Int, val cursor: Int, val review: Int, val verifiedAny: Boolean, val sources: List<Src>, val swept: Int = 0, val sweeps: Int = 0) {
         fun toJson() = JSONObject().put("lastTry", lastTry).put("lastOk", lastOk ?: JSONObject.NULL).put("nextAt", nextAt).put("fails", fails).put("newLast", newLast)
-            .put("newTotal", newTotal).put("cursor", cursor).put("review", review).put("verifiedAny", verifiedAny)
+            .put("newTotal", newTotal).put("cursor", cursor).put("review", review).put("verifiedAny", verifiedAny).put("swept", swept).put("sweeps", sweeps)
             .put("sources", JSONArray(sources.map { JSONObject().put("id", it.id).put("label", it.label).put("tried", it.tried).put("ok", it.ok ?: JSONObject.NULL).put("err", it.err ?: JSONObject.NULL).put("found", it.found) }))
         companion object {
             val EMPTY = State(0L, null, 0L, 0, 0, 0, 0, 0, false, emptyList())
             fun fromJson(j: JSONObject?): State = if (j == null) EMPTY else State(j.optLong("lastTry"), if (j.isNull("lastOk")) null else j.optLong("lastOk"), j.optLong("nextAt"), j.optInt("fails"),
                 j.optInt("newLast"), j.optInt("newTotal"), j.optInt("cursor"), j.optInt("review"), j.optBoolean("verifiedAny"),
-                j.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Src(it.optString("id"), it.optString("label"), it.optLong("tried"), if (it.isNull("ok")) null else it.optLong("ok"), if (it.isNull("err")) null else it.optString("err"), it.optInt("found")) } } ?: emptyList())
+                j.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Src(it.optString("id"), it.optString("label"), it.optLong("tried"), if (it.isNull("ok")) null else it.optLong("ok"), if (it.isNull("err")) null else it.optString("err"), it.optInt("found")) } } ?: emptyList(), j.optInt("swept"), j.optInt("sweeps"))
         }
     }
 
@@ -149,17 +149,25 @@ object TipsWeekly {
     // ------------------------------------------------------------------ execução
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
 
-    class Result(val message: String, val ran: Boolean)
+    class Result(val message: String, val ran: Boolean, val partial: Boolean = false)
 
     /** Roda uma busca (agenda ou botão: mesma fila, nunca duas em paralelo). `fetch` injetável para teste. */
-    suspend fun run(repo: Repo, force: Boolean, now: Long = System.currentTimeMillis(), fetch: (String) -> Pair<Int, String?> = { WebKnow.httpGet(it) }): Result {
+    suspend fun run(repo: Repo, force: Boolean, now: Long = System.currentTimeMillis(), fetch: (String) -> Pair<Int, String?> = { WebKnow.httpGet(it) },
+                    pauseMs: Long = 400L, maxBatches: Int = 45): Result {
+        var r = runOnce(repo, force, false, now, fetch); var n = 1
+        // varredura COMPLETA do catálogo (formações × estilos): continua em lotes, cursor gravado a cada lote (se o app/Android interromper, retoma de onde parou)
+        while (r.ran && r.partial && n < maxBatches) { kotlinx.coroutines.delay(pauseMs); r = runOnce(repo, force, true, now, fetch); n++ }
+        return r
+    }
+
+    private suspend fun runOnce(repo: Repo, force: Boolean, cont: Boolean, now: Long, fetch: (String) -> Pair<Int, String?>): Result {
         val st0 = State.fromJson(repo.dao.plan(0, KIND)?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
-        if (!due(st0, now, force)) return Result("Ainda não é hora (próxima janela estimada).", false)
+        if (!cont && !due(st0, now, force)) return Result("Ainda não é hora (próxima janela estimada).", false)
         if (!Tips.lock.tryLock()) return Result("Já existe uma atualização em andamento.", false)
         running = true
         try {
             // fora do pré-jogo: não busca nas 3 h antes de um jogo (a rede/cota fica para o app) — o botão manual ignora
-            if (!force && (1..4).any { s -> repo.fieldMap(s)[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > now && it - now <= 3L * 3_600_000L } == true }) return Result("Jogo próximo: adiado.", false)
+            if (!force && !cont && (1..4).any { s -> repo.fieldMap(s)[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > now && it - now <= 3L * 3_600_000L } == true }) return Result("Jogo próximo: adiado.", false)
             val prio = runCatching { gaps(repo) }.getOrDefault(emptyList())
             val qs = queries(st0.cursor, prio)
             val srcs = LinkedHashMap<String, Src>().also { m -> st0.sources.forEach { m[it.id] = it } }
@@ -198,15 +206,25 @@ object TipsWeekly {
             val out = process(oldTips, toTips(found, now))
             if (anyOk) repo.dao.putPlan(PlanEntity(0, Tips.KIND, Tips.save(out.tips, oldSt.associateBy { it.url }, now), now))
             val fails = if (anyOk) 0 else st0.fails + 1
-            val st = State(now, if (anyOk) now else st0.lastOk, nextAfter(now, anyOk, fails), fails, out.newCount, st0.newTotal + out.newCount, (st0.cursor + qs.size) % maxOf(1, catalog().size), st0.review + out.reviewMarked, anyOk, srcs.values.toList())
+            val size = maxOf(1, catalog().size)
+            val rot = qs.size - (if (prio.isNotEmpty()) 1 else 0)
+            // só avança o cursor/cobertura quando alguma fonte respondeu (falha total não conta como verificado)
+            val cursor = if (anyOk) (st0.cursor + rot) % size else st0.cursor
+            val swept0 = if (anyOk) st0.swept + rot else st0.swept
+            val complete = anyOk && swept0 >= size
+            val swept = if (complete) 0 else swept0
+            val partial = anyOk && !complete
+            val next = if (partial) now + 3_600_000L else nextAfter(now, anyOk, fails)   // varredura incompleta: retoma em 1 h; completa: +7 dias
+            val st = State(now, if (anyOk) now else st0.lastOk, next, fails, out.newCount, st0.newTotal + out.newCount, cursor, st0.review + out.reviewMarked, anyOk, srcs.values.toList(), swept, st0.sweeps + if (complete) 1 else 0)
             repo.dao.putPlan(PlanEntity(0, KIND, st.toJson().toString(), now))
             UiBus.bump()
-            return Result(summary(st, out), true)
+            return Result(summary(st, out), true, partial)
         } finally { running = false; Tips.lock.unlock() }
     }
 
     fun summary(st: State, out: Outcome?): String = when {
         !st.verifiedAny -> "Não foi possível verificar: nenhuma fonte respondeu. Mantive a última base válida."
+        st.swept > 0 -> "Busca parcial: ${st.swept} de ${catalog().size} combinações verificadas; continuo na próxima janela."
         (out?.newCount ?: st.newLast) == 0 -> "Nenhuma novidade: as fontes responderam e não há dica nova."
         else -> "${out?.newCount ?: st.newLast} dica(s) nova(s) como alternativa" + (if ((out?.reviewMarked ?: 0) > 0) "; ${out!!.reviewMarked} marcada(s) para revisão por mudança oficial" else "") + "."
     }

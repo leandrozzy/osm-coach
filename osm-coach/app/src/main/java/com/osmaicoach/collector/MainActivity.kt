@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         runCatching { WebKnow.refreshIfStale(applicationContext) }
-        runCatching { TipsWeekly.tick(applicationContext) }
+        runCatching { TipsWeekly.tick(applicationContext); TipsWork.schedule(applicationContext) }
         runCatching { GptGuide.refreshIfStale(applicationContext) }
         AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PhotoWeb.run(applicationContext) } }
         super.onResume()

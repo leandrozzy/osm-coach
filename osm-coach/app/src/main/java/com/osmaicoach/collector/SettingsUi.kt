@@ -884,12 +884,14 @@ internal fun SettingsTab() {
                 val infos = remember(root) { DiagRestore.slotsIn(root) }
                 val chosen = remember(root) { mutableStateMapOf<Int, Boolean>().apply { for (i in infos) put(i.slot, i.players > 0 || i.matches > 0) } }
                 val fmtD = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+                var prev by remember(root) { mutableStateOf<List<DiagRestore.Preview>>(emptyList()) }
+                LaunchedEffect(root) { prev = withContext(Dispatchers.IO) { runCatching { DiagRestore.preview(ctx, root, setOf(1, 2, 3, 4)) }.getOrDefault(emptyList()) } }
                 AlertDialog(
                     onDismissRequest = { restoreRoot = null },
                     title = { Text("Restaurar do diagnóstico de ${fmtD.format(Date(root.optLong("at")))}") },
                     text = {
                         Column {
-                            Text("Escolha os slots. O que foi lido depois desse diagnóstico continua valendo.", fontSize = 13.sp, color = C.MUTED)
+                            Text("Escolha os slots. O que foi lido depois desse diagnóstico continua valendo e nada é apagado; se der erro, nada muda.", fontSize = 13.sp, color = C.MUTED)
                             for (i in infos) {
                                 Row(
                                     Modifier.fillMaxWidth().clickable { chosen[i.slot] = !(chosen[i.slot] ?: false) }.padding(vertical = 4.dp),
@@ -897,7 +899,10 @@ internal fun SettingsTab() {
                                 ) {
                                     Switch(checked = chosen[i.slot] ?: false, onCheckedChange = { chosen[i.slot] = it })
                                     Spacer(Modifier.width(8.dp))
-                                    Text("S${i.slot} ${i.team} • ${i.players} jogadores • ${i.matches} jogos", fontSize = 14.sp)
+                                    Column {
+                                        Text("S${i.slot} ${i.team} • ${i.players} jogadores • ${i.matches} jogos", fontSize = 14.sp)
+                                        prev.firstOrNull { it.slot == i.slot }?.let { p -> Text("Prévia: grava ${p.fields} campos e ${p.plans} planos que faltam; mantém ${p.keptNewer} campos mais novos; nada é apagado.", fontSize = 11.5.sp, color = C.MUTED) }
+                                    }
                                 }
                             }
                         }
@@ -1094,8 +1099,8 @@ internal fun BattleLabPanel() {
     var bTeam by remember { mutableStateOf(Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM)) }
     Fold("⚔", "Minha equipe de batalha", bTeam.ifBlank { Battle.DEFAULT_TEAM }) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(56.dp))
-            Text("  UZMITÃO FC • uzMitaofc", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            BattleCrest(bTeam, 56)
+            Text("  " + Battle.myNames(bTeam).first().let { if (Txt.key(it) == "uzmitaofc") "UZMITÃO FC • uzMitaofc" else it }, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
         }
         Text("O nome com que você aparece nas batalhas. O app usa para achar o seu lado (esquerda ou direita) na tela de resultados da batalha. Vale para as próximas leituras; o histórico de batalhas já lidas não muda. Uma batalha nova com outras equipes é reconhecida sozinha.", fontSize = 13.sp, color = C.MUTED)
         OutlinedTextField(bTeam, { bTeam = it; Settings.put(ctx, Battle.SETTING, it.trim()) }, label = { Text("Minha equipe de batalha") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))

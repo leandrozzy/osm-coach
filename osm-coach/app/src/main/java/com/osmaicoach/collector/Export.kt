@@ -325,6 +325,8 @@ object DiagExport {
 /**
  * Restaura os dados dos slots a partir de um diagnóstico exportado (elenco, calendário, campos e planos).
  * Serve para desfazer uma perda de dados: o que foi lido DEPOIS do diagnóstico (mais novo) é mantido.
+ * NÃO destrutivo (auditoria 527): só ACRESCENTA/atualiza o que está mais velho que o diagnóstico; nunca apaga campo, plano ou arquivo de
+ * temporada mais nova; tudo numa transação (erro = nada muda) e há PRÉVIA por slot antes de gravar ([preview]).
  */
 object DiagRestore {
     data class SlotInfo(val slot: Int, val team: String, val players: Int, val matches: Int)
@@ -359,11 +361,41 @@ object DiagRestore {
         return out.filter { it.slot in 1..4 }
     }
 
+    /** Regras puras (testáveis): só grava quando o dado atual não existe ou é mais VELHO que o diagnóstico. */
+    fun writeField(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
+    fun writeRow(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
+
+    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int)
+
+    /** Prévia por slot: quanto seria gravado e quanto é mantido por ser mais novo. Não escreve nada. */
+    suspend fun preview(ctx: Context, root: JSONObject, slots: Set<Int>): List<Preview> {
+        val dao = Repo(ctx).dao
+        val diagAt = root.optLong("at", System.currentTimeMillis())
+        val arr = root.optJSONArray("slots") ?: return emptyList()
+        val out = ArrayList<Preview>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val slot = s.optInt("slot"); if (slot !in slots) continue
+            val cur = dao.fieldsOf(slot).associateBy { it.fkey }
+            var f = 0; var kept = 0
+            val fields = s.optJSONObject("fields") ?: JSONObject()
+            for (k in fields.keys()) { val o = fields.optJSONObject(k) ?: continue; if (str(o, "v") == null) continue
+                if (writeField(cur[k]?.updatedAt, o.optLong("at", diagAt))) f++ else kept++ }
+            val have = dao.plansOf(slot).map { it.kind }.toSet()
+            val plans = s.optJSONObject("plans")?.keys()?.asSequence()?.count { it !in have } ?: 0
+            out.add(Preview(slot, f, s.optJSONArray("players")?.length() ?: 0, s.optJSONArray("matches")?.length() ?: 0, plans, kept))
+        }
+        return out
+    }
+
     private fun str(o: JSONObject, k: String): String? = if (!o.has(k) || o.isNull(k)) null else o.optString(k)
     private fun int(o: JSONObject, k: String): Int? = if (!o.has(k) || o.isNull(k)) null else o.optInt(k)
     private fun bool(o: JSONObject, k: String): Boolean? = if (!o.has(k) || o.isNull(k)) null else o.optBoolean(k)
 
-    suspend fun restore(ctx: Context, root: JSONObject, slots: Set<Int>): String {
+    suspend fun restore(ctx: Context, root: JSONObject, slots: Set<Int>): String =
+        try { Repo(ctx).tx { restoreInner(ctx, root, slots) } } catch (e: Exception) { "Restauração cancelada, nada foi alterado: " + (e.message ?: e.javaClass.simpleName) }
+
+    private suspend fun restoreInner(ctx: Context, root: JSONObject, slots: Set<Int>): String {
         val dao = Repo(ctx).dao
         val diagAt = root.optLong("at", System.currentTimeMillis())
         val arr = root.optJSONArray("slots") ?: return "Arquivo sem slots: escolha um diagnóstico do OSM Coach (.json)."
@@ -383,17 +415,18 @@ object DiagRestore {
                 val v = str(o, "v") ?: continue
                 val at = o.optLong("at", diagAt)
                 val c = cur[k]
-                // mantém o que foi lido depois do diagnóstico, menos o que veio da central (foi a central que apagou)
-                if (c != null && c.updatedAt > at && c.source != "hub") continue
+                // mantém o que foi lido depois do diagnóstico (nunca sobrescreve dado mais novo)
+                if (!writeField(c?.updatedAt, at)) continue
                 dao.putField(FieldEntity(slot, k, v, o.optDouble("conf", 0.8), at, str(o, "src") ?: "restaurado"))
                 nf++
             }
-            // estado do slot que não existia no diagnóstico (veio da leitura errada da central) sai
-            for (k in listOf(K.SLOT_STATE, K.SLOT_PENDING)) if (!fields.has(k)) dao.deleteField(slot, k)
+            val curPlayers = dao.playersOf(slot).associateBy { it.nameKey }
+            val curMatches = dao.matchesOf(slot).associateBy { it.mkey }
             val players = s.optJSONArray("players") ?: JSONArray()
             for (j in 0 until players.length()) {
                 val p = players.optJSONObject(j) ?: continue
                 val key = str(p, "key") ?: continue
+                if (!writeRow(curPlayers[key]?.updatedAt, p.optLong("updatedAt", diagAt))) continue
                 dao.putPlayer(
                     PlayerEntity(
                         slot, str(p, "owner") ?: "MY", key, str(p, "name") ?: key, int(p, "age"), str(p, "pos"), str(p, "cat"),
@@ -406,6 +439,7 @@ object DiagRestore {
             for (j in 0 until ms.length()) {
                 val m = ms.optJSONObject(j) ?: continue
                 val key = str(m, "key") ?: continue
+                if (!writeRow(curMatches[key]?.updatedAt, m.optLong("at", diagAt))) continue
                 val sc = str(m, "score")?.split("-")
                 dao.putMatch(
                     MatchEntity(
@@ -416,12 +450,7 @@ object DiagRestore {
                 )
                 nm++
             }
-            // arquivos criados pela perda (depois do diagnóstico) saem; os planos do diagnóstico voltam
-            val tag = Regex("X(\\d{9,11})")
-            for (p in dao.plansOf(slot)) {
-                val t = tag.find(p.kind)?.groupValues?.get(1)?.toLongOrNull() ?: continue
-                if (t * 1000L > diagAt) dao.deletePlan(slot, p.kind)
-            }
+            // planos/arquivos mais novos que o diagnóstico NUNCA são apagados (temporada nova fica); só voltam os planos que faltam
             val plans = s.optJSONObject("plans") ?: JSONObject()
             val have = dao.plansOf(slot).map { it.kind }.toSet()
             for (k in plans.keys()) {

@@ -1820,6 +1820,7 @@ class Repo(private val ctx: Context) {
             }
         }
         put("round", round)
+        put("stage", rep.stage)   // fase da Copa (null na Liga): separa a identidade da partida
         put("homeTeam", rep.homeTeam)
         put("awayTeam", rep.awayTeam)
         put("homeNick", rep.homeNick)
@@ -1906,6 +1907,12 @@ class Repo(private val ctx: Context) {
             }
         }
         if (changed > 0 || old == null) {
+            // identidade ADITIVA do relatório (a chave `mr_R<rodada>` continua; Liga e Copa da mesma rodada ainda dividem a chave): edição + tipo + cid
+            runCatching {
+                if (j.optString("eid").isBlank()) j.put("eid", MatchIdentity.edition(this, slot, now))
+                if (j.optString("mtype").isBlank()) j.put("mtype", if (j.optString("stage").isNotBlank()) MatchIdentity.COPA else MatchIdentity.type(fieldMap(slot)))
+                if (j.optString("cid").isBlank()) j.put("cid", MatchIdentity.cid(slot, j.optString("eid"), j.optString("mtype"), round, j.optString("stage")))
+            }
             dao.putPlan(PlanEntity(slot, key, j.toString(), now))
             linkResult(slot, round, j, now)
         }

@@ -121,11 +121,11 @@ class CaptureService : AccessibilityService() {
                     // deles (antes lia "Encerrar"/"App" colado nos nomes, estatísticas e notas).
                     val hid = withContext(Dispatchers.Main) {
                         val b = overlayBox
-                        if (b != null && b.alpha > 0f) { b.alpha = 0f; true } else false
+                        if (b != null && b.alpha > 0f) { b.alpha = 0f; overlayPanel?.alpha = 0f; true } else false
                     }
                     if (hid) delay(60L)
                     val bmp = try { takeShot() } finally {
-                        if (hid) withContext(Dispatchers.Main) { overlayBox?.alpha = 0.95f }
+                        if (hid) withContext(Dispatchers.Main) { overlayBox?.alpha = 0.95f; overlayPanel?.alpha = 0.95f }
                     }
                     if (bmp != null) {
                         Overlay.shotClean = hid
@@ -145,6 +145,8 @@ class CaptureService : AccessibilityService() {
     }
 
     private var overlayBox: LinearLayout? = null
+    /** 2ª janela (status + cartão + aviso): a bolha tem janela SÓ dela, então a área transparente em volta nunca engole toque do OSM (paisagem). */
+    private var overlayPanel: LinearLayout? = null
     private var toggleView: TextView? = null
     private var rulesBtn: TextView? = null
     @Volatile private var rulesHas = false
@@ -186,7 +188,12 @@ class CaptureService : AccessibilityService() {
         val sw = resources.displayMetrics.widthPixels.toFloat()
         val sh = resources.displayMetrics.heightPixels.toFloat()
         if (sw <= 0f || sh <= 0f) return
-        Overlay.bounds = floatArrayOf(loc[0] / sw, loc[1] / sh, (loc[0] + v.width) / sw, (loc[1] + v.height) / sh)
+        var l = loc[0]; var t = loc[1]; var r = loc[0] + v.width; var b = loc[1] + v.height
+        overlayPanel?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it !== v }?.let { p ->   // junta a bolha e o painel (2 janelas) num retângulo só
+            val pl = IntArray(2); p.getLocationOnScreen(pl)
+            l = minOf(l, pl[0]); t = minOf(t, pl[1]); r = maxOf(r, pl[0] + p.width); b = maxOf(b, pl[1] + p.height)
+        }
+        Overlay.bounds = floatArrayOf(l / sw, t / sh, r / sw, b / sh)
     }
 
     private val hideNotice = Runnable { noticeView?.visibility = View.GONE }
@@ -345,6 +352,8 @@ class CaptureService : AccessibilityService() {
 
     private fun removeOverlay() {
         val v = overlayBox ?: return
+        overlayPanel?.let { p -> try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(p) } catch (e: Exception) { } }
+        overlayPanel = null
         hintJob?.cancel()
         hintJob = null
         hintKey = ""
@@ -668,6 +677,11 @@ class CaptureService : AccessibilityService() {
             // A bolha fica no canto SUPERIOR DIREITO (sob os ícones do OSM, onde só há cabeçalho de coluna); cartão/aviso/estado crescem para BAIXO dela.
             gravity = Gravity.END
             addView(bubble, LinearLayout.LayoutParams(bubbleSize + (6 * dp).toInt(), bubbleSize + (6 * dp).toInt()))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            alpha = 0.97f
+            gravity = Gravity.END
             addView(statusPill, gap())
             addView(card, gap())
             addView(notice, gap())
@@ -683,6 +697,12 @@ class CaptureService : AccessibilityService() {
             y = (resources.displayMetrics.heightPixels * 0.13f).toInt()   // posição FIXA: canto superior direito, abaixo dos ícones do OSM (52ª; em paisagem a esquerda tem rank/escudo/nome)
         }
         overlayLp = lp
+        val panelLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 0; y = lp.y + bubbleSize + (6 * dp).toInt() }
         fun dragOrTap(v: View, snap: Boolean, onTap: () -> Unit) {
             var downX = 0f
             var downY = 0f
@@ -736,8 +756,11 @@ class CaptureService : AccessibilityService() {
         dragOrTap(rules, snap = false) { onRulesTap() }
         dragOrTap(notice, snap = false) { notice.visibility = View.GONE }
         box.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> markBounds(v) }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> markBounds(box) }
         try {
             wm.addView(box, lp)
+            wm.addView(panel, panelLp)
+            overlayPanel = panel
             // o painel nunca passa da tela: se o conjunto (bola + cartão + aviso) ficar mais baixo que o espaço, sobe até caber (botões sempre visíveis)
             // posição FIXA: a bolha nunca é empurrada para cima (antes o clamp mudava lp.y e ela "subia" ao abrir a Tática)
             val fixedY = lp.y
