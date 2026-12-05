@@ -696,7 +696,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             val missing = Director.groups(f, now).filter { !it.ok }
             val read = when (type) { ScreenType.PREGAME -> "Pré-jogo"; ScreenType.REPORT -> "Análise do rival"; ScreenType.SQUAD -> "Plantel do rival"; else -> null }
             note(slot, (delta ?: ("S$slot:" + (read?.let { " $it lido." } ?: ""))) + " Falta ler: " +
-                missing.joinToString(" • ") { it.name.substringBefore(" (") + " (" + it.missing.joinToString(", ").take(60) + ")" } + ". Veja o caminho em Hoje → Para fazer.", now, 5 * 60_000L)
+                missing.joinToString(" • ") { it.name.substringBefore(" (") + " (" + it.missing.joinToString(", ").take(60) + ")" } + (if (missing.any { "formação" in it.missing }) ". Na Análise do rival, vire para a tela do CAMPO (a que escreve \"Formação: …\") e role até o fim." else ". Veja o caminho em Hoje → Para fazer."), now, 5 * 60_000L)
             return
         }
         if (matchAt - now > Director.TACTIC_WINDOW_MS) {

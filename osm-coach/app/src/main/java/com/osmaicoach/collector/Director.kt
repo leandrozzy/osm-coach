@@ -757,7 +757,7 @@ object Director {
             .filter { !FieldMerge.known(f[it.first]?.value) }.map { "setor ${it.second}" }
         return listOf(
             Group("Pré-jogo (forças e bônus)", "Central → toque no card do slot (Próximo jogo)", pre.isEmpty(), pre),
-            Group("Análise do rival", "Menu ☰ → Analista de Dados → Ver relatório", ana.isEmpty(), ana),
+            Group("Análise do rival", "Menu ☰ → Analista de Dados → Ver relatório" + (if ("formação" in ana) " → vire para a tela do CAMPO (a que escreve \"Formação: …\"); a tela da tática não traz a formação" else ""), ana.isEmpty(), ana),
             Group("Plantel do rival (setores e valor)", "Analista de Dados → time do rival (forças por setor e valor do elenco)", sq.isEmpty(), sq),
             Group("Seu plantel (setores)", "Menu ☰ → Plantel do seu time", mine.isEmpty(), mine)
         )
