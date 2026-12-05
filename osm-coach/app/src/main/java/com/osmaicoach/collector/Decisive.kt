@@ -24,6 +24,26 @@ object Decisive {
             "Não repita a tática inteira: só o que muda.\n\n" +
             "TÁTICA MONTADA PELO APP: ${plan?.toString() ?: "NI (ainda não gerada)"}\n\nDADOS LIDOS: $context"
 
+    /** Guarda o pedido (plano "decisive" do slot, últimos 12) e registra no log: entra no diagnóstico (Export lê todos os planos) e no relatório do motor. */
+    private suspend fun record(repo: Repo, slot: Int, f: Map<String, StoredField>, plan: JSONObject?, text: String, by: String?) {
+        val old = repo.dao.plan(slot, "decisive")?.json?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: org.json.JSONArray()
+        val e = JSONObject().put("at", System.currentTimeMillis()).put("rival", f[K.RIVAL_TEAM]?.value ?: "").put("round", f[K.ROUND_DONE]?.value ?: "")
+            .put("ai", by ?: "").put("plan", plan?.let { JSONObject().put("formation", it.optString("formation")).put("playStyle", it.optString("playStyle")).put("tackle", it.optString("tackle")) } ?: JSONObject.NULL)
+            .put("resposta", text.take(4000))
+        val out = org.json.JSONArray(); val all = (0 until old.length()).map { old.getJSONObject(it) } + e
+        all.takeLast(12).forEach { out.put(it) }
+        repo.dao.putPlan(PlanEntity(slot, "decisive", out.toString(), System.currentTimeMillis()))
+        Diag.log("Jogo decisivo S$slot: IA ${by ?: "?"} respondeu (${text.length} caracteres) sobre ${f[K.RIVAL_TEAM]?.value ?: "rival ?"}")
+    }
+
+    fun history(j: String?): List<String> = runCatching {
+        val a = org.json.JSONArray(j ?: return emptyList())
+        (0 until a.length()).map { a.getJSONObject(it) }.map { e ->
+            val d = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(e.optLong("at")))
+            "$d vs ${e.optString("rival")} (IA ${e.optString("ai")}): " + e.optString("resposta").replace("\n", " ").take(300)
+        }
+    }.getOrDefault(emptyList())
+
     suspend fun ask(ctx: Context, slot: Int): Result {
         if (!AiClient.hasAnyKey(ctx)) return Result(false, "", "Nenhuma IA configurada. Coloque uma chave em Ajustes → IA.")
         val repo = Repo(ctx)
@@ -34,6 +54,7 @@ object Decisive {
         val p = prompt(Director.context(repo, slot), plan, Osm.allowedTackles(referee), referee)
         val r = runCatching { AiClient.ask(ctx, p, null, 90000L) }.getOrNull() ?: return Result(false, "", "A IA não respondeu.")
         if (!r.ok || r.text.isNullOrBlank()) return Result(false, "", r.error ?: "A IA não respondeu.")
+        runCatching { record(repo, slot, f, plan, r.text.trim(), r.by) }
         val note = if (plan == null) "O app ainda não gerou a tática deste jogo: a IA analisou só os dados lidos." else null
         return Result(true, r.text.trim(), listOfNotNull(note, r.by?.let { "Resposta de $it." }).joinToString(" ").ifBlank { null })
     }
