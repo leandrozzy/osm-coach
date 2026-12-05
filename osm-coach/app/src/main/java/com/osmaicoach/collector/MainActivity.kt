@@ -836,7 +836,7 @@ internal fun RefereeMeter(value: String?, compact: Boolean = false) {
             Spacer(Modifier.weight(1f))
             if (lvl != null) {
                 Box(Modifier.clip(RoundedCornerShape(50)).background(REF_COLORS[lvl].copy(alpha = 0.22f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("desarme " + Referee.TACKLES[lvl], fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("desarme " + Referee.TACKLE_TEXT[lvl], fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
         }
@@ -854,7 +854,7 @@ internal fun RefereeMeter(value: String?, compact: Boolean = false) {
             for ((i, t) in Referee.LEVELS.withIndex()) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(t.replace("Muito ", "Muito\n"), fontSize = 11.sp, color = if (lvl == i) Color.White else C.MUTED, textAlign = TextAlign.Center, fontWeight = if (lvl == i) FontWeight.Bold else FontWeight.Normal, lineHeight = 10.sp)
-                    Text(Referee.TACKLES[i], fontSize = 8.sp, color = if (lvl == i) REF_COLORS[i] else C.MUTED.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                    Text(Referee.TACKLE_TEXT[i], fontSize = 8.sp, color = if (lvl == i) REF_COLORS[i] else C.MUTED.copy(alpha = 0.7f), textAlign = TextAlign.Center)
                 }
             }
         }

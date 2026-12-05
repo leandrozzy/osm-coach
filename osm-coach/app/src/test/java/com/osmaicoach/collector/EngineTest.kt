@@ -95,7 +95,7 @@ class EngineTest {
 
     @Test fun strictRefereeAvoidsAggressiveTackleAndLenientAllowsIt() {
         assertEquals("Cuidadoso", TacticEngine.recommend(input(91, 61, "Rigoroso"))!!.tactic.tackle)
-        assertEquals("Agressivo", TacticEngine.recommend(input(91, 61, "Brando"))!!.tactic.tackle)
+        assertEquals("Extremo", TacticEngine.recommend(input(91, 61, "Brando"))!!.tactic.tackle)
     }
 
     @Test fun repeatedLossesWithAFormationMakeTheEngineAvoidIt() {
@@ -269,8 +269,8 @@ class EngineTest {
             HistRow("4-3-3", "x", "V", fouls = 20), HistRow("4-3-3", "x", "V", fouls = 18), HistRow("4-3-3", "x", "V", fouls = 19)
         )
         val r = TacticEngine.recommend(input(91, 61, "Brando", hist))!!
-        // árbitro verde pede Agressivo; as faltas viram aviso
-        assertEquals("Agressivo", r.tactic.tackle)
+        // árbitro verde pede Extremo; as faltas viram aviso
+        assertEquals("Extremo", r.tactic.tackle)
         assertTrue(r.tactic.notes.any { it.contains("faltas") })
     }
 
@@ -319,7 +319,7 @@ class EngineTest {
         assertEquals("Cuidadoso", Osm.clampTackle("Extremo", "Rigoroso"))
         assertEquals("Cuidadoso", Osm.clampTackle("Agressivo", "Muito rigoroso"))
         assertEquals("Normal", Osm.clampTackle("Extremo", null))
-        assertEquals("Agressivo", Osm.clampTackle("Extremo", "Brando"))
+        assertEquals("Extremo", Osm.clampTackle("Extremo", "Brando"))
         assertEquals("Cuidadoso", Osm.clampTackle("Cuidadoso", "Rigoroso"))
         assertEquals("Cuidadoso", TacticEngine.recommend(input(91, 61, "Rigoroso"))!!.tactic.tackle)
         val (t, _) = TacticValidator.validate(

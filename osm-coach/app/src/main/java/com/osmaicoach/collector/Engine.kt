@@ -382,7 +382,7 @@ object TacticEngine {
             styleNote = "Estilo ${bestStyle.formation} escolhido pelo histórico: ${bestStyle.v}V ${bestStyle.e}E ${bestStyle.d}D em ${bestStyle.games} jogos."
         }
 
-        // Desarme pelo termômetro do árbitro: azul Extremo, verde Agressivo, amarelo Normal, laranja/vermelho Cuidadoso.
+        // Desarme pelo termômetro do árbitro: azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja/vermelho Cuidadoso.
         val tackle = Referee.tackle(inp.referee) ?: "Normal"
         // Disciplina: se nos últimos jogos o time cometeu muitas faltas, desarme Normal mesmo contra rival fraco.
         val foulRows = inp.history.filter { it.fouls != null }.takeLast(3)
@@ -429,7 +429,7 @@ object TacticEngine {
         }
         val refName = Referee.norm(inp.referee)
         if (refName != null) {
-            notes.add("Árbitro $refName (termômetro ${Referee.color(refName)}): desarme $tackle.")
+            notes.add("Árbitro $refName (termômetro ${Referee.color(refName)}): desarme ${Referee.TACKLE_TEXT[Referee.level(refName) ?: 2]}.")
         } else {
             notes.add("Árbitro não lido: desarme Normal. Abra o pré-jogo para ler o termômetro.")
         }

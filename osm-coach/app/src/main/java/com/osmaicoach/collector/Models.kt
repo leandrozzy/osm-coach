@@ -501,7 +501,10 @@ object Pos {
 object Referee {
     val LEVELS = listOf("Muito brando", "Brando", "Normal", "Rigoroso", "Muito rigoroso")
     val COLORS = listOf("azul", "verde", "amarelo", "laranja", "vermelho")
-    val TACKLES = listOf("Extremo", "Agressivo", "Normal", "Cuidadoso", "Cuidadoso")
+    /** Desarme MÁXIMO por árbitro (regra do usuário 05/12): azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja e vermelho Cuidadoso. */
+    val TACKLES = listOf("Extremo", "Extremo", "Normal", "Cuidadoso", "Cuidadoso")
+    /** Texto mostrado ao usuário (azul aceita os dois). */
+    val TACKLE_TEXT = listOf("Agressivo ou Extremo", "Extremo", "Normal", "Cuidadoso", "Cuidadoso")
 
     /** Nome válido (aceita variações digitadas/lidas); "Médio" antigo é ambíguo (amarelo ou laranja): não vale. */
     fun norm(s: String?): String? {
