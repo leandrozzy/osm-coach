@@ -15,6 +15,19 @@ object ResultsIngest {
         try {
             val f = repo.fieldMap(slot)
             val isBattleSlot = f[K.COMP_TYPE]?.value == "Batalha"
+            val vs = if (Battle.parse(ocr) == null) Battle.parseVs(ocr) else emptyList()
+            if (vs.isNotEmpty()) {
+                // lista de Batalhas (um confronto por faixa "Jornada N"): grava cada um no slot de batalha (o único; ambíguo = não mistura slots)
+                val my0 = repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM).ifBlank { Battle.DEFAULT_TEAM }
+                val target = if (isBattleSlot) slot else (1..4).filter { repo.fieldMap(it)[K.COMP_TYPE]?.value == "Batalha" }.singleOrNull()
+                if (target == null) { Diag.log("Batalha: lista lida (${vs.size}) mas não há um único slot de batalha, nada salvo"); return }
+                for (v in vs) {
+                    if (Battle.mySide(my0, v.left, v.right) == null) Diag.log("Batalha: '${v.left}' × '${v.right}' não tem a minha equipe ('$my0'): lido, mas sem lado")
+                    battle(repo, target, v, now)
+                }
+                Diag.setReadMsg(2, "OTHER_OSM", "✓ Batalhas lidas: ${vs.size} confronto(s)")
+                return
+            }
             val bp = Battle.parse(ocr)
             if (bp != null) {
                 val my = repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM).ifBlank { Battle.DEFAULT_TEAM }

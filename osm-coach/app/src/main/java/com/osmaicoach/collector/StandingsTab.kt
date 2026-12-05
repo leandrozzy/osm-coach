@@ -77,11 +77,12 @@ object NextRound {
     fun lastRound(matches: List<MatchEntity>, games: List<LeagueResults.Stored>): Int? =
         listOfNotNull(matches.filter { it.result != null }.mapNotNull { it.round }.maxOrNull(), games.maxOfOrNull { it.round }).maxOrNull()
 
-    fun build(lfix: JSONObject?, lres: JSONObject?, comp: String?, v: Standings.View?, rival: String?, hasNext: Boolean, matches: List<MatchEntity> = emptyList(), myTeam: String? = null): View? {
+    fun build(lfix: JSONObject?, lres: JSONObject?, comp: String?, v: Standings.View?, rival: String?, hasNext: Boolean, matches: List<MatchEntity> = emptyList(), myTeam: String? = null, roundDone: Int? = null): View? {
         val me = v?.me ?: return null
         if (comp == null) return null
         val played = LeagueResults.games(lres, comp)
-        val last = lastRound(matches, played) ?: me.j ?: return null
+        // o Hub do OSM diz até que rodada já passou ("22/43"): rodada de copa em que eu não jogo não aparece no calendário nem na liga, mas já passou
+        val last = listOfNotNull(lastRound(matches, played), roundDone).maxOrNull() ?: me.j ?: return null
         val next = last + 1
         val calNext = matches.firstOrNull { it.round == next }
         val calCup = calNext?.let { Fixtures.isCup(it) }
@@ -120,7 +121,7 @@ internal suspend fun loadNextRound(repo: Repo, slot: Int, matches: List<MatchEnt
     val hasNext = f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > System.currentTimeMillis() } == true
     val rival = f[K.RIVAL_TEAM]?.value?.takeIf { FieldMerge.known(it) }
     val my = f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value
-    return Pair(v, NextRound.build(lfix, lres, LeagueResults.compKey(f), v, rival, hasNext, matches, my))
+    return Pair(v, NextRound.build(lfix, lres, LeagueResults.compKey(f), v, rival, hasNext, matches, my, f[K.ROUND_DONE]?.value?.filter { it.isDigit() }?.toIntOrNull()))
 }
 
 /** Aba "Classificação" (logo depois do Calendário): tabela lida + próxima rodada + chaveamento da copa. Tudo do que o app LEU; nada é inventado. */

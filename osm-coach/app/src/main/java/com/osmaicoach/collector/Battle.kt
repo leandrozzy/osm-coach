@@ -56,6 +56,32 @@ object Battle {
         return Parsed(left, right, aggL, aggR, round, rows.distinctBy { it.side.toString() + Txt.key(it.name) })
     }
 
+    /**
+     * Lista "Batalhas" do OSM: cada confronto tem uma faixa "Jornada N" e, logo abaixo, EQUIPE esquerda, placar oficial, escudo VS, placar, EQUIPE direita
+     * (os dois números vêm em linhas separadas, não "57 - 72"). Cada faixa é um confronto. Sem nomes dos dois lados e os dois números = não lê.
+     */
+    fun parseVs(o: OcrResult): List<Parsed> {
+        val t = Txt.norm(o.fullText)
+        if (t.contains("gm-gs") || t.contains("primeira parte") || t.contains("homem do jogo")) return emptyList()
+        val banners = o.lines.filter { it.xc in 0.35f..0.70f && RX_ROUND.matches(Txt.norm(it.text).trim()) }.sortedBy { it.yc }
+        if (banners.isEmpty()) return emptyList()
+        val out = ArrayList<Parsed>()
+        for ((i, b) in banners.withIndex()) {
+            val lo = b.yc + 0.03f; val hi = minOf(b.yc + 0.16f, (banners.getOrNull(i + 1)?.yc ?: 1f) - 0.02f)
+            val band = o.lines.filter { it.yc in lo..hi }
+            val nums = band.filter { it.xc in 0.38f..0.68f && it.text.trim().all { c -> c.isDigit() } && it.text.trim().length in 1..3 }
+            val nl = nums.filter { it.xc < b.xc }.minByOrNull { abs(it.yc - (lo + hi) / 2) } ?: continue
+            val nr = nums.filter { it.xc >= b.xc }.minByOrNull { abs(it.yc - nl.yc) } ?: continue
+            fun name(left: Boolean) = band.filter { (if (left) it.xc < b.xc - 0.12f else it.xc > b.xc + 0.12f) && abs(it.yc - nl.yc) <= 0.05f && Txt.letters(it.text) >= 3 && !it.text.trim().all { c -> c.isDigit() } && Txt.norm(it.text).trim() != "vs" }
+                .minByOrNull { abs(it.yc - nl.yc) }?.text?.trim()
+            val l = name(true) ?: continue; val r = name(false) ?: continue
+            if (Txt.key(l) == Txt.key(r)) continue
+            val rd = RX_ROUND.find(Txt.norm(b.text))?.groupValues?.get(1)?.toIntOrNull()
+            out.add(Parsed(l, r, nl.text.trim().toInt(), nr.text.trim().toInt(), rd, emptyList()))
+        }
+        return out
+    }
+
     /** Qual lado sou eu. Igualdade de chave vence; senão similaridade ≥0,85; se os dois lados qualificam igual, é ambíguo (null: não adivinha). */
     fun mySide(myTeam: String, left: String, right: String): Char? {
         val m = Txt.key(myTeam)
@@ -132,7 +158,7 @@ object Battle {
 
     fun state(j: JSONObject?, battleKey: String?, myNick: String): State? {
         if (j == null) return null
-        val id = battleKey?.takeIf { j.has(it) } ?: j.keys().asSequence().filter { !it.contains('#') }.maxByOrNull { j.getJSONObject(it).optLong("at") } ?: return null
+        val id = battleKey?.takeIf { j.has(it) } ?: j.keys().asSequence().filter { !it.contains('#') }.maxWithOrNull(compareBy({ j.getJSONObject(it).has("mine") }, { j.getJSONObject(it).optLong("at") })) ?: return null
         val b = j.optJSONObject(id) ?: return null
         val aggs = b.optJSONObject("agg")
         val last = aggs?.keys()?.asSequence()?.mapNotNull { it.toIntOrNull() }?.maxOrNull()

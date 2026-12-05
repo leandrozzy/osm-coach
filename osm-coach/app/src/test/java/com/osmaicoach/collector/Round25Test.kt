@@ -29,3 +29,17 @@ class Round25Test {
         assertTrue(LeagueResults.sameClub("VfB Stuttgart II", "VfB Stuttgart Il"))
     }
 }
+
+/** 59ª rodada: lista de Batalhas (placares em linhas separadas, "Jornada N" por confronto) e próxima rodada pelo contador do Hub. */
+class Round26Test {
+    private fun l(t: String, x: Float, y: Float, w: Float = 0.1f) = Fx.line(t, x, y, w)
+
+    @Test fun battleListWithSeparateScoresIsRead() {
+        val o = Fx.ocr(l("Jornada 9", 0.58f, 0.31f), l("UzMitaofc", 0.29f, 0.40f, 0.1f), l("57", 0.52f, 0.40f, 0.03f), l("VS", 0.58f, 0.40f, 0.03f), l("72", 0.63f, 0.40f, 0.03f), l("IRAN Silent Killers", 0.85f, 0.40f, 0.15f),
+            l("Jornada 1", 0.58f, 0.51f), l("Academy Kyiv Ukraine", 0.30f, 0.60f, 0.15f), l("7", 0.52f, 0.60f, 0.03f), l("7", 0.63f, 0.60f, 0.03f), l("UzMitaofc", 0.87f, 0.60f, 0.1f))
+        val r = Battle.parseVs(o)
+        assertEquals(2, r.size)
+        assertEquals(9, r[0].round); assertEquals(57, r[0].aggL); assertEquals(72, r[0].aggR); assertEquals("IRAN Silent Killers", r[0].right)
+        assertEquals('L', Battle.mySide("uzMitaofc", r[0].left, r[0].right)); assertEquals('R', Battle.mySide("uzMitaofc", r[1].left, r[1].right))
+    }
+}

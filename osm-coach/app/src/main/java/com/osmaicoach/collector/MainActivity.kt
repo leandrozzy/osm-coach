@@ -2165,7 +2165,7 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
         else if (at != null && at > now && !s.tacticReady && at - now <= Director.TACTIC_WINDOW_MS)
             todo.add(TodoItem(s.slot, "⚡", "Gerar a tática", "Jogo em ${countdownShort(at)}", if (at - now <= 3600000L) 6 else 4, 4))
         if (s.rivalChanged.isNotEmpty()) todo.add(TodoItem(s.slot, "⚠", "Revisar tática", (if (at != null && at > now) (if (s.compType?.contains("atalha", true) == true) "batalha em " else "jogo em ") + countdownShort(at) + " · " else "") + "rival mudou: " + s.rivalChanged.take(2).joinToString(", ") { c -> c.label.lowercase() + " " + c.from + "→" + c.to }, 6, 4))
-        if (s.tacticReady && !s.tacticStale && !s.mounted && at != null && at > now && at - now <= Director.TACTIC_WINDOW_MS) todo.add(if (s.mountDiff.isNotEmpty()) TodoItem(s.slot, "📋", "Ajustar a tática montada no OSM", "Li a Tática do jogo e está diferente da gerada: " + s.mountDiff.joinToString(" • "), 3, 4)
+        if (s.tacticReady && !s.tacticStale && !s.mounted && at != null && at > now && at - now <= Director.TACTIC_WINDOW_MS) todo.add(if (s.mountDiff.isNotEmpty()) TodoItem(s.slot, "📋", "Ajustar a tática montada no OSM", "O que o OSM mostra agora está diferente da gerada: " + s.mountDiff.joinToString(" • ") + ". Mude no OSM (Tática) e abra a Tática de novo: só passar pela tela não resolve.", 3, 4)
             else TodoItem(s.slot, "📋", "Montar a tática no OSM", "Já está pronta: abra a tela de Tática do jogo", 3, 4))
         // tática disponível e leituras válidas: só avisa que está pronta (nada de pedir releitura)
         if (s.tacticReady && !s.tacticStale && s.mounted && at != null && at > now) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Já montada no OSM · jogo em ${countdownShort(at)}", 1, 4))
@@ -2178,7 +2178,7 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
     // "Reler Pré-jogo e Análise do rival" já cobre essas duas telas: não repete como "Atualizar: Pré-jogo/Análise" no mesmo slot
     val reread = todo.filter { it.title.startsWith("Reler ") }.map { it.slot }.toSet()
     for (n in data.needs.filter { it.urgency >= 1 && !(it.slot in reread && (it.type == ScreenType.PREGAME || it.type == ScreenType.REPORT)) }) {
-        todo.add(TodoItem(n.slot, "🔄", "Atualizar: " + (Fresh.NAME[n.type] ?: n.type.name), n.reason.substringBefore(":").replaceFirstChar { it.uppercase() }, 2, 0))
+        todo.add(TodoItem(n.slot, "🔄", "Atualizar: " + (Fresh.NAME[n.type] ?: n.type.name), n.reason.substringBefore(":").replaceFirstChar { it.uppercase() } + " · Entre no slot ${n.slot} (Pré-jogo) e só depois abra " + (Fresh.NAME[n.type] ?: n.type.name) + ": telas sem o nome do time só valem para o slot já reconhecido", 2, 0))
     }
     return todo.sortedWith(compareByDescending<TodoItem> { it.urgency }.thenBy { it.slot })
 }
