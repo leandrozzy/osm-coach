@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -150,6 +151,10 @@ internal fun DecisionCard(slot: Int) {
     val v = rememberLoaded<TacticDecision.View?>(null, UiBus.version, "decision$slot") { runCatching { TacticDecision.load(Repo(ctx), slot) }.getOrNull() }
     if (v == null) return
     var full by remember(slot) { mutableStateOf(false) }
+    var dec by remember(slot) { mutableStateOf<Decisive.Result?>(null) }
+    var busy by remember(slot) { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val col = when (v.state) { TacticDecision.State.MANTENHA -> C.OK; TacticDecision.State.AJUSTE -> C.GOLD; TacticDecision.State.FALTA -> C.INFO; TacticDecision.State.SLOT_DESCONHECIDO -> C.BAD }
     Panel {
         Text(v.title, fontWeight = FontWeight.Bold)
@@ -163,6 +168,23 @@ internal fun DecisionCard(slot: Int) {
         if (v.state == TacticDecision.State.FALTA) TacticDecision.detailLines(v).firstOrNull()?.let { Text(it, color = C.MUTED, fontSize = 12.5.sp) }
         if (v.chartFilter != null && v.slot != null) Text("Ver jogos parecidos", color = C.INFO, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 6.dp).clickable { Route.chartFilter = v.chartFilter; Route.chartSlot = v.slot; Route.slot = v.slot; Route.tab = 9; Route.nonce++ })
+        if (v.slot != null) {
+            val sl = v.slot
+            androidx.compose.material3.Button(onClick = { if (!busy) { busy = true; scope.launch { dec = Decisive.ask(ctx, sl); busy = false } } },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (busy) "⏳ Consultando a IA…" else "🎯 Jogo decisivo: pedir ajustes à IA") }
+            Text("Manda à IA o que o app leu do rival e do seu time + a tática montada. Ela só sugere: nada é aplicado nem gasta BC.", color = C.MUTED, fontSize = 11.5.sp)
+        }
+        dec?.let { r ->
+            androidx.compose.material3.AlertDialog(onDismissRequest = { dec = null },
+                title = { Text("🎯 Jogo decisivo") },
+                text = { Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                    Text(if (r.ok) r.text else r.note ?: "Sem resposta", fontSize = 14.sp)
+                    if (r.ok) r.note?.let { Text(it, color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp)) }
+                    if (r.ok) Text("Sugestão da IA: confira e mude no OSM à mão. O app não alterou nada.", color = C.GOLD, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp))
+                } },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { dec = null }) { Text("Fechar") } },
+                dismissButton = if (r.ok) ({ androidx.compose.material3.TextButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(r.text)) }) { Text("Copiar") } }) else null)
+        }
         if (v.table != null) {
             Text(if (full) "Ocultar detalhes" else "Ver detalhes (tática completa, previsão, Plano B)", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { full = !full })
             if (full) for (d in TacticDecision.detailLines(v)) Text(d, color = C.MUTED, fontSize = 12.5.sp)
