@@ -113,6 +113,9 @@ class FramePipeline private constructor(private val ctx: Context) {
     private var lastProcessed: LongArray? = null
     private val lastOwners = HashMap<ScreenType, Triple<Int, String, Long>>()
     private val noSlot = ArrayList<Pair<Extraction, Long>>()
+    /** Última Análise do rival com cabeçalho provado: (slot, nome do rival, hora). Só páginas rolada da MESMA sessão herdam daqui. */
+    private var reportCtx: Triple<Int, String, Long>? = null
+
     private var lastType: ScreenType? = null
     private var lastCheck = ""
     private var lastCheckAt = 0L
@@ -1272,12 +1275,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             Diag.parsed.incrementAndGet()
 
             // Rolando a lista o cabeçalho some: reaproveita o dono lido por último (mesmo tipo e slot, até 10 min).
-            if (type == ScreenType.REPORT) {
-                val rn = machine.current?.let { repo.fieldMap(it)[K.RIVAL_TEAM]?.value }
-                val mentions = Parsers.isAnalysis(ocr) ||
-                    (rn != null && Txt.key(rn).length >= 4 && Txt.key(ocr.fullText).contains(Txt.key(rn)))
-                if (!mentions) ex = Extraction(ScreenType.REPORT, needsAi = true, note = "sem nome do rival")
-            }
+            if (type == ScreenType.REPORT) ex = ReportRoute.prepare(ex, ocr, machine.current, reportCtx, now)
             if (ex.ownerTeam == null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                 val lo = lastOwners[type]
                 if (lo != null && now - lo.third < 600000L && lo.first == (machine.current ?: -1)) {
@@ -1287,6 +1285,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Trocou de tipo de tela: o dono da lista anterior deixa de valer.
             if (type == ScreenType.HUB || type == ScreenType.PREGAME || type == ScreenType.MARKET) {
                 lastOwners.clear()
+                reportCtx = null
             } else if (type == ScreenType.SQUAD) {
                 lastOwners.remove(ScreenType.CALENDAR)
             } else if (type == ScreenType.CALENDAR) {
@@ -1363,6 +1362,12 @@ class FramePipeline private constructor(private val ctx: Context) {
 
             val own = ex.ownerTeam
             val cur = asg.slot
+            if (type == ScreenType.REPORT) {
+                val rv = ex.teamCandidates.firstOrNull()
+                if (cur != null && rv != null) reportCtx = Triple(cur, rv, now)
+                else if (cur == null && ex.teamCandidates.isNotEmpty()) Diag.log("Análise do rival (${ex.teamCandidates.joinToString(" / ")}): ${asg.reason} — nada gravado")
+                else if (cur == null) Diag.log("Análise do rival sem cabeçalho e sem sessão provada — nada gravado")
+            }
             if (own != null && cur != null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                 lastOwners[type] = Triple(cur, own, now)
             }
@@ -1378,8 +1383,10 @@ class FramePipeline private constructor(private val ctx: Context) {
                 while (noSlot.size > 15) noSlot.removeAt(0)
             } else if (asgSlot != null && noSlot.isNotEmpty()) {
                 var late = 0
-                for ((e, at) in noSlot) if (now - at < 300000L) late += repo.apply(asgSlot, e, "ocr", at)
-                Diag.log("${noSlot.size} tela(s) lidas antes de reconhecer o slot → S$asgSlot (+$late campos)")
+                var used = 0
+                val ids = machine.identities(known)
+                for ((e, at) in noSlot) if (now - at < 300000L && ReportRoute.pendingFits(e, asgSlot, ids)) { late += repo.apply(asgSlot, e, "ocr", at); used++ }
+                Diag.log("${noSlot.size} tela(s) lidas antes de reconhecer o slot: $used confirmada(s) para S$asgSlot (+$late campos), ${noSlot.size - used} descartada(s) por não provar o rival/time")
                 noSlot.clear()
             }
             var changed = repo.apply(asg.slot, ex, "ocr", now)
@@ -1619,5 +1626,23 @@ object SigCompare {
         k == K.RIVAL_FORMATION -> (Formations.canonical(a) ?: a) != (Formations.canonical(b) ?: b)
         k == K.RIVAL_PLAN -> (Osm.style(a) ?: Txt.key(a)) != (Osm.style(b) ?: Txt.key(b))
         else -> Txt.key(a) != Txt.key(b)
+    }
+}
+
+/** Identidade da Análise do rival antes de gravar: página rolada só herda a identidade provada da Análise anterior do MESMO slot (≤10 min). */
+object ReportRoute {
+    /** Uma leitura guardada sem slot só pode ir para o slot cujo rival/time ela prova (nada de "primeiro slot reconhecido"). */
+    fun pendingFits(e: Extraction, slot: Int, ids: List<SlotIdentity>): Boolean = when (e.type) {
+        ScreenType.REPORT -> e.teamCandidates.isNotEmpty() && SlotMatcher.matchRival(e.teamCandidates, ids)?.slot == slot
+        ScreenType.PREGAME -> e.teamCandidates.isNotEmpty() && SlotMatcher.match(e.teamCandidates, e.roundRead, ids)?.slot == slot
+        ScreenType.SQUAD -> e.ownerTeam != null && (SlotMatcher.match(listOf(e.ownerTeam), null, ids)?.takeIf { it.conf >= 0.85 }?.slot == slot ||
+            SlotMatcher.matchRival(listOf(e.ownerTeam), ids)?.slot == slot)
+        else -> false
+    }
+
+    fun prepare(ex: Extraction, ocr: OcrResult, current: Int?, ctx: Triple<Int, String, Long>?, now: Long): Extraction {
+        if (ex.teamCandidates.isNotEmpty()) return ex
+        if (ctx != null && ctx.first == current && now - ctx.third < 600000L && Parsers.isAnalysis(ocr)) return ex.copy(teamCandidates = listOf(ctx.second))
+        return if (Parsers.isAnalysis(ocr)) ex else Extraction(ScreenType.REPORT, needsAi = true, note = "sem nome do rival")
     }
 }

@@ -16,7 +16,6 @@ object Parsers {
     private val RX_DATE_LOOSE = Regex("(\\d{2})-(\\d{2})-(\\d{2})")
     private val RX_TIME = Regex("^(\\d{1,2}):(\\d{2})$")
     private val RX_SCORE = Regex("^(\\d{1,2})\\s*[-–—]\\s*(\\d{1,2})$")
-    private val RX_FORMATION = Regex("([3-5]-\\d-\\d(?:-\\d)?)\\s*([A-Da-d])?")
     private val RX_BUBBLE = Regex("^(?:GR|GOL|G0L|DE[FI]|M[EÉé]D|MEI|ATA)?(\\d{2,3})(?:GR|GOL|DE[FI]|M[EÉé]D|MEI|ATA)?$", RegexOption.IGNORE_CASE)
     private val RX_BONUS = Regex("^\\+?(\\d{1,2})\\s*%$")
     // "+12" sem o "%" (separado pelo OCR) ou "+12%" com lixo do ícone em volta
@@ -354,11 +353,7 @@ object Parsers {
             if (ln.yc !in 0.12f..0.18f) continue
             val n = Txt.norm(ln.text)
             if (ln.xc in 0.55f..0.85f) {
-                val fm = RX_FORMATION.find(ln.text)
-                if (fm != null) {
-                    val variant = fm.groupValues[2].uppercase()
-                    f["x.formation"] = Reading(fm.groupValues[1] + if (variant.isNotEmpty()) " $variant" else "", 0.85)
-                }
+                Formations.readScreen(ln.text)?.let { f["x.formation"] = Reading(it, 0.85) }
             }
             Regex("posicao:?\\s*(\\d{1,2})").find(n)?.let { f["x.pos"] = Reading(it.groupValues[1], 0.85) }
             Regex("objetivo:?\\s*(\\d{1,2})").find(n)?.let { f["x.objective"] = Reading(it.groupValues[1], 0.8) }
@@ -633,10 +628,7 @@ object Parsers {
     fun tacticRead(o: OcrResult): JSONObject {
         val texts = o.lines.map { it.text.trim() }
         fun only(options: List<String>): String? = options.filter { opt -> texts.any { Txt.norm(it) == Txt.norm(opt) } }.singleOrNull()
-        val forms = texts.mapNotNull { t -> RX_FORMATION.find(t)?.let { m ->
-            val v = m.groupValues[2].uppercase()
-            Formations.canonical(m.groupValues[1] + if (v.isNotEmpty()) " $v" else "")
-        } }.distinct()
+        val forms = texts.mapNotNull { t -> Formations.readScreen(t) }.distinct()
         val j = JSONObject()
         forms.singleOrNull()?.let { j.put("formation", it) }
         only(Osm.STYLES)?.let { j.put("playStyle", it) }
@@ -698,8 +690,8 @@ object Parsers {
     fun tacticDiff(m: JSONObject, plan: JSONObject, referee: String?): List<String> {
         val out = ArrayList<String>()
         val wantF = Formations.canonical(plan.optString("formation"))
-        val gotF = m.optString("formation").takeIf { it.isNotBlank() }?.let { Formations.canonical(it) }
-        if (gotF != null && wantF != null && gotF != wantF) out.add("Formação $gotF — a gerada é $wantF")
+        val gotF = m.optString("formation").takeIf { it.isNotBlank() }?.let { Formations.readScreen(it) }
+        if (gotF != null && wantF != null && !Formations.sameRead(gotF, wantF)) out.add("Formação $gotF — a gerada é $wantF")
         val st = m.optString("playStyle").takeIf { it.isNotBlank() }?.let { Osm.style(it) }
         val wantSt = Osm.style(plan.optString("playStyle"))
         if (st != null && wantSt != null && st != wantSt) out.add("Estilo $st — a gerada é $wantSt")
@@ -730,12 +722,9 @@ object Parsers {
             val seen = options.filter { opt -> texts.any { Txt.norm(it) == Txt.norm(opt) } }
             return seen.singleOrNull()
         }
-        val forms = texts.mapNotNull { t -> RX_FORMATION.find(t)?.let { m ->
-            val v = m.groupValues[2].uppercase()
-            Formations.canonical(m.groupValues[1] + if (v.isNotEmpty()) " $v" else "")
-        } }.distinct()
+        val forms = texts.mapNotNull { t -> Formations.readScreen(t) }.distinct()
         val want = Formations.canonical(plan.optString("formation"))
-        if (forms.size == 1 && want != null && forms[0] != want) out.add("Formação ${forms[0]} — a gerada é $want")
+        if (forms.size == 1 && want != null && !Formations.sameRead(forms[0], want)) out.add("Formação ${forms[0]} — a gerada é $want")
         val st = only(Osm.STYLES)
         val wantSt = Osm.style(plan.optString("playStyle"))
         if (st != null && wantSt != null && st != wantSt) out.add("Estilo $st — a gerada é $wantSt")
@@ -765,11 +754,7 @@ object Parsers {
             val v = if (w.startsWith("agress")) "Agressivo" else if (w == "normal") "Normal" else w.replaceFirstChar { it.uppercase() }
             f[K.RIVAL_TACKLE] = Reading(v, 0.85)
         }
-        val fm = RX_FORMATION.find(leftRaw)
-        if (fm != null) {
-            val variant = fm.groupValues[2].uppercase()
-            f[K.RIVAL_FORMATION] = Reading(fm.groupValues[1] + (if (variant.isNotEmpty()) " $variant" else ""), 0.85)
-        }
+        Formations.readScreen(leftRaw)?.let { f[K.RIVAL_FORMATION] = Reading(it, 0.85) }
         if (leftNorm.contains("estagio")) {
             val no = Regex("nao\\s+(?:foram|estiveram|fizeram|estao)[^.]{0,25}estagio").containsMatchIn(leftNorm)
             f[K.RIVAL_CAMP] = Reading(if (no) "Não" else "Sim", 0.85)
@@ -796,11 +781,7 @@ object Parsers {
         // Direita, tela do campo: "Formação: 4-3-3 A" (mais confiável que a frase da nota).
         val head = right.firstOrNull { Txt.norm(it.text).startsWith("formacao") }
         if (head != null) {
-            val m = RX_FORMATION.find(head.text)
-            if (m != null) {
-                val variant = m.groupValues[2].uppercase()
-                f[K.RIVAL_FORMATION] = Reading(m.groupValues[1] + (if (variant.isNotEmpty()) " $variant" else ""), 0.9)
-            }
+            Formations.readScreen(head.text)?.let { f[K.RIVAL_FORMATION] = Reading(it, 0.9) }
         }
         // Direita, tela da tática: estilo no topo, depois Marcação e Fora-de-jogo com o valor logo abaixo.
         for (ln in right.filter { it.yc < 0.14f }) {
@@ -824,7 +805,19 @@ object Parsers {
             if (v == "sim") f[K.RIVAL_OFFSIDE] = Reading("Sim", 0.9)
             else if (v == "nao") f[K.RIVAL_OFFSIDE] = Reading("Não", 0.9)
         }
-        return Extraction(ScreenType.REPORT, fields = f, needsAi = f.size < 2)
+        return Extraction(ScreenType.REPORT, fields = f, needsAi = f.size < 2, teamCandidates = reportIdentity(o, f[K.RIVAL_NICK]?.value))
+    }
+
+    private val NOTE_WORDS = listOf("pelo que", "nivel do", "tenho a", "entradas", "estagio", "formacao", "secreto", "treino", "fora-de-jogo", "marcacao")
+
+    /** Identidade do rival no cabeçalho do analista: nome do time (1ª linha da esquerda, acima do apelido) e apelido. Vazio = página rolada sem cabeçalho. */
+    fun reportIdentity(o: OcrResult, nick: String?): List<String> {
+        val team = o.lines.filter { it.xc < 0.47f && it.yc < 0.45f }.minByOrNull { it.yc }?.text?.trim()
+            ?.takeIf { t ->
+                val n = Txt.norm(t)
+                t.length in 3..32 && NOTE_WORDS.none { n.contains(it) } && !Regex("\\[[^\\]]{1,4}\\]\\s*$").containsMatchIn(t)
+            }
+        return listOfNotNull(team, nick?.takeIf { Evidence.plausibleNick(it) })
     }
 
     /** Meu estádio: o nível de cada card é o número de ESTRELAS douradas (o texto "Nível N" mostra o próximo nível). */

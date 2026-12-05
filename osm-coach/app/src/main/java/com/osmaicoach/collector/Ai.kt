@@ -1120,7 +1120,8 @@ object AiPrompts {
         "jogador DEFINE a própria tática (setas, controles deslizantes, \"Define a tua tática\"); senão \"other\". " +
         "Se kind não for rival_report, devolva só {\"kind\": \"...\"}. " +
         "Para rival_report as chaves são: " +
-        "formation (ex.: \"4-4-2\" ou \"4-4-2 B\"), playStyle (estilo de jogo), marking (\"À zona\" ou \"Homem-a-homem\"), " +
+        "rivalTeam (nome do time ADVERSÁRIO escrito no topo da coluna da esquerda; \"NI\" se não aparecer), " +
+        "formation (ex.: \"4-4-2\", \"4-4-2 B\" ou \"6-3-1 A\"; só a letra A/B que estiver escrita, nunca invente), playStyle (estilo de jogo), marking (\"À zona\" ou \"Homem-a-homem\"), " +
         "offside (\"Sim\" ou \"Não\"), tackle (desarme: ex. \"Normal\" ou \"Agressivo\"), " +
         "secretTraining (\"Sim\" SOMENTE se houver um cadeado visível no relatório; caso contrário \"NI\"), " +
         "trainingCamp (\"Sim\"/\"Não\"/\"NI\"), rivalStrength (número), rivalValue (ex.: \"21,1M\" — mantenha a vírgula), " +
@@ -1142,7 +1143,9 @@ object AiPrompts {
 }
 
 object AiMapper {
-    private val rxFormation = Regex("^[3-5]-\\d-\\d(-\\d)?( ?[A-D])?$")
+    private val rxFormation = Regex("^[3-6]-\\d-\\d(-\\d)?( ?[A-D])?$")
+
+    fun cleanPublic(v: String?): String? = clean(v)
 
     private fun clean(v: String?): String? {
         if (v == null) return null
@@ -1163,7 +1166,8 @@ object AiMapper {
         val out = LinkedHashMap<String, Reading>()
         val c = 0.7
         clean(j.optString("formation"))?.takeIf { rxFormation.matches(it.uppercase()) }
-            ?.let { out[K.RIVAL_FORMATION] = Reading(it.uppercase(), c) }
+            ?.let { Formations.readScreen(it.uppercase()) }
+            ?.let { out[K.RIVAL_FORMATION] = Reading(it, c) }
         Osm.style(clean(j.optString("playStyle")))?.let { out[K.RIVAL_PLAN] = Reading(it, c) }
         Osm.marking(clean(j.optString("marking")))?.let { out[K.RIVAL_MARKING] = Reading(it, c) }
         yesNo(j.optString("offside"))?.let { out[K.RIVAL_OFFSIDE] = Reading(it, c) }
@@ -1290,6 +1294,8 @@ object Processor {
         }
     }
 
+    private fun clean(v: String?): String? = AiMapper.cleanPublic(v)
+
     private suspend fun readScreen(ctx: Context, repo: Repo, s: ScreenEntity): ReadResult {
         if (!AiClient.hasAnyKey(ctx)) return ReadResult("skipped", 0, "sem chave de IA (Ajustes › Inteligência artificial)")
         if (s.slotId == 0) return ReadResult("pending", 0, "aguardando identificação de slot")
@@ -1325,6 +1331,12 @@ object Processor {
             val (team, players) = AiMapper.squad(json)
             repo.apply(s.slotId, Extraction(ScreenType.SQUAD, players = players, ownerTeam = team), "ai", now)
         } else {
+            // a IA também só grava no slot do rival que ela leu (rival diferente do slot = descarta)
+            val rt = clean(json.optString("rivalTeam"))
+            if (rt != null) {
+                val ok = SlotMatcher.matchRival(listOf(rt), repo.knownIdentities())?.slot == s.slotId
+                if (!ok) return ReadResult("done", 0, "IA: o rival lido ($rt) não confere com o rival do S${s.slotId} — nada gravado")
+            }
             repo.apply(s.slotId, Extraction(ScreenType.REPORT, fields = AiMapper.report(json)), "ai", now)
         }
         if (changed > 0) {

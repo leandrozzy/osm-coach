@@ -82,6 +82,8 @@ class SlotStateMachine {
         return Assignment(null, 1.0, "central")
     }
 
+    fun identities(known: List<SlotIdentity>) = merged(known)
+
     private fun merged(known: List<SlotIdentity>): List<SlotIdentity> {
         val out = LinkedHashMap<Int, SlotIdentity>()
         for (k in known) out[k.slot] = k
@@ -147,6 +149,18 @@ class SlotStateMachine {
                 }
                 val c = current
                 return if (c != null) Assignment(c, 0.8, "herdado") else Assignment(null, 0.0, "sem slot")
+            }
+            ScreenType.REPORT -> {
+                // Análise do rival: o slot só vale se o rival lido (time/apelido do cabeçalho) é o rival de UM slot.
+                // Rival igual em dois slots, rival diferente do guardado ou página sem identificação: nada de herança.
+                if (teamCandidates.isEmpty()) return Assignment(null, 0.0, "análise sem identificação do rival")
+                val m = SlotMatcher.matchRival(teamCandidates, merged(known))
+                if (m != null) {
+                    current = m.slot
+                    awaitingEntry = false
+                    return Assignment(m.slot, 0.9, "análise do rival do slot")
+                }
+                return Assignment(null, 0.0, "análise: rival não confere com um único slot")
             }
             else -> {
                 val c = current

@@ -30,6 +30,34 @@ object Formations {
 
     fun seenList(): List<String> = seen.toList()
 
+    private val RX_SCREEN = Regex("(?<![\\d-])([3-6]-\\d-\\d(?:-\\d)?)(?![\\d-])(?:(?: ?)([A-D])(?![A-Za-zÀ-ÿ0-9])|([a-d])(?![A-Za-zÀ-ÿ0-9]))?")
+
+    /**
+     * Formação lida de TEXTO DE TELA (OCR ou IA), validada inteira: base do catálogo do OSM (soma 10, 24 formações,
+     * inclusive 6-3-1), letra só se foi realmente lida e existe para aquela base. Sem letra devolve só a base
+     * (nunca inventa A/B); letra inexistente ("4-3-3 C") = ambíguo = null; letra solta em base sem variantes é ignorada.
+     */
+    fun readScreen(text: String?): String? {
+        val t = text ?: return null
+        for (m in RX_SCREEN.findAll(t)) {
+            val base = m.groupValues[1]
+            if (lines(base).isEmpty() || base !in BASES) continue
+            val letter = (m.groupValues[2].ifEmpty { m.groupValues[3] }).uppercase()
+            val hasVariants = variants(base).any { it.contains(" ") }
+            if (!hasVariants || letter.isEmpty()) return base
+            val full = "$base $letter"
+            if (full in ALL) return full
+            return null
+        }
+        return null
+    }
+
+    /** O mesmo jogo? Leitura sem letra bate com qualquer variante da mesma base; com letra, só a mesma. */
+    fun sameRead(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return if (a.contains(" ") && b.contains(" ")) a == b else base(a) == base(b)
+    }
+
     /** "4-3-3b", "4-3-3 B", "433B" -> "4-3-3 B" (sem checar catálogo). */
     fun parse(s: String?): String? {
         val t = (s ?: "").trim()
