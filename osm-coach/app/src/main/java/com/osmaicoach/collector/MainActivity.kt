@@ -680,7 +680,7 @@ internal fun Hint(text: String, label: String = "como funciona") {
 
 /** Painel que abre e fecha pelo título (detalhes ficam guardados até o usuário querer ver). */
 @Composable
-internal fun Fold(icon: String, title: String, badge: String? = null, startOpen: Boolean = false, content: @Composable () -> Unit) {
+internal fun Fold(icon: String, title: String, badge: String? = null, startOpen: Boolean = false, iconContent: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     var open by rememberSaveable(title) { mutableStateOf(startOpen) }
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).osmPanel(),
@@ -692,7 +692,7 @@ internal fun Fold(icon: String, title: String, badge: String? = null, startOpen:
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { open = !open }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DsTile(icon, C.INFO, 40.dp)
+                if (iconContent != null) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { iconContent() } else DsTile(icon, C.INFO, 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (badge != null) {
@@ -3104,6 +3104,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
     val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 10 to "Classificação", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
     val tabs = order.map { names.getValue(it) }
     val tab = if (idle != null) 0 else tab
+    val ctxHdr = LocalContext.current
     val title = if (idle != null) "Slot $slot" else known(data.fields, K.TEAM) ?: known(data.fields, K.HUB_TITLE) ?: if (data.ready) "Slot $slot ainda não lido" else "carregando…"
     Column(Modifier.fillMaxSize()) {
         SlotBar(slot, TodayCache.last.slots.associate { it.slot to (if (it.compType == "Batalha") "Batalha" else it.title) }, onSlot)
@@ -3115,7 +3116,9 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
         ) {
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(DS.ELEVATED).border(1.dp, C.BORDER, RoundedCornerShape(16.dp)).clickable { onBack() }, contentAlignment = Alignment.Center) { Text("‹", fontSize = 28.sp, color = Color.White) }
             Spacer(Modifier.width(8.dp))
-            Crest(slot, 44.dp, if (idle != null) null else known(data.fields, K.TEAM))
+            val isBattle = idle == null && known(data.fields, K.COMP_TYPE)?.contains("atalha", true) == true
+            if (isBattle) BattleCrest(Settings.get(LocalContext.current, Battle.SETTING, Battle.DEFAULT_TEAM), 44)   // batalha: escudo da MINHA equipe (UZMITÃO), não o do clube lido
+            else Crest(slot, 44.dp, if (idle != null) null else known(data.fields, K.TEAM))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3123,6 +3126,17 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                 else Row(verticalAlignment = Alignment.CenterVertically) {
                     FlagBadge(Flags.isoFromCompetition(known(data.fields, K.COMPETITION)), data.leagueRich, null, 22.dp, 16.dp)
                     Text("Slot $slot • " + (known(data.fields, K.COMPETITION) ?: if (data.ready) "competição não lida" else ""), color = C.MUTED, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (idle == null) {   // etiqueta do MODO: batalha × copa × liga com regras × liga
+                    var hasRules by remember(slot) { mutableStateOf(false) }
+                    LaunchedEffect(slot, data.fields) { hasRules = runCatching { SlotRules.load(Repo(ctxHdr), slot) != null }.getOrDefault(false) }
+                    val (modeTxt, modeCol) = when {
+                        isBattle -> "⚔ BATALHA" to C.GOLD
+                        known(data.fields, K.COMP_TYPE) == "Copa" -> "🏆 COPA" to C.INFO
+                        hasRules -> "📜 LIGA COM REGRAS" to C.WARN
+                        else -> "🏟 LIGA" to C.OK
+                    }
+                    Box(Modifier.padding(top = 2.dp).clip(RoundedCornerShape(50)).background(modeCol.copy(alpha = 0.18f)).padding(horizontal = 8.dp, vertical = 1.dp)) { Text(modeTxt, color = modeCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold) }
                 }
                 if (idle == null) Text("vs " + (known(data.fields, K.RIVAL_TEAM) ?: "adversário não lido") + (known(data.fields, K.ROUND)?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }?.let { " • rodada $it" } ?: ""),
                     color = C.TEXT, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

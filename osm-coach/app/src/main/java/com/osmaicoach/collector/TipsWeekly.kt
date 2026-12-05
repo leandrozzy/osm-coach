@@ -95,6 +95,7 @@ object TipsWeekly {
     fun blocked(code: Int, body: String?): String? = when {
         code <= 0 -> "sem rede"
         code == 403 -> "acesso negado (HTTP 403); não contornado"
+        code == 401 -> "pede login (HTTP 401); não contornado"
         code == 429 -> "limite de acesso (HTTP 429); tentarei depois"
         code !in 200..299 -> "indisponível (HTTP $code)"
         body != null && Regex("captcha|verify you are human|/login\\?", RegexOption.IGNORE_CASE).containsMatchIn(body.take(4000)) -> "pede CAPTCHA/login; não contornado"
@@ -176,7 +177,7 @@ object TipsWeekly {
                 srcs[id] = Src(id, label, now, if (err == null) now else p?.ok, err, n) }
             data class Source(val id: String, val label: String, val url: (String) -> String, val parse: (String) -> List<Found>)
             val sources = listOf(
-                Source("oficial", "Suporte oficial do OSM", { q -> "https://support.onlinesoccermanager.com/api/v2/help_center/pt-br/articles/search.json?query=${enc(q)}" }, ::parseZendesk),
+                Source("oficial", "Suporte oficial do OSM", { q -> "https://support.onlinesoccermanager.com/api/v2/help_center/articles/search.json?locale=pt-br&query=${enc(q)}" }, ::parseZendesk),
                 Source("forum", "Fórum oficial", { q -> "https://forum.onlinesoccermanager.com/api/search?term=${enc(q)}&in=titlesposts" }, ::parseForum),
                 Source("reddit", "Reddit r/onlinesoccermanager", { q -> "https://www.reddit.com/r/onlinesoccermanager/search.json?q=${enc(q)}&restrict_sr=1&sort=new&limit=10" }, ::parseReddit)
             )

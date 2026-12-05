@@ -175,7 +175,7 @@ internal fun BattleCard(slot: Int, d: SlotData) {
         }.getOrNull()
     }
     val myTeamSetting = remember(slot) { Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM) }
-    Fold("⚔", "Central da batalha", st?.let { if (it.aggA != null) "${it.aggA}×${it.aggB}" else null }, startOpen = true) {
+    Fold("⚔", "Central da batalha", st?.let { if (it.aggA != null) "${it.aggA}×${it.aggB}" else null }, startOpen = true, iconContent = { BattleCrest(myTeamSetting, 40) }) {
         // Minha equipe (nome configurado + escudo) sempre visível, mesmo antes de achar o lado na tela lida
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             BattleCrest(myTeamSetting, 40)

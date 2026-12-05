@@ -176,7 +176,7 @@ internal fun DecisionCard(slot: Int) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (busy) "⏳ Consultando a IA…" else "🎯 Jogo decisivo: pedir ajustes à IA") }
             Text("Manda à IA o que o app leu do rival e do seu time + a tática montada. Ela só sugere: nada é aplicado nem gasta BC.", color = C.MUTED, fontSize = 11.5.sp)
         }
-        dec?.let { r -> DecisiveDialog(slot, r, onCopy = { clip.setText(androidx.compose.ui.text.AnnotatedString(r.copyText())) }, onClose = { dec = null }) }
+        dec?.let { r -> DecisiveDialog(slot, r, onCopy = { clip.setText(androidx.compose.ui.text.AnnotatedString(r.copyText())) }, onClose = { dec = null }, onApply = { Decisive.applyToPlan(ctx, r) }) }
         if (v.table != null) {
             Text(if (full) "Ocultar detalhes" else "Ver detalhes (tática completa, previsão, Plano B)", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { full = !full })
             if (full) for (d in TacticDecision.detailLines(v)) Text(d, color = C.MUTED, fontSize = 12.5.sp)
@@ -191,8 +191,10 @@ internal fun DecisionCard(slot: Int) {
 
 /** Janela do "Jogo decisivo": cartões no mesmo estilo da Tática (escudos, veredito, mudanças atual → sugerido, risco). */
 @Composable
-internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, onClose: () -> Unit) {
+internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, onClose: () -> Unit, onApply: suspend () -> String) {
     val ctx = LocalContext.current
+    val sc = androidx.compose.runtime.rememberCoroutineScope()
+    var applyMsg by remember { mutableStateOf<String?>(null) }
     val my = remember(slot) { runCatching { kotlinx.coroutines.runBlocking { Repo(ctx).fieldMap(slot)[K.TEAM]?.value } }.getOrNull() }
     val col = when (r.kind) { Decisive.Kind.MANTENHA -> C.OK; Decisive.Kind.AJUSTE -> C.GOLD; Decisive.Kind.FALTA -> C.INFO; else -> C.BAD }
     val icon = when (r.kind) { Decisive.Kind.MANTENHA -> "✅"; Decisive.Kind.AJUSTE -> "🛠"; Decisive.Kind.FALTA -> "📖"; Decisive.Kind.ANTIGA -> "⏳"; else -> "⚠" }
@@ -232,7 +234,9 @@ internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, o
                         Text("O QUE FALTA", color = C.INFO, fontSize = 11.5.sp, fontWeight = FontWeight.Bold); Text(it, color = C.TEXT, fontSize = 13.sp)
                     }
                 }
-                Text(if (r.ok) "Segunda opinião${r.by?.let { " ($it)" } ?: ""}: confira e mude no OSM à mão. O app não alterou nada e não gastou BC." else "Nada foi aplicado.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+                Text(if (r.ok) "Segunda opinião${r.by?.let { " ($it)" } ?: ""}: nada muda sozinho. Toque em Usar no app para o app passar a recomendar isso; no OSM você muda à mão. Sem BC." else "Nada foi aplicado.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+                applyMsg?.let { Text(it, color = C.OK, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
+                if (r.kind == Decisive.Kind.AJUSTE && applyMsg == null) androidx.compose.material3.Button(onClick = { sc.launch { applyMsg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { onApply() }.getOrElse { "Não consegui aplicar: ${it.message}" } } } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("✅ Usar no app (você muda no OSM)") }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
                     if (r.ok) androidx.compose.material3.TextButton(onClick = onCopy) { Text("Copiar") }
                     androidx.compose.material3.TextButton(onClick = onClose) { Text("Fechar") }

@@ -171,6 +171,36 @@ object Decisive {
         Diag.log("Jogo decisivo S$slot: ${res.kind.name} (${res.headline}) • IA ${res.by ?: "?"}")
     }
 
+    /**
+     * "Usar no app": grava os ajustes VALIDADOS no plano `tactic` do app (a tática que o app recomenda), guardando o valor anterior em `decisive.prev`.
+     * Só se o plano ainda é o da consulta (valor atual de cada campo igual ao mostrado). NÃO mexe no OSM (você muda lá à mão), não gasta BC e não vira
+     * aprendizado: só vale como "jogada" se a leitura do OSM confirmar. Formação não é trocada (a escalação do plano não é recalculada): fica como aviso.
+     */
+    suspend fun applyToPlan(ctx: Context, r: Result): String {
+        if (r.kind != Kind.AJUSTE || r.changes.isEmpty()) return "Nada a aplicar."
+        val repo = Repo(ctx)
+        val f = repo.fieldMap(r.slot)
+        val plan = planFor(repo, r.slot, f) ?: return "A tática deste jogo mudou: peça o Jogo decisivo de novo."
+        val byLabel = FIELDS.values.associate { it.second to it.first }
+        val prev = JSONObject(); val done = ArrayList<String>(); var skipped: String? = null
+        for (c in r.changes) {
+            val pk = byLabel[c.campo] ?: continue
+            val cur = plan.opt(pk)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "NI"
+            if (Txt.norm(cur) != Txt.norm(c.atual)) return "A tática do app mudou desde a consulta (${c.campo}: agora $cur). Peça de novo."
+            if (pk == "formation") { skipped = "Formação não foi trocada no app (a escalação não é recalculada): mude no OSM se concordar."; continue }
+            prev.put(pk, plan.opt(pk) ?: JSONObject.NULL)
+            val num = c.sugerido.trim().toIntOrNull()
+            if (plan.opt(pk) is Number && num != null) plan.put(pk, num) else plan.put(pk, c.sugerido)
+            done.add("${c.campo}: ${c.atual} → ${c.sugerido}")
+        }
+        if (done.isEmpty()) return skipped ?: "Nada a aplicar."
+        plan.put("decisive", JSONObject().put("at", System.currentTimeMillis()).put("by", r.by ?: JSONObject.NULL).put("prev", prev).put("fields", JSONArray(done)))
+        repo.dao.putPlan(PlanEntity(r.slot, "tactic", plan.toString(), System.currentTimeMillis()))
+        UiBus.bump()
+        Diag.log("Jogo decisivo S${r.slot}: aplicado no app (${done.joinToString("; ")})")
+        return "Aplicado no app: " + done.joinToString("; ") + ". Agora mude no OSM à mão." + (skipped?.let { " $it" } ?: "")
+    }
+
     fun history(j: String?): List<String> = runCatching {
         val a = JSONArray(j ?: return emptyList())
         (0 until a.length()).map { a.getJSONObject(it) }.map { e ->
