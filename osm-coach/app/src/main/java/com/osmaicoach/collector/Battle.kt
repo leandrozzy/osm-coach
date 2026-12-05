@@ -11,6 +11,7 @@ import kotlin.math.abs
  */
 object Battle {
     const val DEFAULT_TEAM = "uzMitaofc"
+    val DEFAULT_NAMES = listOf("uzMitaofc", "leandrozzy")
     const val SETTING = "battle_team"
 
     data class Row(val side: Char, val name: String, val games: Int, val pts: Int)
@@ -83,10 +84,14 @@ object Battle {
     }
 
     /** Qual lado sou eu. Igualdade de chave vence; senão similaridade ≥0,85; se os dois lados qualificam igual, é ambíguo (null: não adivinha). */
+    /** Nomes da minha equipe: o digitado em Ajustes (aceita vários separados por vírgula) + os padrões (uzMitaofc e o nome do treinador leandrozzy, que aparece como equipe em algumas batalhas). */
+    fun myNames(myTeam: String): List<String> =
+        (myTeam.split(',', ';', '|', '/') + DEFAULT_NAMES).map { Txt.key(it) }.filter { it.length >= 3 }.distinct()
+
     fun mySide(myTeam: String, left: String, right: String): Char? {
-        val m = Txt.key(myTeam)
-        if (m.length < 3) return null
-        fun score(n: String): Double { val k = Txt.key(n); return if (k == m) 1.0 else Txt.sim(k, m).takeIf { it >= 0.85 } ?: 0.0 }
+        val names = myNames(myTeam)
+        if (names.isEmpty()) return null
+        fun score(n: String): Double { val k = Txt.key(n); return names.maxOf { m -> if (k == m) 1.0 else Txt.sim(k, m).takeIf { it >= 0.85 } ?: 0.0 } }
         val l = score(left); val r = score(right)
         return when { l == 0.0 && r == 0.0 -> null; l > r -> 'L'; r > l -> 'R'; else -> null }
     }
@@ -174,7 +179,7 @@ object Battle {
                 ca = sa; cb = sb; src = "soma das linhas lidas (podem estar incompletas)"
             }
         }
-        val mine = b.optString("mine").takeIf { it == "A" || it == "B" }
+        val mine = b.optString("mine").takeIf { it == "A" || it == "B" } ?: mySide(myNick, b.optString("A"), b.optString("B"))?.let { if (it == 'L') "A" else "B" }   // sem lado gravado: acha pelo nome (leandrozzy/uzMitaofc/Ajustes)
         var myRow: Row? = null
         if (last != null && mine != null) {
             val cr = b.optJSONObject("rows")?.optJSONObject(last.toString())

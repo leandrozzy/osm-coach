@@ -147,7 +147,7 @@ object Director {
             SlotRules.promptExtra(r, SlotRules.gather(repo, slot, r, f, System.currentTimeMillis())).takeIf { it.isNotBlank() }?.let { ctx.put("situacao_nas_regras", it) }
         }
         if (mustWin(f)) {
-            ctx.put("batalha", "SIM: só a VITÓRIA conta (empate quase não ajuda). Busque vencer: mais gente na frente e mentalidade mais ofensiva, sem se expor a ponto de perder.")
+            ctx.put("batalha", "Batalha de grupos: a regra de pontuação e os jogos pendentes dos demais NÃO foram lidos pelo app; não presuma que só a vitória serve (vencer é só preferência).")
         }
         if (SecretTraining.on(f)) {
             ctx.put(

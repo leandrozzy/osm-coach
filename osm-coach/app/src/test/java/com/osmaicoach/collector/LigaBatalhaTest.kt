@@ -189,8 +189,8 @@ class LigaBatalhaTest {
 
     @Test fun ambiguousOrUnknownNameDoesNotGuess() {
         assertNull(Battle.mySide("uzMitaofc", "uzMitaofc A", "uzMitaofc B"))
-        assertNull(Battle.mySide("outro", "uzMitaofc", "IRON WOLVES FC"))
-        assertNull(Battle.mySide("", "uzMitaofc", "IRON WOLVES FC"))
+        assertNull(Battle.mySide("outro", "Alfa FC", "IRON WOLVES FC"))
+        assertNull(Battle.mySide("", "Alfa FC", "IRON WOLVES FC"))
     }
 
     @Test fun aggregateNeverDecreasesAcrossRoundsAndBattlesAreIsolated() {

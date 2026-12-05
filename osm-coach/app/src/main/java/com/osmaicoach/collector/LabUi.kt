@@ -2,6 +2,8 @@ package com.osmaicoach.collector
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -174,23 +176,67 @@ internal fun DecisionCard(slot: Int) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (busy) "⏳ Consultando a IA…" else "🎯 Jogo decisivo: pedir ajustes à IA") }
             Text("Manda à IA o que o app leu do rival e do seu time + a tática montada. Ela só sugere: nada é aplicado nem gasta BC.", color = C.MUTED, fontSize = 11.5.sp)
         }
-        dec?.let { r ->
-            androidx.compose.material3.AlertDialog(onDismissRequest = { dec = null },
-                title = { Text("🎯 Jogo decisivo") },
-                text = { Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    Text(if (r.ok) r.text else r.note ?: "Sem resposta", fontSize = 14.sp)
-                    if (r.ok) r.note?.let { Text(it, color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp)) }
-                    if (r.ok) Text("Sugestão da IA: confira e mude no OSM à mão. O app não alterou nada.", color = C.GOLD, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp))
-                } },
-                confirmButton = { androidx.compose.material3.TextButton(onClick = { dec = null }) { Text("Fechar") } },
-                dismissButton = if (r.ok) ({ androidx.compose.material3.TextButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(r.text)) }) { Text("Copiar") } }) else null)
-        }
+        dec?.let { r -> DecisiveDialog(slot, r, onCopy = { clip.setText(androidx.compose.ui.text.AnnotatedString(r.copyText())) }, onClose = { dec = null }) }
         if (v.table != null) {
             Text(if (full) "Ocultar detalhes" else "Ver detalhes (tática completa, previsão, Plano B)", color = C.INFO, modifier = Modifier.padding(top = 6.dp).clickable { full = !full })
             if (full) for (d in TacticDecision.detailLines(v)) Text(d, color = C.MUTED, fontSize = 12.5.sp)
             if (full) v.tableNote?.let { Text(it, color = C.GOLD, fontSize = 11.5.sp) }
             if (full) for (r in v.table) Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(r.label, color = C.MUTED, fontSize = 13.sp); Text(r.value, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+
+/** Janela do "Jogo decisivo": cartões no mesmo estilo da Tática (escudos, veredito, mudanças atual → sugerido, risco). */
+@Composable
+internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val my = remember(slot) { runCatching { kotlinx.coroutines.runBlocking { Repo(ctx).fieldMap(slot)[K.TEAM]?.value } }.getOrNull() }
+    val col = when (r.kind) { Decisive.Kind.MANTENHA -> C.OK; Decisive.Kind.AJUSTE -> C.GOLD; Decisive.Kind.FALTA -> C.INFO; else -> C.BAD }
+    val icon = when (r.kind) { Decisive.Kind.MANTENHA -> "✅"; Decisive.Kind.AJUSTE -> "🛠"; Decisive.Kind.FALTA -> "📖"; Decisive.Kind.ANTIGA -> "⏳"; else -> "⚠" }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+        androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp), color = C.SURFACE, border = androidx.compose.foundation.BorderStroke(1.dp, col.copy(alpha = 0.6f))) {
+            Column(Modifier.padding(18.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Text("🎯 JOGO DECISIVO", color = C.PRIMARY, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                        Crest(slot, 56.dp, my); Text(my ?: "Meu time", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    Text("VS", color = C.MUTED, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                        TeamCrest(r.rival, 56.dp); Text(r.rival ?: "Rival", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                Text("$icon ${r.headline}", color = col, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                r.reason?.let { Text(it, color = C.MUTED, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
+                for (c in r.changes) {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(C.SURFACE2).padding(12.dp)) {
+                        Text(c.campo.uppercase(), color = C.MUTED, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(c.atual, color = C.MUTED, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("  →  ", color = C.MUTED, fontSize = 15.sp)
+                            Text(c.sugerido, color = C.GOLD, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text(c.motivo, color = C.TEXT, fontSize = 12.5.sp)
+                    }
+                }
+                r.risk?.let {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(C.BAD.copy(alpha = 0.12f)).padding(12.dp)) {
+                        Text("⚠ RISCO", color = C.BAD, fontSize = 11.5.sp, fontWeight = FontWeight.Bold); Text(it, color = C.TEXT, fontSize = 12.5.sp)
+                    }
+                }
+                r.missing?.let {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(C.INFO.copy(alpha = 0.12f)).padding(12.dp)) {
+                        Text("O QUE FALTA", color = C.INFO, fontSize = 11.5.sp, fontWeight = FontWeight.Bold); Text(it, color = C.TEXT, fontSize = 13.sp)
+                    }
+                }
+                Text(if (r.ok) "Segunda opinião${r.by?.let { " ($it)" } ?: ""}: confira e mude no OSM à mão. O app não alterou nada e não gastou BC." else "Nada foi aplicado.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+                    if (r.ok) androidx.compose.material3.TextButton(onClick = onCopy) { Text("Copiar") }
+                    androidx.compose.material3.TextButton(onClick = onClose) { Text("Fechar") }
+                }
             }
         }
     }

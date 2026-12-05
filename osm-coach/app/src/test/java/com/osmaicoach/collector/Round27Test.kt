@@ -16,4 +16,11 @@ class Round27Test {
         assertEquals("UzMitaofc", r[0].left); assertEquals("IRAN Silent Killers", r[0].right)
         assertEquals('L', Battle.mySide("uzMitaofc", r[0].left, r[0].right))
     }
+
+    @Test fun myNameCanBeTheManagerNickAndSeveralNames() {
+        assertEquals('R', Battle.mySide("uzMitaofc", "Vllaznia Shkoder", "leandrozzy"))
+        assertEquals('L', Battle.mySide("Meu Clube, outro", "Meu Clube", "Vllaznia Shkoder"))
+        val j = Battle.store(null, Battle.Parsed("Vllaznia Shkoder", "leandrozzy", 3, 0, 9, emptyList()), 9, "uzMitaofc", 1L)
+        assertEquals("B", Battle.state(j, null, "uzMitaofc")!!.mine)
+    }
 }

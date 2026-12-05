@@ -1,61 +1,182 @@
 package com.osmaicoach.collector
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * "Jogo decisivo": manda à IA (a que o usuário já configurou) tudo que o app LEU do rival e do meu time + a tática montada pelo app
- * e devolve sugestões de ajuste em texto. NUNCA aplica nada, não grava tática e não gasta BC; o usuário decide e muda no OSM.
+ * "Jogo decisivo": segunda opinião da IA sobre a tática JÁ montada pelo app para ESTE jogo.
+ * - snapshot da partida (rival + tática-base do MESMO jogo); sem tática-base do jogo: não consulta, diz o que falta;
+ * - a IA devolve JSON (veredito + até 2 ajustes por campo); o app monta "atual → sugerido" com a SUA tática-base e valida cada campo
+ *   (catálogo do OSM, 0–100 inteiros, desarme do árbitro, formação que o elenco monta, sem BC);
+ * - resposta inválida/antiga NUNCA vira recomendação nem mostra texto bruto; só metadados sanitizados vão ao registro;
+ * - nada é aplicado no OSM nem entra no aprendizado (sugestão ≠ tática jogada com resultado).
  */
 object Decisive {
-    data class Result(val ok: Boolean, val text: String, val note: String? = null)
+    enum class Kind { MANTENHA, AJUSTE, FALTA, INVALIDA, ANTIGA, ERRO }
+    data class Change(val campo: String, val atual: String, val sugerido: String, val motivo: String)
+    data class Result(
+        val kind: Kind, val headline: String, val changes: List<Change> = emptyList(), val reason: String? = null, val risk: String? = null,
+        val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0
+    ) {
+        val ok get() = kind == Kind.MANTENHA || kind == Kind.AJUSTE
+        fun copyText(): String = buildString {
+            append(headline); reason?.let { append("\n").append(it) }
+            for (c in changes) append("\n• ${c.campo}: ${c.atual} → ${c.sugerido} — ${c.motivo}")
+            risk?.let { append("\nRisco: ").append(it) }; missing?.let { append("\nFalta: ").append(it) }
+        }
+    }
+
+    private val inFlight = ConcurrentHashMap.newKeySet<Int>()
+    private val BC_RX = Regex("boss ?coin|\\bbc\\b|amistoso|est[aá]gio|treino secreto|olheiro|venda instant|comprar|gastar", RegexOption.IGNORE_CASE)
+
+    /** Campos que a IA pode ajustar → (chave no plano, rótulo do OSM). */
+    private val FIELDS = linkedMapOf(
+        "formacao" to ("formation" to "Formação"), "estilo_de_jogo" to ("playStyle" to "Estilo de jogo"), "pressao" to ("pressure" to "Pressão"),
+        "estilo" to ("mentality" to "Estilo"), "temporizacao" to ("tempo" to "Temporização"), "marcacao" to ("marking" to "Marcação"),
+        "fora_de_jogo" to ("offside" to "Fora-de-jogo"), "desarme" to ("tackle" to "Desarme"), "atacantes" to ("advAttack" to "Atacantes"),
+        "meias" to ("advMid" to "Meias"), "defesas" to ("advDef" to "Defesas")
+    )
+
+    /** Só o que decide o jogo; sem idades, mercado, nicks de terceiros, outros slots ou identificadores. */
+    fun slim(ctx: JSONObject): JSONObject {
+        val o = JSONObject()
+        for (k in listOf("regras_especiais_da_liga", "situacao_nas_regras", "batalha", "treino_secreto_rival", "elenco_rival_lido")) if (ctx.has(k)) o.put(k, ctx.get(k))
+        ctx.optJSONObject("campos")?.let { c ->
+            val f = JSONObject()
+            for (k in c.keys()) { val kl = k.lowercase(); if (listOf("nick", "login", "account", "email", "token", "user").any { kl.contains(it) }) continue; f.put(k, c.get(k)) }
+            o.put("campos", f)
+        }
+        ctx.optJSONArray("meu_elenco")?.let { a ->
+            val out = JSONArray()
+            for (i in 0 until a.length()) { val p = a.getJSONObject(i); out.put(JSONObject().put("nome", p.opt("nome")).put("pos", p.opt("pos")).put("forca", p.opt("forca")).put("treinando", p.opt("treinando"))) }
+            o.put("meu_elenco", out)
+        }
+        return o
+    }
 
     fun prompt(context: JSONObject, plan: JSONObject?, allowedTackles: List<String>, refereeNow: String?): String =
-        "Você é o diretor técnico do OSM 26 (Online Soccer Manager). Este é um JOGO DECISIVO: o usuário não pode perder. " +
-            "Use SOMENTE os dados abaixo (\"NI\" = desconhecido: não presuma nada). Analise o rival e o meu time e a TÁTICA JÁ MONTADA pelo app " +
-            "e diga em português do Brasil, curto (máx. 10 linhas), o que ajustar para aumentar a chance de VENCER. " +
-            "Formato: 1) Veredito em 1 linha (manter a tática ou ajustar); 2) até 5 ajustes no formato \"campo: valor atual → valor sugerido — motivo\"; " +
-            "3) 1 risco principal e como reduzi-lo. " +
-            "Regras: nomes EXATOS do OSM — formações ${Formations.ALL}; estilo de jogo ${Osm.STYLES}; marcação ${Osm.MARKING}; desarme ${Osm.TACKLES}; " +
-            "os 3 sliders são Pressão, Estilo e Temporização (números de 0 a 100). " +
-            "Desarme só entre $allowedTackles (árbitro ${refereeNow ?: "não lido"}: azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja/vermelho Cuidadoso). " +
-            "NUNCA sugira nada que gaste Boss Coins (amistoso, estágio, treino secreto, olheiro, venda instantânea). " +
-            "Só sugira jogadores/posições que existem em meu_elenco. Não invente número, lesão, cartão nem resultado. Se faltar dado para decidir, diga o que falta ler. " +
-            "Não repita a tática inteira: só o que muda.\n\n" +
-            "TÁTICA MONTADA PELO APP: ${plan?.toString() ?: "NI (ainda não gerada)"}\n\nDADOS LIDOS: $context"
+        "Você é o diretor técnico do OSM 26 (Online Soccer Manager). JOGO DECISIVO: o usuário não pode perder. Dê uma SEGUNDA OPINIÃO sobre a tática já montada, " +
+            "usando SOMENTE os dados abaixo (\"NI\" = desconhecido). Responda APENAS um JSON, sem texto fora dele, neste formato: " +
+            "{\"veredito\":\"MANTER\" ou \"AJUSTAR\",\"motivo_geral\":\"1 frase ancorada nos dados lidos\",\"ajustes\":[{\"campo\":\"<um de ${FIELDS.keys.joinToString("|")}>\",\"valor\":<novo valor>,\"motivo\":\"1 frase com o dado lido\"}],\"risco\":\"1 frase\"}. " +
+            "No máximo 2 ajustes (só os que realmente aumentam a chance de vencer; se a tática já é boa, MANTER com ajustes vazio). Não repita o valor atual. " +
+            "Valores EXATOS: formacao ${Formations.ALL}; estilo_de_jogo ${Osm.STYLES}; marcacao ${Osm.MARKING}; desarme ${Osm.TACKLES}; fora_de_jogo \"Sim\"/\"Não\"; " +
+            "atacantes ${Osm.ATTACK}; meias ${Osm.MIDFIELD}; defesas ${Osm.DEFENSE}; pressao, estilo e temporizacao são INTEIROS de 0 a 100 (os 3 sliders do OSM: Pressão, Estilo, Temporização). " +
+            "Desarme só entre $allowedTackles (árbitro ${refereeNow ?: "não lido"}). NUNCA sugira nada que gaste Boss Coins. " +
+            "Só use jogadores/posições de meu_elenco. Não invente número, lesão, cartão, resultado nem porcentagem de vitória.\n\n" +
+            "TÁTICA MONTADA PELO APP PARA ESTE JOGO: ${plan?.let { JSONObject().apply { for ((_, v) in FIELDS) put(v.first, it.opt(v.first)) } } ?: "NI"}\n\nDADOS LIDOS: $context"
 
-    /** Guarda o pedido (plano "decisive" do slot, últimos 12) e registra no log: entra no diagnóstico (Export lê todos os planos) e no relatório do motor. */
-    private suspend fun record(repo: Repo, slot: Int, f: Map<String, StoredField>, plan: JSONObject?, text: String, by: String?) {
-        val old = repo.dao.plan(slot, "decisive")?.json?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: org.json.JSONArray()
-        val e = JSONObject().put("at", System.currentTimeMillis()).put("rival", f[K.RIVAL_TEAM]?.value ?: "").put("round", f[K.ROUND_DONE]?.value ?: "")
-            .put("ai", by ?: "").put("plan", plan?.let { JSONObject().put("formation", it.optString("formation")).put("playStyle", it.optString("playStyle")).put("tackle", it.optString("tackle")) } ?: JSONObject.NULL)
-            .put("resposta", text.take(4000))
-        val out = org.json.JSONArray(); val all = (0 until old.length()).map { old.getJSONObject(it) } + e
-        all.takeLast(12).forEach { out.put(it) }
+    private fun key(s: String?) = Txt.key(s ?: "")
+
+    private suspend fun planFor(repo: Repo, slot: Int, f: Map<String, StoredField>): JSONObject? {
+        val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val rival = f[K.RIVAL_TEAM]?.value
+        if (rival != null && key(plan.optString("rival")) != key(rival)) return null      // plano do rival anterior não vale
+        val at = f[K.MATCH_AT]?.value?.toLongOrNull(); val pat = plan.optLong("matchAt", 0L)
+        if (at != null && pat > 0 && kotlin.math.abs(at - pat) > 3 * 3600_000L) return null // horário do jogo diferente: outro jogo
+        return plan
+    }
+
+    private fun int100(v: Any?): Int? = when (v) {
+        is Int -> v; is Long -> v.toInt()
+        is Double -> v.takeIf { it == Math.floor(it) }?.toInt()
+        is String -> v.trim().toIntOrNull()
+        else -> null
+    }?.takeIf { it in 0..100 }
+
+    /** Valida um ajuste; devolve o valor canônico ou null. */
+    fun validValue(campo: String, v: Any?, allowedTackles: List<String>, playable: (String) -> Boolean): String? {
+        val s = (v as? String)?.trim()
+        fun exact(list: List<String>) = s?.let { x -> list.firstOrNull { Txt.norm(it) == Txt.norm(x) } }
+        return when (campo) {
+            "formacao" -> Formations.canonical(s)?.takeIf { Formations.base(it) in Formations.BASES }?.takeIf { f -> playable(Formations.base(f)) }
+            "estilo_de_jogo" -> exact(Osm.STYLES)
+            "marcacao" -> exact(Osm.MARKING)
+            "desarme" -> exact(Osm.TACKLES)?.takeIf { it in allowedTackles }
+            "fora_de_jogo" -> exact(listOf("Sim", "Não"))
+            "atacantes" -> exact(Osm.ATTACK); "meias" -> exact(Osm.MIDFIELD); "defesas" -> exact(Osm.DEFENSE)
+            "pressao", "estilo", "temporizacao" -> int100(v)?.toString()
+            else -> null
+        }
+    }
+
+    /** Valida a resposta contra a tática-base. Puro (testável): `squadOk` diz se a formação é montável. */
+    fun evaluate(raw: String?, plan: JSONObject, allowedTackles: List<String>, rival: String?, slot: Int, by: String?, validate: (String, Any?) -> String?): Result {
+        val j = AiClient.parseJson(raw) ?: return Result(Kind.INVALIDA, "A IA não respondeu no formato esperado", rival = rival, by = by, slot = slot, reason = "Nada foi aplicado nem guardado como recomendação.")
+        val ver = Txt.norm(j.optString("veredito"))
+        if (ver != "manter" && ver != "ajustar") return Result(Kind.INVALIDA, "Resposta da IA sem veredito válido", rival = rival, by = by, slot = slot, reason = "Nada foi aplicado.")
+        val reason = j.optString("motivo_geral").trim().takeIf { it.isNotBlank() }?.take(220)
+        val risk = j.optString("risco").trim().takeIf { it.isNotBlank() }?.take(220)
+        if (listOfNotNull(reason, risk).any { BC_RX.containsMatchIn(it) }) return Result(Kind.INVALIDA, "A IA sugeriu algo que gasta Boss Coins: descartado", rival = rival, by = by, slot = slot)
+        val arr = j.optJSONArray("ajustes") ?: JSONArray()
+        if (arr.length() > 2) return Result(Kind.INVALIDA, "A IA devolveu ajustes demais (máximo 2): descartado", rival = rival, by = by, slot = slot)
+        val changes = ArrayList<Change>()
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: return Result(Kind.INVALIDA, "Ajuste ${i + 1} em formato inválido", rival = rival, by = by, slot = slot)
+            val campo = a.optString("campo").trim().lowercase()
+            val (pk, label) = FIELDS[campo] ?: return Result(Kind.INVALIDA, "Campo desconhecido no ajuste ${i + 1}", rival = rival, by = by, slot = slot)
+            val novo = validate(campo, a.opt("valor")) ?: return Result(Kind.INVALIDA, "Valor inválido para $label (fora do catálogo, da faixa 0–100, do árbitro ou do elenco)", rival = rival, by = by, slot = slot)
+            val motivo = a.optString("motivo").trim().take(200)
+            if (motivo.isBlank() || BC_RX.containsMatchIn(motivo)) return Result(Kind.INVALIDA, "Ajuste de $label sem motivo válido", rival = rival, by = by, slot = slot)
+            val atual = plan.opt(pk)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "NI"
+            if (Txt.norm(atual) == Txt.norm(novo)) continue          // não muda nada
+            if (changes.any { it.campo == label }) continue
+            changes.add(Change(label, atual, novo, motivo))
+        }
+        return if (ver == "manter" || changes.isEmpty()) Result(Kind.MANTENHA, "Mantenha a tática montada", reason = reason, risk = risk, rival = rival, by = by, slot = slot)
+        else Result(Kind.AJUSTE, "Ajuste ${changes.size} ${if (changes.size == 1) "ponto" else "pontos"}", changes, reason, risk, rival = rival, by = by, slot = slot)
+    }
+
+    suspend fun ask(ctx: Context, slot: Int): Result {
+        if (!AiClient.hasAnyKey(ctx)) return Result(Kind.FALTA, "Falta configurar a IA", missing = "Coloque uma chave de IA em Ajustes → IA.", slot = slot)
+        if (!inFlight.add(slot)) return Result(Kind.FALTA, "Já tem uma consulta em andamento neste slot", missing = "Aguarde a resposta.", slot = slot)
+        try {
+            val repo = Repo(ctx)
+            val f = repo.fieldMap(slot)
+            val rival = f[K.RIVAL_TEAM]?.value?.takeIf { FieldMerge.known(it) }
+            if (rival == null) return Result(Kind.FALTA, "Falta ler o rival", missing = "Abra o Pré-jogo (ou a Análise do rival) deste slot no OSM.", slot = slot)
+            val plan = planFor(repo, slot, f)
+                ?: return Result(Kind.FALTA, "Falta a tática deste jogo", rival = rival, slot = slot, missing = "O app ainda não gerou a tática para $rival. Toque em ⚡ Gerar tática e depois peça a segunda opinião.")
+            val referee = Director.refereeNow(f)
+            val allowed = Osm.allowedTackles(referee)
+            val mid = PlayedTactic.matchId(slot, f)
+            val p = prompt(slim(Director.context(repo, slot)), plan, allowed, referee)
+            val r = runCatching { AiClient.ask(ctx, p, null, 90000L) }.getOrNull()
+            if (r == null || !r.ok || r.text.isNullOrBlank()) return Result(Kind.ERRO, "A IA não respondeu", rival = rival, slot = slot, reason = "Sem resposta agora (limite, rede ou tempo). A tática montada não mudou.")
+            // revalida: a partida/tática mudou enquanto a IA respondia?
+            val f2 = repo.fieldMap(slot)
+            val plan2 = planFor(repo, slot, f2)
+            if (PlayedTactic.matchId(slot, f2) != mid || plan2?.optString("formation") != plan.optString("formation") || plan2?.optLong("matchAt") != plan.optLong("matchAt"))
+                return Result(Kind.ANTIGA, "A resposta chegou depois de o jogo ou a tática mudar", rival = rival, slot = slot, reason = "Descartada: peça de novo para o jogo atual.")
+            val mine = repo.dao.playersOf(slot).filter { it.owner == "MY" }
+            val res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }
+            runCatching { record(repo, slot, mid, rival, res, r.text.length) }
+            return res
+        } finally { inFlight.remove(slot) }
+    }
+
+    /** Registro (plano "decisive", últimos 12): só recomendação VALIDADA entra com texto; inválida/antiga = metadados sanitizados. Não alimenta o aprendizado. */
+    private suspend fun record(repo: Repo, slot: Int, matchId: String, rival: String, res: Result, rawLen: Int) {
+        val old = repo.dao.plan(slot, "decisive")?.json?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
+        val e = JSONObject().put("at", System.currentTimeMillis()).put("mid", matchId).put("rival", rival).put("ai", res.by ?: "").put("estado", res.kind.name)
+        if (res.ok) {
+            e.put("titulo", res.headline).put("motivo", res.reason ?: "").put("risco", res.risk ?: "")
+            val ch = JSONArray(); res.changes.forEach { ch.put(JSONObject().put("campo", it.campo).put("atual", it.atual).put("sugerido", it.sugerido).put("motivo", it.motivo)) }
+            e.put("ajustes", ch)
+        } else e.put("motivo_descarte", res.headline).put("tamanho_resposta", rawLen)
+        val all = (0 until old.length()).map { old.getJSONObject(it) } + e
+        val out = JSONArray(); all.takeLast(12).forEach { out.put(it) }
         repo.dao.putPlan(PlanEntity(slot, "decisive", out.toString(), System.currentTimeMillis()))
-        Diag.log("Jogo decisivo S$slot: IA ${by ?: "?"} respondeu (${text.length} caracteres) sobre ${f[K.RIVAL_TEAM]?.value ?: "rival ?"}")
+        Diag.log("Jogo decisivo S$slot: ${res.kind.name} (${res.headline}) • IA ${res.by ?: "?"}")
     }
 
     fun history(j: String?): List<String> = runCatching {
-        val a = org.json.JSONArray(j ?: return emptyList())
+        val a = JSONArray(j ?: return emptyList())
         (0 until a.length()).map { a.getJSONObject(it) }.map { e ->
             val d = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(e.optLong("at")))
-            "$d vs ${e.optString("rival")} (IA ${e.optString("ai")}): " + e.optString("resposta").replace("\n", " ").take(300)
+            val ch = e.optJSONArray("ajustes")?.let { x -> (0 until x.length()).joinToString("; ") { i -> x.getJSONObject(i).let { c -> "${c.optString("campo")} ${c.optString("atual")}→${c.optString("sugerido")}" } } }
+            "$d vs ${e.optString("rival")} [${e.optString("estado")}] ${ch ?: e.optString("motivo_descarte")}"
         }
     }.getOrDefault(emptyList())
-
-    suspend fun ask(ctx: Context, slot: Int): Result {
-        if (!AiClient.hasAnyKey(ctx)) return Result(false, "", "Nenhuma IA configurada. Coloque uma chave em Ajustes → IA.")
-        val repo = Repo(ctx)
-        val f = repo.fieldMap(slot)
-        if (f[K.RIVAL_TEAM] == null && f[K.RIVAL_FORMATION] == null) return Result(false, "", "Falta ler o rival (Pré-jogo ou Análise do rival) neste slot.")
-        val referee = Director.refereeNow(f)
-        val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-        val p = prompt(Director.context(repo, slot), plan, Osm.allowedTackles(referee), referee)
-        val r = runCatching { AiClient.ask(ctx, p, null, 90000L) }.getOrNull() ?: return Result(false, "", "A IA não respondeu.")
-        if (!r.ok || r.text.isNullOrBlank()) return Result(false, "", r.error ?: "A IA não respondeu.")
-        runCatching { record(repo, slot, f, plan, r.text.trim(), r.by) }
-        val note = if (plan == null) "O app ainda não gerou a tática deste jogo: a IA analisou só os dados lidos." else null
-        return Result(true, r.text.trim(), listOfNotNull(note, r.by?.let { "Resposta de $it." }).joinToString(" ").ifBlank { null })
-    }
 }
