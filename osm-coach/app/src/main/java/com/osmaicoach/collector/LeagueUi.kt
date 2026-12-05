@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
@@ -197,7 +198,10 @@ internal fun BattleCard(slot: Int, d: SlotData) {
             Box(Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).background(C.INFO.copy(alpha = 0.2f)).padding(horizontal = 14.dp, vertical = 6.dp)) {
                 Text("${if (st.mine != null) ma else st.aggA} × ${if (st.mine != null) oa else st.aggB}", fontWeight = FontWeight.ExtraBold, fontSize = 28.sp, color = C.INFO)
             }
-            Text(opp, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                OpponentCrest(opp, 44)
+                Text(opp, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
         Text("Placar oficial acumulado${st.aggRound?.let { " (J$it)" } ?: ""} • lido ${fmtAt(st.aggAt)}. As linhas não são somadas de novo.", fontSize = 12.sp, color = C.MUTED)
         if (st.contribA != null) {
@@ -296,9 +300,25 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
 /** Escudo da MINHA equipe de batalha: o do UZMITÃO FC quando o nome configurado é dele; senão um espaço reservado com a inicial (sem inventar escudo). */
 @Composable
 internal fun BattleCrest(configured: String, size: Int) {
+    val ctx = LocalContext.current
+    val ver = UiBus.version
+    val custom = remember(ver) { BattleCrops.myBitmap(ctx) }
     val isUz = Txt.key(configured.split(',', ';', '|', '/').firstOrNull().orEmpty()).let { it.isBlank() || it == "uzmitaofc" }
-    if (isUz) Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(size.dp))
+    if (custom != null) Image(custom.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size.dp))
+    else if (isUz) Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(size.dp))
     else Box(Modifier.size(size.dp).clip(RoundedCornerShape(50)).background(C.INFO.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
         Text(Battle.myNames(configured).first().take(1).uppercase(), fontWeight = FontWeight.ExtraBold, fontSize = (size / 2.2).sp, color = C.INFO)
+    }
+}
+
+/** Escudo do ADVERSÁRIO da batalha: o recortado do cabeçalho do OSM; sem recorte, a inicial do nome. */
+@Composable
+internal fun OpponentCrest(team: String, size: Int) {
+    val ctx = LocalContext.current
+    val ver = UiBus.version
+    val bm = remember(team, ver) { BattleCrops.teamBitmap(ctx, team) }
+    if (bm != null) Image(bm.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size.dp))
+    else Box(Modifier.size(size.dp).clip(RoundedCornerShape(50)).background(C.WARN.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+        Text(team.trim().take(1).uppercase(), fontWeight = FontWeight.ExtraBold, fontSize = (size / 2.2).sp, color = C.WARN)
     }
 }

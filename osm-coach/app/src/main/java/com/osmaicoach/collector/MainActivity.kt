@@ -3117,8 +3117,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(DS.ELEVATED).border(1.dp, C.BORDER, RoundedCornerShape(16.dp)).clickable { onBack() }, contentAlignment = Alignment.Center) { Text("‹", fontSize = 28.sp, color = Color.White) }
             Spacer(Modifier.width(8.dp))
             val isBattle = idle == null && known(data.fields, K.COMP_TYPE)?.contains("atalha", true) == true
-            if (isBattle) BattleCrest(Settings.get(LocalContext.current, Battle.SETTING, Battle.DEFAULT_TEAM), 44)   // batalha: escudo da MINHA equipe (UZMITÃO), não o do clube lido
-            else Crest(slot, 44.dp, if (idle != null) null else known(data.fields, K.TEAM))
+            Crest(slot, 44.dp, if (idle != null) null else known(data.fields, K.TEAM))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

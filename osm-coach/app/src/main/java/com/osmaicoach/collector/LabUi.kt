@@ -212,6 +212,7 @@ internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, o
                     }
                 }
                 Text("$icon ${r.headline}", color = col, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                applyMsg?.let { Text(it, color = C.OK, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
                 r.reason?.let { Text(it, color = C.MUTED, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
                 for (c in r.changes) {
                     Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(C.SURFACE2).padding(12.dp)) {
@@ -224,6 +225,15 @@ internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, o
                         Text(c.motivo, color = C.TEXT, fontSize = 12.5.sp)
                     }
                 }
+                r.cmp?.let { c ->
+                    val cc = if (c.better) C.OK else if (c.worse) C.BAD else C.GOLD
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(cc.copy(alpha = 0.14f)).padding(12.dp)) {
+                        Text("🧮 SIMULADOR DO APP: ${c.label}", color = cc, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Atual: ${c.baseW}% vitória • ${c.baseD}% empate • ${c.baseL}% derrota  (${"%.2f".format(c.basePts)} pts)", color = C.TEXT, fontSize = 12.5.sp, modifier = Modifier.padding(top = 4.dp))
+                        Text("Sugerida: ${c.newW}% vitória • ${c.newD}% empate • ${c.newL}% derrota  (${"%.2f".format(c.newPts)} pts)", color = C.TEXT, fontSize = 12.5.sp)
+                        Text(if (c.worse) "O simulador do app discorda da IA: a tática atual rende mais pontos esperados. Use só se tiver um motivo que o app não leu." else if (c.better) "Pelas mesmas contas que o app usa, a sugestão rende mais pontos esperados." else "A diferença é pequena: tanto faz pelas contas do app.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                } ?: if (r.kind == Decisive.Kind.AJUSTE) Text("O simulador não conseguiu comparar (faltam dados do jogo): trate como opinião da IA.", color = C.MUTED, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) else Unit
                 r.risk?.let {
                     Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(C.BAD.copy(alpha = 0.12f)).padding(12.dp)) {
                         Text("⚠ RISCO", color = C.BAD, fontSize = 11.5.sp, fontWeight = FontWeight.Bold); Text(it, color = C.TEXT, fontSize = 12.5.sp)
@@ -235,8 +245,7 @@ internal fun DecisiveDialog(slot: Int, r: Decisive.Result, onCopy: () -> Unit, o
                     }
                 }
                 Text(if (r.ok) "Segunda opinião${r.by?.let { " ($it)" } ?: ""}: nada muda sozinho. Toque em Usar no app para o app passar a recomendar isso; no OSM você muda à mão. Sem BC." else "Nada foi aplicado.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp))
-                applyMsg?.let { Text(it, color = C.OK, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp)) }
-                if (r.kind == Decisive.Kind.AJUSTE && applyMsg == null) androidx.compose.material3.Button(onClick = { sc.launch { applyMsg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { onApply() }.getOrElse { "Não consegui aplicar: ${it.message}" } } } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("✅ Usar no app (você muda no OSM)") }
+                if (r.kind == Decisive.Kind.AJUSTE && applyMsg == null) androidx.compose.material3.Button(onClick = { sc.launch { applyMsg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { onApply() }.getOrElse { "Não consegui aplicar: ${it.message}" } } } }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text(if (r.cmp?.worse == true) "Usar mesmo assim no app" else "✅ Usar no app (você muda no OSM)") }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
                     if (r.ok) androidx.compose.material3.TextButton(onClick = onCopy) { Text("Copiar") }
                     androidx.compose.material3.TextButton(onClick = onClose) { Text("Fechar") }

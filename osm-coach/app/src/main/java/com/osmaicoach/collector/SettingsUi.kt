@@ -692,28 +692,7 @@ internal fun SettingsTab() {
         val exportScope = rememberCoroutineScope()
         var exportMsg by remember { mutableStateOf("") }
         var metaMsg by remember { mutableStateOf("") }
-        KnowledgeFold(exportScope)
         TipsWeeklyFold(exportScope)
-        Fold("🌐", "Táticas da comunidade (avançado)", startOpen = false) {
-            val metaTick = rememberTick(5000L)
-            val mv = rememberLoaded<MetaRefresh.View?>(null, metaTick, metaMsg) { MetaRefresh.view(Repo(ctx)) }
-            CommunityView(mv)
-            OutlinedButton(
-                onClick = {
-                    metaMsg = ""
-                    exportScope.launch { metaMsg = withContext(Dispatchers.IO) { MetaRefresh.refresh(ctx) } }
-                },
-                enabled = !MetaRefresh.running,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) { Text(if (MetaRefresh.running) "🔎 Pesquisando…" else "🌐 Atualizar agora pela internet") }
-            if (metaMsg.isNotBlank()) Text(metaMsg, fontSize = 13.sp, color = C.WARN)
-            Hint(
-                "A IA pesquisa (fórum do OSM, osmnextlevel, osmcoach, YouTube…) qual tática a comunidade usa em cada situação: quando você é mais fraco, " +
-                    "parelho ou mais forte que o rival. O app usa isso como PONTO DE PARTIDA da tática; depois os resultados dos seus 4 slots ajustam por cima. " +
-                    "Regras com mais de 30 dias deixam de valer. Atualiza sozinho uma vez por dia.",
-                "como o app usa"
-            )
-        }
         SectionLabel("Dados", "Capturas guardadas, leitura com IA e diagnóstico")
         Fold("📼", "Capturas e leitura com IA") { SessionsBody() }
         Fold("📜", "Log ao vivo (o que o app leu, avisou e pediu)", startOpen = false) {
@@ -1097,6 +1076,7 @@ internal fun GptGuideFold() {
 internal fun BattleLabPanel() {
     val ctx = LocalContext.current
     var bTeam by remember { mutableStateOf(Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM)) }
+    var crestMsg by remember { mutableStateOf<String?>(null) }
     Fold("⚔", "Minha equipe de batalha", bTeam.ifBlank { Battle.DEFAULT_TEAM }) {
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             BattleCrest(bTeam, 56)
@@ -1104,6 +1084,15 @@ internal fun BattleLabPanel() {
         }
         Text("O nome com que você aparece nas batalhas. O app usa para achar o seu lado (esquerda ou direita) na tela de resultados da batalha. Vale para as próximas leituras; o histórico de batalhas já lidas não muda. Uma batalha nova com outras equipes é reconhecida sozinha.", fontSize = 13.sp, color = C.MUTED)
         OutlinedTextField(bTeam, { bTeam = it; Settings.put(ctx, Battle.SETTING, it.trim()) }, label = { Text("Minha equipe de batalha") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        val pickCrest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) crestMsg = if (BattleCrops.setMine(ctx, uri)) "✅ Escudo trocado." else "Não consegui abrir essa imagem."
+        }
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickCrest.launch(arrayOf("image/*")) }) { Text("🖼 Trocar escudo") }
+            OutlinedButton(onClick = { BattleCrops.resetMine(ctx); crestMsg = "Voltou ao escudo padrão." }) { Text("Padrão") }
+        }
+        crestMsg?.let { Text(it, fontSize = 12.sp, color = C.MUTED) }
+        Text("Mudou de equipe? Troque o nome acima e o escudo aqui. O escudo do adversário é recortado sozinho da tela da batalha.", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
         Text("Pode digitar mais de um nome, separados por vírgula. O app já reconhece sozinho: ${Battle.DEFAULT_NAMES.joinToString(", ")}.", fontSize = 12.sp, color = C.MUTED)
     }
     var labOn by remember { mutableStateOf(Settings.get(ctx, "lab_on", "0") == "1") }

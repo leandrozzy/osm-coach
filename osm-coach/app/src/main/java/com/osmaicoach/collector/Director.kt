@@ -631,7 +631,7 @@ object Director {
         repo.learn(slot, "resultado", "Tática ${j.optString("formation")} (${j.optString("playStyle")}) contra ${j.optString("rival")} → $res $mine-$opp (informado)")
     }
 
-    private fun lineupJson(rows: List<List<PlayerEntity?>>): JSONArray {
+    internal fun lineupJson(rows: List<List<PlayerEntity?>>): JSONArray {
         val out = JSONArray()
         for (row in rows) {
             val r = JSONArray()

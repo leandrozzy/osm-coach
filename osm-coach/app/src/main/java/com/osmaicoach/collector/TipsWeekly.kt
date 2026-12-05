@@ -181,9 +181,15 @@ object TipsWeekly {
                 Source("forum", "Fórum oficial", { q -> "https://forum.onlinesoccermanager.com/api/search?term=${enc(q)}&in=titlesposts" }, ::parseForum),
                 Source("reddit", "Reddit r/onlinesoccermanager", { q -> "https://www.reddit.com/r/onlinesoccermanager/search.json?q=${enc(q)}&restrict_sr=1&sort=new&limit=10" }, ::parseReddit)
             )
-            for (s in sources) {
+            val cfg = TipsSources.load(repo)
+            val custom = cfg.filter { it.custom && it.on }.map { c ->
+                Source(c.id, c.label, { q -> c.url.replace("{q}", enc(q)) }, { body -> TipsSources.parsePage(c.url, c.label, body) })
+            }
+            val active = (sources.filter { s -> cfg.any { it.id == s.id && it.on } } + custom)
+            for (s in active) {
                 var err: String? = null; var n = 0
-                for (q in qs) {
+                val hasQ = cfg.firstOrNull { it.id == s.id }?.let { !it.custom || it.url.contains("{q}") } ?: true
+                for (q in (if (hasQ) qs else qs.take(1))) {
                     if (calls >= MAX_CALLS) break
                     calls++
                     val (code, body) = fetch(s.url(q))

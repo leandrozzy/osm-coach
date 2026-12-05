@@ -1217,6 +1217,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             val ocr = OcrEngine.read(bmp)
             lastProcessedAt = now
             Diag.ocr.incrementAndGet()
+            runCatching { BattleCrops.fromScreen(ctx, ocr, bmp) }   // cabeçalho da batalha: escudo do adversário
             photosFrom(machine.current, ocr, bmp)   // antes de qualquer descarte: o cartão grande pode ter o painel do app por cima
             // Tela do próprio OSM Coach (barra "Hoje/Sessões/Slots/Diretor/Ajustes" ou textos dele): não é o jogo.
             if (OwnApp.looksLikeApp(ocr.fullText)) {

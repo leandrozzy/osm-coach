@@ -16,9 +16,41 @@ import java.util.concurrent.ConcurrentHashMap
 object Decisive {
     enum class Kind { MANTENHA, AJUSTE, FALTA, INVALIDA, ANTIGA, ERRO }
     data class Change(val campo: String, val atual: String, val sugerido: String, val motivo: String)
+    /** Simulador do app (WinModel) para a tática atual × a sugerida: chances (V/E/D %) e pontos esperados por jogo. */
+    data class Cmp(val baseW: Int, val baseD: Int, val baseL: Int, val basePts: Double, val newW: Int, val newD: Int, val newL: Int, val newPts: Double) {
+        val delta get() = newPts - basePts
+        val better get() = delta >= 0.05
+        val worse get() = delta <= -0.05
+        val label get() = if (better) "MELHOR" else if (worse) "PIOR" else "PRATICAMENTE IGUAL"
+    }
+
+    /** Cópia do plano com os ajustes aplicados (formação nova recalcula a escalação com o elenco). Puro em relação ao banco. */
+    fun withChanges(plan: JSONObject, changes: List<Change>, mine: List<PlayerEntity>): JSONObject? {
+        val p = JSONObject(plan.toString())
+        val byLabel = FIELDS.values.associate { it.second to it.first }
+        for (c in changes) {
+            val pk = byLabel[c.campo] ?: continue
+            if (pk == "formation") {
+                val (rows, _) = TacticEngine.lineup(Formations.base(c.sugerido), mine) ?: return null
+                p.put("formation", c.sugerido); p.put("lineup", Director.lineupJson(rows))
+            } else {
+                val num = c.sugerido.trim().toIntOrNull()
+                if (p.opt(pk) is Number && num != null) p.put(pk, num) else p.put(pk, c.sugerido)
+            }
+        }
+        return p
+    }
+
+    /** Calcula, ANTES de mostrar, se a sugestão é melhor ou pior que a tática do app (mesmo modelo que o app usa para escolher). */
+    suspend fun compare(repo: Repo, slot: Int, plan: JSONObject, changes: List<Change>, mine: List<PlayerEntity>): Cmp? {
+        val p2 = withChanges(plan, changes, mine) ?: return null
+        val a = Director.winProb(repo, slot, plan) ?: return null
+        val b = Director.winProb(repo, slot, p2) ?: return null
+        return Cmp(a.win, a.draw, a.loss, a.points, b.win, b.draw, b.loss, b.points)
+    }
     data class Result(
         val kind: Kind, val headline: String, val changes: List<Change> = emptyList(), val reason: String? = null, val risk: String? = null,
-        val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0
+        val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0, val cmp: Cmp? = null
     ) {
         val ok get() = kind == Kind.MANTENHA || kind == Kind.AJUSTE
         fun copyText(): String = buildString {
@@ -150,7 +182,8 @@ object Decisive {
             if (PlayedTactic.matchId(slot, f2) != mid || plan2?.optString("formation") != plan.optString("formation") || plan2?.optLong("matchAt") != plan.optLong("matchAt"))
                 return Result(Kind.ANTIGA, "A resposta chegou depois de o jogo ou a tática mudar", rival = rival, slot = slot, reason = "Descartada: peça de novo para o jogo atual.")
             val mine = repo.dao.playersOf(slot).filter { it.owner == "MY" }
-            val res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }
+            var res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }
+            if (res.kind == Kind.AJUSTE) res = res.copy(cmp = runCatching { compare(repo, slot, plan, res.changes, mine) }.getOrNull())
             runCatching { record(repo, slot, mid, rival, res, r.text.length) }
             return res
         } finally { inFlight.remove(slot) }
@@ -164,6 +197,7 @@ object Decisive {
             e.put("titulo", res.headline).put("motivo", res.reason ?: "").put("risco", res.risk ?: "")
             val ch = JSONArray(); res.changes.forEach { ch.put(JSONObject().put("campo", it.campo).put("atual", it.atual).put("sugerido", it.sugerido).put("motivo", it.motivo)) }
             e.put("ajustes", ch)
+            res.cmp?.let { c -> e.put("simulador", JSONObject().put("pts_atual", c.basePts).put("pts_sugerido", c.newPts).put("veredito", c.label)) }
         } else e.put("motivo_descarte", res.headline).put("tamanho_resposta", rawLen)
         val all = (0 until old.length()).map { old.getJSONObject(it) } + e
         val out = JSONArray(); all.takeLast(12).forEach { out.put(it) }
@@ -174,7 +208,7 @@ object Decisive {
     /**
      * "Usar no app": grava os ajustes VALIDADOS no plano `tactic` do app (a tática que o app recomenda), guardando o valor anterior em `decisive.prev`.
      * Só se o plano ainda é o da consulta (valor atual de cada campo igual ao mostrado). NÃO mexe no OSM (você muda lá à mão), não gasta BC e não vira
-     * aprendizado: só vale como "jogada" se a leitura do OSM confirmar. Formação não é trocada (a escalação do plano não é recalculada): fica como aviso.
+     * aprendizado: só vale como "jogada" se a leitura do OSM confirmar. Formação nova recalcula a escalação com o elenco.
      */
     suspend fun applyToPlan(ctx: Context, r: Result): String {
         if (r.kind != Kind.AJUSTE || r.changes.isEmpty()) return "Nada a aplicar."
@@ -182,23 +216,22 @@ object Decisive {
         val f = repo.fieldMap(r.slot)
         val plan = planFor(repo, r.slot, f) ?: return "A tática deste jogo mudou: peça o Jogo decisivo de novo."
         val byLabel = FIELDS.values.associate { it.second to it.first }
-        val prev = JSONObject(); val done = ArrayList<String>(); var skipped: String? = null
         for (c in r.changes) {
             val pk = byLabel[c.campo] ?: continue
             val cur = plan.opt(pk)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "NI"
             if (Txt.norm(cur) != Txt.norm(c.atual)) return "A tática do app mudou desde a consulta (${c.campo}: agora $cur). Peça de novo."
-            if (pk == "formation") { skipped = "Formação não foi trocada no app (a escalação não é recalculada): mude no OSM se concordar."; continue }
-            prev.put(pk, plan.opt(pk) ?: JSONObject.NULL)
-            val num = c.sugerido.trim().toIntOrNull()
-            if (plan.opt(pk) is Number && num != null) plan.put(pk, num) else plan.put(pk, c.sugerido)
-            done.add("${c.campo}: ${c.atual} → ${c.sugerido}")
         }
-        if (done.isEmpty()) return skipped ?: "Nada a aplicar."
-        plan.put("decisive", JSONObject().put("at", System.currentTimeMillis()).put("by", r.by ?: JSONObject.NULL).put("prev", prev).put("fields", JSONArray(done)))
-        repo.dao.putPlan(PlanEntity(r.slot, "tactic", plan.toString(), System.currentTimeMillis()))
+        val mine = repo.dao.playersOf(r.slot).filter { it.owner == "MY" }
+        val p2 = withChanges(plan, r.changes, mine) ?: return "Não consegui montar a escalação dessa formação com o elenco atual. Nada foi alterado."
+        val prev = JSONObject(); val done = ArrayList<String>()
+        for (c in r.changes) { val pk = byLabel[c.campo] ?: continue; prev.put(pk, plan.opt(pk) ?: JSONObject.NULL); done.add("${c.campo}: ${c.atual} → ${c.sugerido}") }
+        if (r.changes.any { it.campo == "Formação" }) prev.put("lineup", plan.opt("lineup") ?: JSONObject.NULL)
+        p2.put("decisive", JSONObject().put("at", System.currentTimeMillis()).put("by", r.by ?: JSONObject.NULL).put("prev", prev).put("fields", JSONArray(done))
+            .put("sim", r.cmp?.let { JSONObject().put("pts_atual", it.basePts).put("pts_sugerido", it.newPts).put("veredito", it.label) } ?: JSONObject.NULL))
+        repo.dao.putPlan(PlanEntity(r.slot, "tactic", p2.toString(), System.currentTimeMillis()))
         UiBus.bump()
         Diag.log("Jogo decisivo S${r.slot}: aplicado no app (${done.joinToString("; ")})")
-        return "Aplicado no app: " + done.joinToString("; ") + ". Agora mude no OSM à mão." + (skipped?.let { " $it" } ?: "")
+        return "✅ Tática do app atualizada: " + done.joinToString("; ") + ". Veja na aba Tática e mude no OSM à mão."
     }
 
     fun history(j: String?): List<String> = runCatching {
