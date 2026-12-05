@@ -366,6 +366,7 @@ internal fun TipsWeeklyFold(scope: kotlinx.coroutines.CoroutineScope) {
                     when {
                         !it.on -> "Desligada."
                         s == null -> "Ainda não consultada."
+                        s.err == null && s.found == 0 -> "🟡 Responde, mas sem resultado útil (${at(s.tried)})"
                         s.err == null -> "✅ Funciona: ${s.found} resultado(s) (${at(s.tried)})"
                         else -> "⚠ Não funciona: ${s.err} (${at(s.tried)}). Pode excluir."
                     }, fontSize = 12.sp, color = if (!it.on || s == null) C.MUTED else if (s.err == null) C.OK else C.WARN, modifier = Modifier.padding(start = 56.dp)
@@ -390,7 +391,7 @@ internal fun TipsWeeklyFold(scope: kotlinx.coroutines.CoroutineScope) {
                 val u = newUrl.trim()
                 if (!TipsSources.valid(u)) { err = "Endereço inválido: precisa começar com https:// e não ter espaço."; return@OutlinedButton }
                 val eid = editId
-                update { l -> if (eid != null) l.map { x -> if (x.id == eid) TipsSources.Item(x.id, newName.ifBlank { TipsSources.host(u) }, u, x.on, true) else x }
+                update { l -> if (eid != null) l.map { x -> if (x.id == eid) TipsSources.Item(if (x.url == u) x.id else "c" + System.currentTimeMillis(), newName.ifBlank { TipsSources.host(u) }, u, x.on, true) else x }
                     else l + TipsSources.Item("c" + System.currentTimeMillis(), newName.ifBlank { TipsSources.host(u) }, u, true, true) }
                 editId = null; newName = ""; newUrl = ""
             }) { Text(if (editId == null) "➕ Incluir" else "💾 Salvar") }

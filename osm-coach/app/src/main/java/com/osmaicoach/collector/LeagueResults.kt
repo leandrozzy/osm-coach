@@ -243,8 +243,8 @@ object LeagueResults {
                 val overL = leagueCap != null && ls.obj.length() > leagueCap
                 val nc = e.optInt("n", 1); val nl = lk.second.optInt("n", 1)
                 when {
-                    over && !overL -> { cs.obj.remove(k); n++ }
-                    overL && !over -> { ls.obj.remove(lk.first); n++ }
+                    over && !overL && nc < 2 -> { cs.obj.remove(k); n++ }   // jogo confirmado 2+ vezes nunca é apagado só por coincidir com o da outra competição
+                    overL && !over && nl < 2 -> { ls.obj.remove(lk.first); n++ }
                 }
             }
         }

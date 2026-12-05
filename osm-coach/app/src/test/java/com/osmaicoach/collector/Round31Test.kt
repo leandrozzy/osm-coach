@@ -6,8 +6,8 @@ import org.json.JSONObject
 
 class Round31Test {
     @Test fun cmpLabels() {
-        assertEquals("MELHOR", Decisive.Cmp(30, 30, 40, 1.2, 40, 30, 30, 1.5).label)
-        assertEquals("PIOR", Decisive.Cmp(40, 30, 30, 1.5, 30, 30, 40, 1.2).label)
+        assertEquals("MELHOR NO MODELO", Decisive.Cmp(30, 30, 40, 1.2, 40, 30, 30, 1.5).label)
+        assertEquals("PIOR NO MODELO", Decisive.Cmp(40, 30, 30, 1.5, 30, 30, 40, 1.2).label)
         assertEquals("PRATICAMENTE IGUAL", Decisive.Cmp(40, 30, 30, 1.50, 40, 30, 30, 1.52).label)
     }
 

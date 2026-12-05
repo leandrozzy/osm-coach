@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.withLock
 
 /**
  * "Jogo decisivo": segunda opinião da IA sobre a tática JÁ montada pelo app para ESTE jogo.
@@ -16,13 +17,25 @@ import java.util.concurrent.ConcurrentHashMap
 object Decisive {
     enum class Kind { MANTENHA, AJUSTE, FALTA, INVALIDA, ANTIGA, ERRO }
     data class Change(val campo: String, val atual: String, val sugerido: String, val motivo: String)
-    /** Simulador do app (WinModel) para a tática atual × a sugerida: chances (V/E/D %) e pontos esperados por jogo. */
-    data class Cmp(val baseW: Int, val baseD: Int, val baseL: Int, val basePts: Double, val newW: Int, val newD: Int, val newL: Int, val newPts: Double) {
+    /**
+     * Simulador do app (WinModel) para a tática atual × a sugerida, com UM contexto congelado. Três medidas SEPARADAS:
+     * chance de vencer, pontos esperados (3·V + empate·valor) e chance de derrota. [notEvaluated] = campos que o simulador não usa.
+     */
+    data class Cmp(val baseW: Int, val baseD: Int, val baseL: Int, val basePts: Double, val newW: Int, val newD: Int, val newL: Int, val newPts: Double,
+                   val notEvaluated: List<String> = emptyList()) {
         val delta get() = newPts - basePts
-        val better get() = delta >= 0.05
-        val worse get() = delta <= -0.05
-        val label get() = if (better) "MELHOR" else if (worse) "PIOR" else "PRATICAMENTE IGUAL"
+        val dW get() = newW - baseW
+        val dL get() = newL - baseL
+        val better get() = delta >= 0.05 && dW >= 0 && dL <= 0
+        val worse get() = delta <= -0.05 && dW <= 0 && dL >= 0
+        /** Medidas em conflito (ex.: vence mais, mas perde mais): depende do objetivo; não declara vencedor. */
+        val mixed get() = !better && !worse && (kotlin.math.abs(delta) >= 0.05 || kotlin.math.abs(dW) >= 2 || kotlin.math.abs(dL) >= 2)
+        val label get() = if (better) "MELHOR NO MODELO" else if (worse) "PIOR NO MODELO" else if (mixed) "DEPENDE DO OBJETIVO" else "PRATICAMENTE IGUAL"
+        val objective get() = "Critério: pontos de liga esperados (3 por vitória + empate). Em Copa/Batalha o empate pode valer outra coisa; confira a chance de vencer e a de perder abaixo."
     }
+
+    /** Campos que o simulador NÃO usa (mudar só isso não altera a previsão). */
+    val NOT_MODELED = setOf("Defesas")
 
     /** Cópia do plano com os ajustes aplicados (formação nova recalcula a escalação com o elenco). Puro em relação ao banco. */
     fun withChanges(plan: JSONObject, changes: List<Change>, mine: List<PlayerEntity>): JSONObject? {
@@ -41,16 +54,20 @@ object Decisive {
         return p
     }
 
-    /** Calcula, ANTES de mostrar, se a sugestão é melhor ou pior que a tática do app (mesmo modelo que o app usa para escolher). */
+    /** Calcula, ANTES de mostrar, a comparação (mesmo modelo do app, um único contexto). null = sem dados ou nada avaliável. */
     suspend fun compare(repo: Repo, slot: Int, plan: JSONObject, changes: List<Change>, mine: List<PlayerEntity>): Cmp? {
+        val skipped = changes.map { it.campo }.filter { it in NOT_MODELED }
+        if (changes.all { it.campo in NOT_MODELED }) return null   // só campos fora do modelo: não há o que comparar
         val p2 = withChanges(plan, changes, mine) ?: return null
-        val a = Director.winProb(repo, slot, plan) ?: return null
-        val b = Director.winProb(repo, slot, p2) ?: return null
-        return Cmp(a.win, a.draw, a.loss, a.points, b.win, b.draw, b.loss, b.points)
+        val (a, b) = Director.winProbs(repo, slot, listOf(plan, p2)).let { it[0] to it[1] }
+        if (a == null || b == null) return null
+        return Cmp(a.win, a.draw, a.loss, a.points, b.win, b.draw, b.loss, b.points, skipped)
     }
+
     data class Result(
         val kind: Kind, val headline: String, val changes: List<Change> = emptyList(), val reason: String? = null, val risk: String? = null,
-        val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0, val cmp: Cmp? = null
+        val missing: String? = null, val by: String? = null, val rival: String? = null, val slot: Int = 0, val cmp: Cmp? = null,
+        val mid: String? = null, val stamp: String? = null, val referee: String? = null
     ) {
         val ok get() = kind == Kind.MANTENHA || kind == Kind.AJUSTE
         fun copyText(): String = buildString {
@@ -101,6 +118,12 @@ object Decisive {
 
     private fun key(s: String?) = Txt.key(s ?: "")
 
+    /** Impressão digital da tática-base (todos os campos que a consulta enxerga + escalação + rival + horário). */
+    fun stamp(plan: JSONObject): String = (FIELDS.values.joinToString("|") { plan.opt(it.first)?.toString() ?: "" } + "#" + (plan.opt("lineup")?.toString() ?: "") + "#" +
+        Txt.key(plan.optString("rival")) + "#" + plan.optLong("matchAt", 0L)).hashCode().toString()
+
+    private val applyLock = kotlinx.coroutines.sync.Mutex()
+
     private suspend fun planFor(repo: Repo, slot: Int, f: Map<String, StoredField>): JSONObject? {
         val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         val rival = f[K.RIVAL_TEAM]?.value
@@ -111,7 +134,7 @@ object Decisive {
     }
 
     private fun int100(v: Any?): Int? = when (v) {
-        is Int -> v; is Long -> v.toInt()
+        is Int -> v; is Long -> v.takeIf { it in 0L..100L }?.toInt()
         is Double -> v.takeIf { it == Math.floor(it) }?.toInt()
         is String -> v.trim().toIntOrNull()
         else -> null
@@ -122,7 +145,7 @@ object Decisive {
         val s = (v as? String)?.trim()
         fun exact(list: List<String>) = s?.let { x -> list.firstOrNull { Txt.norm(it) == Txt.norm(x) } }
         return when (campo) {
-            "formacao" -> Formations.canonical(s)?.takeIf { Formations.base(it) in Formations.BASES }?.takeIf { f -> playable(Formations.base(f)) }
+            "formacao" -> Formations.canonical(s)?.takeIf { it in Formations.ALL }?.takeIf { f -> playable(Formations.base(f)) }
             "estilo_de_jogo" -> exact(Osm.STYLES)
             "marcacao" -> exact(Osm.MARKING)
             "desarme" -> exact(Osm.TACKLES)?.takeIf { it in allowedTackles }
@@ -184,6 +207,7 @@ object Decisive {
             val mine = repo.dao.playersOf(slot).filter { it.owner == "MY" }
             var res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }
             if (res.kind == Kind.AJUSTE) res = res.copy(cmp = runCatching { compare(repo, slot, plan, res.changes, mine) }.getOrNull())
+            res = res.copy(mid = mid, stamp = stamp(plan), referee = referee)
             runCatching { record(repo, slot, mid, rival, res, r.text.length) }
             return res
         } finally { inFlight.remove(slot) }
@@ -210,28 +234,39 @@ object Decisive {
      * Só se o plano ainda é o da consulta (valor atual de cada campo igual ao mostrado). NÃO mexe no OSM (você muda lá à mão), não gasta BC e não vira
      * aprendizado: só vale como "jogada" se a leitura do OSM confirmar. Formação nova recalcula a escalação com o elenco.
      */
-    suspend fun applyToPlan(ctx: Context, r: Result): String {
-        if (r.kind != Kind.AJUSTE || r.changes.isEmpty()) return "Nada a aplicar."
+    suspend fun applyToPlan(ctx: Context, r: Result): String = applyLock.withLock {
+        if (r.kind != Kind.AJUSTE || r.changes.isEmpty()) return@withLock "Nada a aplicar."
         val repo = Repo(ctx)
         val f = repo.fieldMap(r.slot)
-        val plan = planFor(repo, r.slot, f) ?: return "A tática deste jogo mudou: peça o Jogo decisivo de novo."
-        val byLabel = FIELDS.values.associate { it.second to it.first }
-        for (c in r.changes) {
-            val pk = byLabel[c.campo] ?: continue
-            val cur = plan.opt(pk)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "NI"
-            if (Txt.norm(cur) != Txt.norm(c.atual)) return "A tática do app mudou desde a consulta (${c.campo}: agora $cur). Peça de novo."
-        }
+        val stale = "O jogo ou o plano mudou: peça o Jogo decisivo de novo. Nada foi gravado."
+        if (r.mid == null || r.stamp == null) return@withLock stale
+        if (PlayedTactic.matchId(r.slot, f) != r.mid) return@withLock stale                       // outro jogo (rival, rodada, horário, competição)
+        val rivalNow = f[K.RIVAL_TEAM]?.value
+        if (r.rival != null && key(rivalNow) != key(r.rival)) return@withLock stale
+        val plan = planFor(repo, r.slot, f) ?: return@withLock stale
+        if (stamp(plan) != r.stamp) return@withLock "A tática do app mudou desde a consulta. Peça de novo. Nada foi gravado."
+        val refereeNow = Director.refereeNow(f)
+        if (key(refereeNow) != key(r.referee)) return@withLock "O árbitro lido mudou desde a consulta. Peça de novo. Nada foi gravado."
+        val allowed = Osm.allowedTackles(refereeNow)
         val mine = repo.dao.playersOf(r.slot).filter { it.owner == "MY" }
-        val p2 = withChanges(plan, r.changes, mine) ?: return "Não consegui montar a escalação dessa formação com o elenco atual. Nada foi alterado."
+        val byLabel = FIELDS.entries.associate { it.value.second to (it.key to it.value.first) }
+        for (c in r.changes) {                                                                       // revalida cada valor com o estado ATUAL
+            val (campo, pk) = byLabel[c.campo] ?: return@withLock "Campo desconhecido (${c.campo}). Nada foi gravado."
+            if (validValue(campo, c.sugerido, allowed) { b -> TacticEngine.lineup(b, mine) != null } == null) return@withLock "O valor de ${c.campo} deixou de ser válido (árbitro/elenco). Nada foi gravado."
+            val cur = plan.opt(pk)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: "NI"
+            if (Txt.norm(cur) != Txt.norm(c.atual)) return@withLock "A tática do app mudou desde a consulta (${c.campo}: agora $cur). Peça de novo. Nada foi gravado."
+        }
+        val p2 = withChanges(plan, r.changes, mine) ?: return@withLock "Não consegui montar a escalação dessa formação com o elenco atual. Nada foi alterado."
         val prev = JSONObject(); val done = ArrayList<String>()
-        for (c in r.changes) { val pk = byLabel[c.campo] ?: continue; prev.put(pk, plan.opt(pk) ?: JSONObject.NULL); done.add("${c.campo}: ${c.atual} → ${c.sugerido}") }
+        for (c in r.changes) { val pk = byLabel[c.campo]?.second ?: continue; prev.put(pk, plan.opt(pk) ?: JSONObject.NULL); done.add("${c.campo}: ${c.atual} → ${c.sugerido}") }
         if (r.changes.any { it.campo == "Formação" }) prev.put("lineup", plan.opt("lineup") ?: JSONObject.NULL)
         p2.put("decisive", JSONObject().put("at", System.currentTimeMillis()).put("by", r.by ?: JSONObject.NULL).put("prev", prev).put("fields", JSONArray(done))
+            .put("mid", r.mid).put("manual", r.cmp == null || !r.cmp.better)
             .put("sim", r.cmp?.let { JSONObject().put("pts_atual", it.basePts).put("pts_sugerido", it.newPts).put("veredito", it.label) } ?: JSONObject.NULL))
         repo.dao.putPlan(PlanEntity(r.slot, "tactic", p2.toString(), System.currentTimeMillis()))
         UiBus.bump()
-        Diag.log("Jogo decisivo S${r.slot}: aplicado no app (${done.joinToString("; ")})")
-        return "✅ Tática do app atualizada: " + done.joinToString("; ") + ". Veja na aba Tática e mude no OSM à mão."
+        Diag.log("Jogo decisivo S${r.slot}: aplicado no app (${done.joinToString("; ")})" + if (r.cmp == null || !r.cmp.better) " [decisão manual]" else "")
+        "✅ Tática do app atualizada: " + done.joinToString("; ") + ". Veja na aba Tática e mude no OSM à mão. Só conta como jogada se a leitura do OSM confirmar."
     }
 
     fun history(j: String?): List<String> = runCatching {

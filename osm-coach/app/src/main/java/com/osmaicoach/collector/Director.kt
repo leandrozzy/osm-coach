@@ -466,6 +466,19 @@ object Director {
     }
 
     /** Previsão do próximo jogo com a tática gerada (ou só com as forças, se ainda não há tática). */
+    /** Avalia VÁRIOS planos com UM único contexto congelado (leituras, forças, calibragem, histórico): nenhuma leitura nova entra entre as contas. */
+    suspend fun winProbs(repo: Repo, slot: Int, plans: List<JSONObject>): List<WinModel.Prob?> {
+        val base = simInput(repo, slot)
+        val hist = history(repo, slot)
+        val cal = if (base.rivalHuman == true) Calibration.fit(allLogs(repo)) else null
+        return plans.map { pl ->
+            val sp = simPlan(pl)
+            val p = WinModel.predict(base.copy(plan = sp, tacticRecord = record(hist, sp)))
+            val my = base.myStrength; val rv = base.rivalStrength
+            if (p != null && cal != null && my != null && rv != null) Calibration.blend(p, my - rv, cal) else p
+        }
+    }
+
     suspend fun winProb(repo: Repo, slot: Int, plan: JSONObject? = null): WinModel.Prob? {
         val sp = plan?.let { simPlan(it) }
         val base = simInput(repo, slot)

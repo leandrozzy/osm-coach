@@ -189,6 +189,7 @@ internal fun BattleCard(slot: Int, d: SlotData) {
         val mineA = st.mine == "A"
         val me = if (mineA) st.teamA else st.teamB; val opp = if (mineA) st.teamB else st.teamA
         val ma = if (mineA) st.aggA else st.aggB; val oa = if (mineA) st.aggB else st.aggA
+        st.newerUnmatched?.let { Text("⚠ A leitura mais nova (${it}) não casa com o nome da sua equipe; mostrando a anterior. Confira Ajustes → Minha equipe de batalha.", fontSize = 12.5.sp, color = C.WARN) }
         if (st.mine == null) Text("Não achei sua equipe pelo nome (Ajustes → Minha equipe de batalha). Mostrando o placar real.", fontSize = 12.5.sp, color = C.WARN)
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).dsHero(C.INFO).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {

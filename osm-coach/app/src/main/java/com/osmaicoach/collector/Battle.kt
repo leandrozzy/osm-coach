@@ -158,7 +158,9 @@ object Battle {
 
     class State(
         val teamA: String, val teamB: String, val mine: String?, val round: Int?, val aggA: Int?, val aggB: Int?, val aggRound: Int?, val aggAt: Long,
-        val contribA: Int?, val contribB: Int?, val contribSource: String?, val myRow: Row?, val pendingKnown: Boolean
+        val contribA: Int?, val contribB: Int?, val contribSource: String?, val myRow: Row?, val pendingKnown: Boolean,
+        /** Leitura MAIS NOVA que não achou minha equipe ("A × B"): o resumo mostra a anterior, mas avisa. */
+        val newerUnmatched: String? = null
     )
 
     fun state(j: JSONObject?, battleKey: String?, myNick: String): State? {
@@ -187,7 +189,9 @@ object Battle {
                 val o = cr.getJSONObject(k); myRow = Row(mine[0], o.optString("name"), o.optInt("g"), o.optInt("p"))
             }
         }
-        return State(b.optString("A"), b.optString("B"), mine, b.optInt("round", 0).takeIf { it > 0 }, la?.optInt("a"), la?.optInt("b"), last, la?.optLong("at") ?: 0L, ca, cb, src, myRow, false)
+        val latestId = j.keys().asSequence().filter { !it.contains('#') }.maxByOrNull { j.getJSONObject(it).optLong("at") }
+        val newer = latestId?.takeIf { it != id }?.let { j.getJSONObject(it) }?.takeIf { o -> o.optLong("at") > b.optLong("at") && mySide(myNick, o.optString("A"), o.optString("B")) == null && o.optString("mine").isBlank() }?.let { o -> o.optString("A") + " × " + o.optString("B") }
+        return State(b.optString("A"), b.optString("B"), mine, b.optInt("round", 0).takeIf { it > 0 }, la?.optInt("a"), la?.optInt("b"), last, la?.optLong("at") ?: 0L, ca, cb, src, myRow, false, newer)
     }
 
     /**

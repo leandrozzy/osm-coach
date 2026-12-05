@@ -383,7 +383,15 @@ object DiagRestore {
                 if (writeField(cur[k]?.updatedAt, o.optLong("at", diagAt))) f++ else kept++ }
             val have = dao.plansOf(slot).map { it.kind }.toSet()
             val plans = s.optJSONObject("plans")?.keys()?.asSequence()?.count { it !in have } ?: 0
-            out.add(Preview(slot, f, s.optJSONArray("players")?.length() ?: 0, s.optJSONArray("matches")?.length() ?: 0, plans, kept))
+            // jogadores e jogos: a MESMA conta da gravação (só o que seria de fato escrito)
+            val curP = dao.playersOf(slot).associateBy { it.owner + "|" + it.nameKey }
+            val curM = dao.matchesOf(slot).associateBy { it.mkey }
+            var np = 0; var nm = 0
+            s.optJSONArray("players")?.let { a2 -> for (j in 0 until a2.length()) { val p = a2.optJSONObject(j) ?: continue; val k = str(p, "key") ?: continue
+                if (writeRow(curP[(str(p, "owner") ?: "MY") + "|" + k]?.updatedAt, p.optLong("updatedAt", diagAt))) np++ else kept++ } }
+            s.optJSONArray("matches")?.let { a2 -> for (j in 0 until a2.length()) { val m = a2.optJSONObject(j) ?: continue; val k = str(m, "key") ?: continue
+                if (writeRow(curM[k]?.updatedAt, m.optLong("at", diagAt))) nm++ else kept++ } }
+            out.add(Preview(slot, f, np, nm, plans, kept))
         }
         return out
     }
@@ -420,13 +428,14 @@ object DiagRestore {
                 dao.putField(FieldEntity(slot, k, v, o.optDouble("conf", 0.8), at, str(o, "src") ?: "restaurado"))
                 nf++
             }
-            val curPlayers = dao.playersOf(slot).associateBy { it.nameKey }
+            val curPlayers = dao.playersOf(slot).associateBy { it.owner + "|" + it.nameKey }   // chave do banco = dono + nome
             val curMatches = dao.matchesOf(slot).associateBy { it.mkey }
             val players = s.optJSONArray("players") ?: JSONArray()
             for (j in 0 until players.length()) {
                 val p = players.optJSONObject(j) ?: continue
                 val key = str(p, "key") ?: continue
-                if (!writeRow(curPlayers[key]?.updatedAt, p.optLong("updatedAt", diagAt))) continue
+                val owner = str(p, "owner") ?: "MY"
+                if (!writeRow(curPlayers[owner + "|" + key]?.updatedAt, p.optLong("updatedAt", diagAt))) continue
                 dao.putPlayer(
                     PlayerEntity(
                         slot, str(p, "owner") ?: "MY", key, str(p, "name") ?: key, int(p, "age"), str(p, "pos"), str(p, "cat"),

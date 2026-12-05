@@ -189,9 +189,12 @@ object TipsWeekly {
             for (s in active) {
                 var err: String? = null; var n = 0
                 val hasQ = cfg.firstOrNull { it.id == s.id }?.let { !it.custom || it.url.contains("{q}") } ?: true
+                // orçamento POR FONTE: nenhuma fonte do fim da lista fica sem consulta porque as anteriores gastaram as chamadas
+                val budget = maxOf(1, (MAX_CALLS - 3) / maxOf(1, active.size))
+                var mine = 0
                 for (q in (if (hasQ) qs else qs.take(1))) {
-                    if (calls >= MAX_CALLS) break
-                    calls++
+                    if (calls >= MAX_CALLS || mine >= budget) break
+                    calls++; mine++
                     val (code, body) = fetch(s.url(q))
                     err = blocked(code, body)
                     if (err != null) break   // fonte bloqueada: para de insistir nela neste ciclo
