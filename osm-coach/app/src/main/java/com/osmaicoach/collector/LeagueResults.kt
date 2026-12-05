@@ -65,6 +65,7 @@ object LeagueResults {
     private fun parseCore(o: OcrResult, rounds: List<Int>, stage: Int?, sectionBand: Boolean): Parsed? {
         val t = Txt.norm(o.fullText)
         if (isOtherScreen(t)) return null
+        if (League.isStandingsScreen(o)) return null   // tabela da Classificação (nome + números) nunca é lista de confrontos a jogar
         val games = ArrayList<Game>()
         for (ln in o.lines) {
             val tx = ln.text.trim()
@@ -389,7 +390,13 @@ object LeagueResults {
         return Txt.key(c).take(40) + "|" + tot
     }
 
-    private fun same(a: String, b: String): Boolean = Txt.key(a) == Txt.key(b) || Txt.sim(Txt.key(a), Txt.key(b)) >= 0.85
+    // "SK Sturm Graz ||" / "I|" / "Il" = "SK Sturm Graz II" (o OCR troca os traços do numeral); II ≠ III
+    private fun same(a: String, b: String): Boolean {
+        if (Txt.key(a) == Txt.key(b)) return true
+        if (Clubs.same(a, b)) return true
+        fun suf(s: String) = CrestAdmin.look(s).takeLastWhile { it == 'i' }.length
+        return suf(a) == suf(b) && Txt.sim(Txt.key(a), Txt.key(b)) >= 0.85
+    }
     fun sameClub(a: String, b: String): Boolean = same(a, b)
 
     /** Texto que NÃO é clube: coluna "Casa/Fora", faixa "35/45 PONTOS", "25- ANNIVERSARY", fase da copa, vaga a definir. */

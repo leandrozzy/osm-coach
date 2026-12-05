@@ -82,10 +82,16 @@ object ResultsIngest {
         val seen = Clubs.carouselClubs(reg)
         val others = reg.filter { c -> seen.none { it === c } }.map { it.name }
         fun names(l: List<String>) = l.take(4).joinToString(", ") + if (l.size > 4) " e mais ${l.size - 4}" else ""
+        val stRows = if (exp == null) runCatching { League.table(repo.dao.plan(slot, "league")?.json?.let { org.json.JSONObject(it) }, "st") }.getOrDefault(emptyList()) else emptyList()
         when {
             exp != null && seen.size >= exp -> Diag.setCarousel(true, "✓ Clubes lidos: ${seen.size} de $exp — carrossel completo")
             exp != null && others.isNotEmpty() -> Diag.setCarousel(false, "● Clubes: ${seen.size} de $exp — role para o lado, faltam ${names(others)}")
             exp != null -> Diag.setCarousel(false, "● Clubes: ${seen.size} de $exp — role para o lado até ver todos")
+            // Batalha/Copa sem total conhecido: a Classificação lida (completa) dá o total; carrossel com os mesmos clubes = completo
+            exp == null && stRows.size >= 4 && seen.size >= stRows.size && stRows.all { r -> seen.any { Clubs.same(it.name, r.club) } } ->
+                Diag.setCarousel(true, "✓ Clubes lidos: ${seen.size} de ${stRows.size} — carrossel completo (confere com a Classificação)")
+            exp == null && stRows.size >= 4 && seen.size < stRows.size ->
+                Diag.setCarousel(false, "● Clubes: ${seen.size} de ${stRows.size} — role para o lado, faltam ${names(stRows.map { it.club }.filter { n -> seen.none { Clubs.same(it.name, n) } })}")
             else -> Diag.setCarousel(false, "● Clubes: ${seen.size} lidos — role para o lado até o fim do carrossel")
         }
     }

@@ -1216,7 +1216,12 @@ class Repo(private val ctx: Context) {
         // tabelas da liga inteira (Classificação / Valor do plantel): guarda para comparar o elenco e calibrar a tática
         val nickReg = if (League.isStandingsScreen(ocr)) runCatching { Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) }) }.getOrNull() else null
         val nickClub: ((String) -> String?)? = nickReg?.let { rg -> { nk: String -> rg.firstOrNull { c -> c.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(nk)) >= 0.85 } == true }?.name } }
-        League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub)?.let { (kind, rows) ->
+        // clubes do cadastro que a tabela guardada ainda não tem (a linha lida só com o apelido pode ser o único que falta)
+        val missingNow: List<String> = nickReg?.let { rg ->
+            val st = dao.plan(slot, "league")?.json?.let { runCatching { League.table(org.json.JSONObject(it), "st") }.getOrNull() } ?: emptyList()
+            if (rg.size >= Clubs.ACTIVE_MIN) rg.map { it.name }.filter { n -> st.none { Clubs.same(it.club, n) } } else emptyList()
+        } ?: emptyList()
+        League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub, missingNow)?.let { (kind, rows) ->
             val old = dao.plan(slot, "league")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
             var rows = rows
             if (kind == "st") runCatching {

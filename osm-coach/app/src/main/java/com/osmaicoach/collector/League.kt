@@ -47,11 +47,11 @@ object League {
     private val RX_GOALS = Regex("^(\\d{1,3})\\s*[-–—]\\s*(\\d{1,3})$")
 
     /** Linhas da tela (rolagem parcial): cada uma começa pelo número da posição à esquerda. */
-    fun read(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null): Pair<String, List<Row>>? {
+    fun read(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList()): Pair<String, List<Row>>? {
         val standings = isStandingsScreen(o)
         val values = !standings && isValues(o.fullText)
         if (!standings && !values) return null
-        if (standings) return readStandings(o, myTeam, nickClub)?.let { Pair("st", it) }
+        if (standings) return readStandings(o, myTeam, nickClub, missing)?.let { Pair("st", it) }
         val ranks = o.tokens.filter { it.xc < 0.06f && it.yc > 0.25f && (intOf(it.text) ?: 0) in 1..40 }.sortedBy { it.yc }
         val out = ArrayList<Row>()
         for (r in ranks) {
@@ -89,7 +89,8 @@ object League {
     class RawRow(val name: OcrLine, val nick: OcrLine?, val rankTok: Int?, val ints: List<Int>, val gl: MatchResult?, val statsY: Float? = null)
 
     /** Numeral com 3+ traços ("Stuttgart III", "Hoffenheim lll") é o OCR somando o traço da borda da linha: nenhum clube do OSM tem III; vira II (o time reserva). */
-    internal fun fixNumeral(n: String): String = Regex("^(.*\\S)\\s+([IlL1|!]{3,})$").find(n)?.let { it.groupValues[1] + " II" } ?: n
+    internal fun fixNumeral(n: String): String = Regex("^(.*\\S)\\s+([IlL1|!]{3,})$").find(n)?.let { it.groupValues[1] + " II" }
+        ?: Regex("^(.*\\S)\\s+([Il1|!]{2})$").find(n)?.takeIf { it.groupValues[2].any { c -> c != 'I' } }?.let { it.groupValues[1] + " II" } ?: n
 
     /**
      * Linha com 3 ou 4 números (o OCR perdeu uma ou duas colunas do meio): J é o primeiro e Pts o último; V/E/D que faltam saem de J = V+E+D e Pts = 3V+E.
@@ -150,7 +151,7 @@ object League {
         return null
     }
 
-    fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null): List<Row>? {
+    fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList()): List<Row>? {
         // só linhas INTEIRAS: a primeira/última do scroll aparecem cortadas na borda (prints de 25/11: a 8ª linha de cada rolagem) e o OCR lê um pedaço das letras ("Cantoe", "Dartini Tirar")
         val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>(); val nicks = HashMap<OcrLine, OcrLine>()
@@ -196,6 +197,7 @@ object League {
         val jHint = raws.mapNotNull { r -> r.ints.takeIf { it.size >= 4 && it[0] in 1..80 && it[0] == it.drop(1).take(3).sum() }?.get(0) }
             .groupingBy { it }.eachCount().maxByOrNull { it.value }?.takeIf { it.value >= 2 }?.key?.let { setOf(it - 1, it, it + 1) }
         val out = ArrayList<Row>()
+        val orphans = ArrayList<Triple<RawRow, Int, List<Int>>>()
         // Batalha de grupos / início de liga: ninguém jogou ainda, a tela só mostra zeros (o OCR lê [0,0], [0,0,0] ou nada). Tabela em que a maioria das linhas é só zero = tudo zero.
         val zeroish = raws.count { r -> r.ints.all { it == 0 } }
         val someZeros = raws.count { r -> r.ints.isNotEmpty() && r.ints.all { it == 0 } }
@@ -209,7 +211,13 @@ object League {
                 mineNick && myTeam != null -> myTeam
                 // o OCR perdeu o nome mas o apelido bate com o treinador de um clube do cadastro (carrossel): o clube é esse
                 nickOnly && nickClub?.invoke(r.name.text.trim()) != null -> nickClub.invoke(r.name.text.trim())!!
-                nickOnly -> { runCatching { Diag.log("Classificação: linha sem nome de clube (só o apelido '${r.name.text.trim()}') descartada, posição $rank") }; continue }   // apelido de treinador nunca vira clube
+                nickOnly -> {
+                    // nome longo/sobre o brasão perdido pelo OCR: se os números fecham e falta UM só clube do cadastro, a linha é dele (decidido depois do laço)
+                    val stO = ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
+                    if (stO != null && plausible(stO[0], stO[1], stO[2], stO[3], stO[4])) orphans.add(Triple(r, rank, stO))
+                    else runCatching { Diag.log("Classificação: linha sem nome de clube (só o apelido '${r.name.text.trim()}') descartada, posição $rank") }
+                    continue
+                }   // apelido de treinador nunca vira clube
                 else -> fixNumeral(r.name.text.trim())
             }.takeIf { it.length >= 3 } ?: continue
             val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
@@ -217,6 +225,14 @@ object League {
             val (j, v, e, d, pts) = st
             if (!(allZero && r.ints.all { it == 0 }) && !plausible(j, v, e, d, pts)) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números fora do possível: J$j V$v E$e D$d Pts$pts — quadro de transição?)") }; continue }
             out.add(Row(club, r.nick?.text?.trim()?.takeIf { it.length >= 3 }, rank, j, v, e, d, pts, r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
+        }
+        if (orphans.size == 1 && missing.isNotEmpty()) {
+            val left = missing.filter { m -> out.none { Txt.key(it.club) == Txt.key(m) } }
+            if (left.size == 1) {
+                val (r, rank, st) = orphans[0]
+                runCatching { Diag.log("Classificação: linha só com o apelido '${r.name.text.trim()}' (posição $rank) = ${left[0]} (único clube do cadastro que falta)") }
+                out.add(Row(left[0], r.name.text.trim().takeIf { it.length >= 3 }, rank, st[0], st[1], st[2], st[3], st[4], r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
+            }
         }
         return out.ifEmpty { null }
     }

@@ -96,7 +96,8 @@ object Clubs {
         if (junk(n) || junkLike(n)) return null
         // apelido de treinador de OUTRO clube nunca é clube (o carrossel tem o apelido logo abaixo do nome)
         if (!trusted && l.any { o -> o.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(n)) >= 0.85 } == true }) return null
-        val c = find(l, n)
+        // "Sturm Graz ||" = numeral II (o corte de barras no fim de `clean` o apagaria): se o texto cru bate com um clube conhecido, é ele
+        val c = find(l, n) ?: find(l, name.trim())
         if (c != null) {
             var changed = false
             if (src == "carrossel") {
