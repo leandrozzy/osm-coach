@@ -116,7 +116,7 @@ object ResultsIngest {
         val canon = knownClubs(repo, slot, f)
         for (kind in listOf("lres2", "lfix")) {
             val done = f[K.ROUND_DONE]?.value?.filter { it.isDigit() }?.toIntOrNull()
-            val r = LeagueResults.purge(plan(repo, slot, kind), canon, done, Clubs.expected(f, reg)?.div(2)) ?: continue
+            val r = LeagueResults.purge(plan(repo, slot, kind), canon, if (kind == "lres2") done else null, Clubs.expected(f, reg)?.div(2)) ?: continue   // a jogar (lfix): rodada futura é válida
             repo.dao.putPlan(PlanEntity(slot, kind, r.first.toString(), now))
             Diag.log("Limpeza S$slot ($kind): ${r.second} jogo(s) removido(s) do que já estava gravado (não eram clubes da competição ou repetidos)")
         }
@@ -210,29 +210,34 @@ object ResultsIngest {
         // regra do futebol: um clube joga UMA vez por rodada/fase e a rodada comporta clubes/2 jogos (fase da copa: 8/4/2/1); jogo que quebra isso (clube repetido com outro adversário, rodada cheia) é descartado com o motivo
         val capNow = if (stage != null) LeagueResults.cupCap(stage, exp) else exp?.div(2)
         // a tela atual manda: o que estava guardado nesta rodada/fase e bate com outro adversário é de outra edição ou leitura errada (sai)
+        // TUDO em memória primeiro e UMA transação no fim: a observação do OCR não é o registro oficial — o que a leitura nova aceita é que pode mover/trocar o já guardado
         val rootNow = plan(repo, slot, "lres2")
         val dropped = LeagueResults.dropClashes(rootNow, key, rr, games0)
-        if (dropped > 0) { repo.dao.putPlan(PlanEntity(slot, "lres2", rootNow.toString(), now)); Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: $dropped jogo(s) antigo(s) removido(s) (a tela atual mostra outro confronto para o mesmo clube)") }
-        // o jogo não se repete (liga: cada confronto com mando só uma vez): o que a tela atual mostra sob ESTE cabeçalho tira o mesmo confronto de outra jornada (leitura antiga errada)
-        if (stage == null && games0.isNotEmpty()) {
-            val pairsNow = games0.map { Pair(it.home, it.away) }
-            val ev = LeagueResults.evictElsewhere(rootNow, key, rr, pairsNow)
-            if (ev > 0) { repo.dao.putPlan(PlanEntity(slot, "lres2", rootNow.toString(), now)); Diag.log("Resultados S$slot Jornada $rr: $ev jogo(s) guardado(s) em outra jornada removido(s) (a tela atual os mostra na $rr)") }
+        if (dropped > 0) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: $dropped jogo(s) de baixa confiança removido(s) (a tela atual mostra outro confronto para o mesmo clube)")
+        val kept = LeagueResults.fitRound(LeagueResults.games(rootNow, key).filter { it.round == rr }, games0, capNow)
+        if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia; nada foi movido): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
+        val games = kept
+        // o jogo não se repete: SÓ o que a leitura atual ACEITOU tira o mesmo confronto de outra jornada, e só se o guardado lá tem pouca evidência (<3 leituras); rejeitado/ambíguo não mexe em nada
+        if (stage == null && games.isNotEmpty()) {
+            val ev = LeagueResults.evictElsewhere(rootNow, key, rr, games.map { Pair(it.home, it.away) }, maxN = 2)
+            if (ev > 0) Diag.log("Resultados S$slot Jornada $rr: $ev jogo(s) de baixa evidência em outra jornada movido(s) para a $rr (aceito nesta leitura)")
         }
         val fixNow = plan(repo, slot, "lfix")
-        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games0.map { Pair(it.home, it.away) } + pend))
-        if (evP > 0) { repo.dao.putPlan(PlanEntity(slot, "lfix", fixNow.toString(), now)); Diag.log("Resultados S$slot: $evP confronto(s) a jogar de outra rodada removido(s)") }
-        val kept = LeagueResults.fitRound(LeagueResults.games(rootNow, key).filter { it.round == rr }, games0, capNow)
-        if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
-        val games = kept
+        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games.map { Pair(it.home, it.away) } + pend), maxN = 2)
+        if (evP > 0) Diag.log("Resultados S$slot: $evP confronto(s) a jogar de outra rodada movido(s)")
+        var lresOut: JSONObject? = rootNow
         if (games.isNotEmpty()) {
-            val (j, n) = LeagueResults.store(plan(repo, slot, "lres2"), key, rr, games, if (stage != null || closed) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
-            repo.dao.putPlan(PlanEntity(slot, "lres2", j.toString(), now)); added = n
+            val (j, n) = LeagueResults.store(rootNow, key, rr, games, if (stage != null || closed) canon else League.table(plan(repo, slot, "league"), "st").map { it.club }, now)
+            lresOut = j; added = n
         }
+        var lfixOut: JSONObject? = fixNow
         if (pend.isNotEmpty()) {
-            val fixRoot = plan(repo, slot, "lfix")
-            LeagueResults.dropClashes(fixRoot, key, rr, pend.map { LeagueResults.Game(it.first, it.second, 0, 0) })
-            repo.dao.putPlan(PlanEntity(slot, "lfix", LeagueResults.storePending(fixRoot, key, rr, pend, now).toString(), now))
+            LeagueResults.dropClashes(fixNow, key, rr, pend.map { LeagueResults.Game(it.first, it.second, 0, 0) })
+            lfixOut = LeagueResults.storePending(fixNow, key, rr, pend, now)
+        }
+        repo.tx {
+            lresOut?.let { repo.dao.putPlan(PlanEntity(slot, "lres2", it.toString(), now)) }
+            lfixOut?.let { repo.dao.putPlan(PlanEntity(slot, "lfix", it.toString(), now)) }
         }
         val label = if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"
         Diag.log("Resultados S$slot $label: ${p.games.size} jogos lidos (${games.size} válidos), $added novos, ${p.pending.size} a jogar (${pend.size} válidos)")

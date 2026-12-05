@@ -222,13 +222,13 @@ object LeagueResults {
     fun reconcile(lres: JSONObject?, lfix: JSONObject?, comp: String, clubs: Int?): Int {
         var n = 0
         val ck = "copa|$comp"
+        // por PARTIDA (nunca por rodada inteira): confronto a jogar que já tem resultado gravado na MESMA rodada/fase sai da lista de pendentes; o resto das duas listas fica
         for (key in listOf(comp, ck)) {
             for (ps in sections(lfix, key)) {
                 val sc = sections(lres, key).firstOrNull { it.round == ps.round } ?: continue
-                val pAt = maxAt(ps.obj); val sAt = maxAt(sc.obj)
-                if (ps.obj.length() == 0 || sc.obj.length() == 0) continue
-                if (sAt < pAt) { for ((k, _) in entries(sc.obj)) { sc.obj.remove(k); n++ } }
-                else { for ((k, _) in entries(ps.obj)) { ps.obj.remove(k); n++ } }
+                for ((pk, pe) in entries(ps.obj)) {
+                    if (entries(sc.obj).any { (_, re) -> same(re.optString("h"), pe.optString("h")) && same(re.optString("a"), pe.optString("a")) }) { ps.obj.remove(pk); n++ }
+                }
             }
         }
         val league = sections(lres, comp); val cup = sections(lres, ck)
@@ -243,8 +243,6 @@ object LeagueResults {
                 val overL = leagueCap != null && ls.obj.length() > leagueCap
                 val nc = e.optInt("n", 1); val nl = lk.second.optInt("n", 1)
                 when {
-                    nc >= 4 * nl -> { ls.obj.remove(lk.first); n++ }
-                    nl >= 4 * nc -> { cs.obj.remove(k); n++ }
                     over && !overL -> { cs.obj.remove(k); n++ }
                     overL && !over -> { ls.obj.remove(lk.first); n++ }
                 }
@@ -309,7 +307,7 @@ object LeagueResults {
      * A leitura atual, com o cabeçalho da jornada/fase à vista, manda: o mesmo mandante x visitante gravado em OUTRA rodada/fase da mesma chave (leitura antiga atribuída
      * ao cabeçalho errado) sai. Serve ao plano de jogados (`lres2`) e de a jogar (`lfix`); a rodada atual não é tocada. Devolve quantos saíram.
      */
-    fun evictElsewhere(root: JSONObject?, comp: String, round: Int, pairs: List<Pair<String, String>>): Int {
+    fun evictElsewhere(root: JSONObject?, comp: String, round: Int, pairs: List<Pair<String, String>>, maxN: Int = Int.MAX_VALUE): Int {
         root ?: return 0
         if (pairs.isEmpty()) return 0
         val c = root.optJSONObject(target(root, comp)) ?: return 0
@@ -319,7 +317,7 @@ object LeagueResults {
             val r = c.optJSONObject(rk) ?: continue
             for (gk in r.keys().asSequence().toList()) {
                 val e = r.optJSONObject(gk) ?: continue
-                if (pairs.any { (h, a) -> same(h, e.optString("h")) && same(a, e.optString("a")) }) { r.remove(gk); n++ }
+                if (e.optInt("n", 1) <= maxN && pairs.any { (h, a) -> same(h, e.optString("h")) && same(a, e.optString("a")) }) { r.remove(gk); n++ }
             }
             if (r.length() == 0) c.remove(rk)
         }
@@ -427,7 +425,20 @@ object LeagueResults {
             } else {
                 val e = r.getJSONObject(hit)
                 if (e.optInt("gh") == g.gh && e.optInt("ga") == g.ga) e.put("n", e.optInt("n", 1) + 1).put("at", now)
-                // conflito: uma leitura isolada não derruba o placar já confirmado
+                else {
+                    // placar DIFERENTE: candidato conflitante guardado à parte (leituras INDEPENDENTES = capturas com horários distintos; quadros repetidos da mesma captura contam 1)
+                    val alt = e.optJSONObject("alt") ?: JSONObject().also { e.put("alt", it) }
+                    val ck = "${g.gh}-${g.ga}"
+                    val times = alt.optJSONArray(ck) ?: JSONArray().also { alt.put(ck, it) }
+                    if ((0 until times.length()).none { times.optLong(it) == now } && times.length() < 30) times.put(now)
+                    e.put("conf", true)
+                    // corrige só com evidência claramente melhor: ≥3 leituras independentes E ao menos 2 a mais que o placar atual
+                    if (times.length() >= 3 && times.length() >= e.optInt("n", 1) + 2) {
+                        val hist = e.optJSONArray("hist") ?: JSONArray().also { e.put("hist", it) }
+                        hist.put(JSONObject().put("de", "${e.optInt("gh")}-${e.optInt("ga")}").put("n", e.optInt("n", 1)).put("para", ck).put("leituras", times.length()).put("at", now))
+                        e.put("gh", g.gh).put("ga", g.ga).put("n", times.length()).put("at", now).remove("alt"); e.remove("conf")
+                    }
+                }
             }
         }
         root.put("lastAt", now).put("lastComp", comp).put("lastRound", round)
@@ -457,7 +468,7 @@ object LeagueResults {
         val reps = ArrayList<String>(); val map = HashMap<String, String>()
         for (name in count.keys.sortedByDescending { count[it] }) {
             val k = Txt.key(name)
-            val rep = reps.firstOrNull { r -> Txt.key(r) == k || Txt.sim(Txt.key(r), k) >= 0.82 }
+            val rep = reps.firstOrNull { r -> Txt.key(r) == k || same(r, name) }   // II ≠ III (mesma proteção do cadastro); sem limiar frouxo de similaridade
             if (rep == null) { reps.add(name); map[name] = name } else map[name] = rep
         }
         val seen = HashSet<String>(); val out = ArrayList<Stored>()

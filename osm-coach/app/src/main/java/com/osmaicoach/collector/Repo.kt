@@ -16,6 +16,9 @@ object ResultCtx {
 private val LEARN_SEEN = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 class Repo(private val ctx: Context) {
+    /** Várias gravações de planos tudo-ou-nada (uma transação do Room). */
+    suspend fun <T> tx(block: suspend () -> T): T = CoachDb.get(ctx).withTransaction { block() }
+
     /** Ajuste simples do app (SharedPreferences "settings"). */
     fun setting(key: String, def: String): String = Settings.get(ctx, key, def)
 

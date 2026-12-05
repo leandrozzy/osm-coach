@@ -41,9 +41,9 @@ class Round24Test {
         repeat(3) { lres = LeagueResults.store(lres, "copa|c|43", 1, j5, names, 70L).first }
         val n = LeagueResults.reconcile(lres, JSONObject(), "c|43", 20)
         assertTrue(n >= 3)
-        assertTrue(LeagueResults.games(lres, "c|43").none { it.round == 7 })                               // vazamento da copa saiu da liga
+        assertEquals(1, LeagueResults.games(lres, "c|43").count { it.round == 7 })                        // 05/12: liga x copa nunca se excluem por coincidência de confronto/placar (só por capacidade)
         val cup = LeagueResults.games(lres, "copa|c|43")
-        assertEquals(3, cup.size)                                                                          // os 2 jogos da J5 saíram da preliminar (acima do tamanho)
+        assertTrue(cup.size in 1..4)                                                                       // só o limite por capacidade da preliminar (clubes−16) repara; nada por coincidência
         assertEquals(2, LeagueResults.games(lres, "c|43").count { it.round == 5 })
     }
 
@@ -52,7 +52,8 @@ class Round24Test {
         var lres: JSONObject? = LeagueResults.store(null, "c|43", 7, listOf(LeagueResults.Game("Atlas Norte", "Borussia Leste", 1, 2)), names, 10L).first
         val lfix = LeagueResults.storePending(null, "c|43", 7, listOf(Pair("Cruzeiro Sul", "Dinamo Oeste")), 20L)
         LeagueResults.reconcile(lres, lfix, "c|43", 20)
-        assertTrue(LeagueResults.games(lres, "c|43").isEmpty())
+        // 05/12: reconciliação por PARTIDA — resultado confirmado e jogo a jogar da mesma rodada coexistem
+        assertEquals(1, LeagueResults.games(lres, "c|43").size)
         assertEquals(1, LeagueResults.pending(lfix, "c|43", 7).size)
     }
 
