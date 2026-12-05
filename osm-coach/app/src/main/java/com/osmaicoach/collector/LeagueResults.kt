@@ -332,8 +332,8 @@ object LeagueResults {
         for ((h, a) in pend) {
             // o mesmo confronto lido com grafia um pouco diferente é UM só (antes ficava duplicado e a rodada "tinha" jogo a mais)
             val hit = r.keys().asSequence().firstOrNull { k -> r.optJSONObject(k)?.let { e -> same(e.optString("h"), h) && same(e.optString("a"), a) } == true }
-            if (hit != null) r.getJSONObject(hit).put("at", now)
-            else r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("at", now))
+            if (hit != null) r.getJSONObject(hit).let { it.put("at", now).put("n", it.optInt("n", 1) + 1) }
+            else r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h.trim()).put("a", a.trim()).put("n", 1).put("at", now))
         }
         return root
     }
@@ -407,6 +407,8 @@ object LeagueResults {
     /** Nome do clube conhecido (Classificação do início da temporada, meu time, rivais do calendário): os clubes não mudam durante a temporada. */
     fun knownClub(n: String, canon: List<String>): String? = canon.firstOrNull { same(it, n) }
 
+    private const val INDEP_MS = 600_000L
+
     /** Grava as partidas; devolve quantas são NOVAS. Dado existente só é confirmado (n+1); placar conflitante fica com o mais confirmado. */
     fun store(old: JSONObject?, comp: String, round: Int, games: List<Game>, canon: List<String>, now: Long): Pair<JSONObject, Int> {
         val root = old ?: JSONObject()
@@ -424,19 +426,25 @@ object LeagueResults {
                 r.put(Txt.key(h) + "|" + Txt.key(a), JSONObject().put("h", h).put("a", a).put("gh", g.gh).put("ga", g.ga).put("n", 1).put("at", now)); added++
             } else {
                 val e = r.getJSONObject(hit)
-                if (e.optInt("gh") == g.gh && e.optInt("ga") == g.ga) e.put("n", e.optInt("n", 1) + 1).put("at", now)
-                else {
+                val bk = now / INDEP_MS   // leitura INDEPENDENTE = janela de 10 min (quadros seguidos da mesma captura contam 1)
+                if (e.optInt("gh") == g.gh && e.optInt("ga") == g.ga) {
+                    e.put("n", e.optInt("n", 1) + 1).put("at", now)
+                    val rb = e.optJSONArray("rb") ?: JSONArray().also { e.put("rb", it) }
+                    if ((0 until rb.length()).none { rb.optLong(it) == bk } && rb.length() < 30) rb.put(bk)
+                } else {
                     // placar DIFERENTE: candidato conflitante guardado à parte (leituras INDEPENDENTES = capturas com horários distintos; quadros repetidos da mesma captura contam 1)
                     val alt = e.optJSONObject("alt") ?: JSONObject().also { e.put("alt", it) }
                     val ck = "${g.gh}-${g.ga}"
                     val times = alt.optJSONArray(ck) ?: JSONArray().also { alt.put(ck, it) }
-                    if ((0 until times.length()).none { times.optLong(it) == now } && times.length() < 30) times.put(now)
+                    if ((0 until times.length()).none { times.optLong(it) == bk } && times.length() < 30) times.put(bk)
                     e.put("conf", true)
-                    // corrige só com evidência claramente melhor: ≥3 leituras independentes E ao menos 2 a mais que o placar atual
-                    if (times.length() >= 3 && times.length() >= e.optInt("n", 1) + 2) {
+                    // corrige só com evidência claramente melhor: ≥3 leituras INDEPENDENTES E ao menos 2 a mais que as independentes do placar atual
+                    // (o n do placar atual acumula quadros da mesma captura e não serve de régua; sem registro de janelas conta 1)
+                    val curInd = maxOf(1, e.optJSONArray("rb")?.length() ?: 1)
+                    if (times.length() >= 3 && times.length() >= curInd + 2) {
                         val hist = e.optJSONArray("hist") ?: JSONArray().also { e.put("hist", it) }
                         hist.put(JSONObject().put("de", "${e.optInt("gh")}-${e.optInt("ga")}").put("n", e.optInt("n", 1)).put("para", ck).put("leituras", times.length()).put("at", now))
-                        e.put("gh", g.gh).put("ga", g.ga).put("n", times.length()).put("at", now).remove("alt"); e.remove("conf")
+                        e.put("gh", g.gh).put("ga", g.ga).put("n", times.length()).put("at", now).remove("alt"); e.remove("conf"); e.put("rb", JSONArray(times.toString()))
                     }
                 }
             }

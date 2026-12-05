@@ -586,7 +586,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         return when (pd.type) {
             ScreenType.RESULT -> {
                 val rd = pd.round ?: ResultCtx.round ?: f[K.ROUND_DONE]?.value?.toIntOrNull()
-                val j = rd?.let { repo.dao.plan(slot, "mr_R$it")?.json?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
+                val j = rd?.let { ReportKey.find(repo.dao, slot, it, ResultCtx.cup && pd.round == null)?.json?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
                 if (rd == null || j == null) null
                 else if (!j.has("sh")) "S$slot: Resultado da J$rd: não li o placar. Abra de novo e role a tela inteira (placar, estatísticas, notas)."
                 else {

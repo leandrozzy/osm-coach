@@ -58,12 +58,12 @@ class Round29Test {
 
     @Test fun item05_wrongScoreIsCorrectedOnlyByIndependentEvidence() {
         var a: JSONObject? = LeagueResults.store(null, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 2, 1)), names, 1L).first
-        repeat(8) { a = LeagueResults.store(a, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 1, 1)), names, 100L + it).first }   // 8 capturas independentes
+        repeat(8) { a = LeagueResults.store(a, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 1, 1)), names, 100L + it * 3_600_000L).first }   // 8 capturas independentes
         assertEquals(1, LeagueResults.games(a, "c|38").single().ga); assertEquals(1, LeagueResults.games(a, "c|38").single().gh)
         // um OCR ruim contra 2×1 confiável (n=8): não derruba
         var b: JSONObject? = null
-        repeat(8) { b = LeagueResults.store(b, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 2, 1)), names, 10L + it).first }
-        b = LeagueResults.store(b, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 0, 0)), names, 500L).first
+        repeat(8) { b = LeagueResults.store(b, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 2, 1)), names, 10L + it * 3_600_000L).first }
+        b = LeagueResults.store(b, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 0, 0)), names, 500L + 40 * 3_600_000L).first
         assertEquals(2, LeagueResults.games(b, "c|38").single().gh)
         // oito quadros DUPLICADOS (mesma captura) do 1×1 também não derrubam
         repeat(8) { b = LeagueResults.store(b, "c|38", 3, listOf(g("Atlas Norte", "Borussia Leste", 1, 1)), names, 600L).first }

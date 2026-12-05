@@ -435,7 +435,7 @@ object Arts {
         val mine = m.scoreMine ?: return null; val theirs = m.scoreOpp ?: return null
         val res = m.result ?: return null
         val oppCrest = bmp(CrestWeb.find(ctx.filesDir, oppRaw) ?: CrestCut.find(ctx.filesDir, oppRaw))
-        val j = repo.dao.plan(slot, "mr_R$round")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val j = ReportKey.find(repo.dao, slot, m)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
         val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
         // gols lidos do relatório: "23' (casa) gol de X (assistência: Y)"
         val goalLines = ArrayList<String>()

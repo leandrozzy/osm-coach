@@ -150,8 +150,9 @@ internal fun playedRows(d: SlotData): List<PlayedRow> {
     }
     val reports = HashMap<Int, JSONObject>()
     for (p in d.reports) {
-        val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: continue
-        try { reports[r] = JSONObject(p.json) } catch (e: Exception) { }
+        val r = ReportKey.round(p.kind) ?: continue
+        if (ReportKey.isCupKind(p.kind)) continue   // Resultados da liga: relatório de Copa tem chave própria e não entra aqui
+        try { val j = JSONObject(p.json); if (j.optString("mtype") != MatchIdentity.COPA) reports[r] = j } catch (e: Exception) { }
     }
     val league = d.matches.filter { it.mkey.startsWith("L") && it.round != null }.associateBy { it.round!! }
     val pendingOk: (MatchEntity) -> Boolean = { it.result != null || it.scoreMine != null }
@@ -467,7 +468,7 @@ internal fun SlotLearning(slot: Int, d: SlotData) {
     val games = Coach.games(
         d.logs.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() },
         d.reports.mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }
     )
     val ended = Fixtures.seasonEnded(d.fields, d.matches, System.currentTimeMillis())
@@ -522,7 +523,7 @@ internal fun SlotLearning(slot: Int, d: SlotData) {
         Title("Jogo a jogo")
         for (g in games.take(8)) GameCard(g, Coach.review(g))
         // conferência do que foi LIDO da tela de Resultado do último jogo (para achar gol/evento que o OCR perdeu)
-        val lastRep = d.reports.mapNotNull { p -> p.kind.removePrefix("mr_R").toIntOrNull()?.let { r -> r to p } }.maxByOrNull { it.first }
+        val lastRep = d.reports.mapNotNull { p -> ReportKey.round(p.kind)?.let { r -> r to p } }.maxByOrNull { it.first }
         if (lastRep != null) {
             val rj = runCatching { JSONObject(lastRep.second.json) }.getOrNull()
             val evs = rj?.optJSONArray("events")

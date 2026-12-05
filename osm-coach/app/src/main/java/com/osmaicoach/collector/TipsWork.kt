@@ -20,6 +20,9 @@ class TipsWork(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result = runCatching {
         val r = TipsWeekly.run(Repo(applicationContext), force = false)
         Diag.log("Dicas semanais (WorkManager): " + r.message)
+        // as outras duas fontes de aprendizado também acordam aqui (cada uma com a sua janela própria: Base Web 7 dias, modelo da comunidade 24 h), sem depender de abrir o app
+        runCatching { WebKnow.refreshIfStale(applicationContext) }
+        runCatching { MetaRefresh.refreshIfStale(applicationContext) }
         if (r.ran && r.message.startsWith("Não foi possível verificar")) Result.retry() else Result.success()
     }.getOrElse { Result.retry() }
 

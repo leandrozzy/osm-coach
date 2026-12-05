@@ -159,7 +159,7 @@ object SlotRules {
         val mine = repo.playersOf(slot).filter { it.owner == "MY" }
         val out = HashMap<String, Int>()
         for (pl in repo.dao.plansOf(slot)) {
-            if (!pl.kind.startsWith("mr_R")) continue
+            if (!ReportKey.isReport(pl.kind)) continue
             val j = runCatching { JSONObject(pl.json) }.getOrNull() ?: continue
             if (!j.has("mineHome")) continue
             val arr = j.optJSONArray(if (j.optBoolean("mineHome")) "rh" else "ra") ?: continue

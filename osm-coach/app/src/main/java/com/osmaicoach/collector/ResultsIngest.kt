@@ -223,7 +223,7 @@ object ResultsIngest {
             if (ev > 0) Diag.log("Resultados S$slot Jornada $rr: $ev jogo(s) de baixa evidência em outra jornada movido(s) para a $rr (aceito nesta leitura)")
         }
         val fixNow = plan(repo, slot, "lfix")
-        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games.map { Pair(it.home, it.away) } + pend), maxN = 2)
+        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games.map { Pair(it.home, it.away) } + pend), maxN = 1)   // jogo a jogar lido 2+ vezes na rodada dele não sai por uma leitura só (OCR da J7 não desloca a J9)
         if (evP > 0) Diag.log("Resultados S$slot: $evP confronto(s) a jogar de outra rodada movido(s)")
         var lresOut: JSONObject? = rootNow
         if (games.isNotEmpty()) {

@@ -352,6 +352,7 @@ internal fun TipsWeeklyFold(scope: kotlinx.coroutines.CoroutineScope) {
     Fold("📚", "Fontes de aprendizado", st?.takeIf { it.lastOk != null }?.let { "válida em ${at(it.lastOk)}" } ?: "automático") {
         Text("O app aprende sozinho, em segundo plano e sem notificação, para gerar táticas melhores (você não precisa fazer nada). Aqui você só inclui, altera ou exclui sites. Cada fonte mostra se respondeu.", fontSize = 12.5.sp, color = C.MUTED)
         if (st != null && st.lastTry > 0L) Text(TipsWeekly.summary(st, null) + " (última tentativa ${at(st.lastTry)}; próxima ${at(st.nextAt)})", fontSize = 12.5.sp, color = if (st.verifiedAny) C.OK else C.WARN, modifier = Modifier.padding(top = 6.dp))
+        if (st != null && st.lastTry > 0L) Text("Cobertura da varredura: " + (if (st.swept > 0) "${st.swept} de ${TipsWeekly.catalog().size} combinações (formação × estilo) nesta rodada; continua sozinha." else "última varredura completa (${TipsWeekly.catalog().size} combinações)") + ". \"Funciona\" = a fonte respondeu; não garante dica para toda tática.", fontSize = 11.5.sp, color = C.MUTED)
         val stat = st?.sources?.associateBy { it.id } ?: emptyMap()
         for (it in items ?: emptyList()) {
             val s = stat[it.id]

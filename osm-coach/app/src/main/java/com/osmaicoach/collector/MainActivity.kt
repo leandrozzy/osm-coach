@@ -1562,7 +1562,7 @@ internal suspend fun loadSlot(ctx: Context, slot: Int): SlotData {
 
 /** Rodadas que já têm placar lido da análise do jogo. */
 internal fun scoredRounds(reports: List<PlanEntity>): Set<Int> = reports.mapNotNull { p ->
-    val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: return@mapNotNull null
+    val r = ReportKey.round(p.kind) ?: return@mapNotNull null
     val j = try { JSONObject(p.json) } catch (e: Exception) { return@mapNotNull null }
     if (j.has("sh") && j.has("sa")) r else null
 }.toSet()
@@ -3950,7 +3950,7 @@ internal fun LastGameCard(d: SlotData) {
     val games = remember(d.logs, d.reports) {
         Coach.games(
             d.logs.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() },
-            d.reports.mapNotNull { p -> runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull() }
+            d.reports.mapNotNull { p -> runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull() }
         )
     }
     val last = games.filter { it.result != null }.maxByOrNull { it.round } ?: return

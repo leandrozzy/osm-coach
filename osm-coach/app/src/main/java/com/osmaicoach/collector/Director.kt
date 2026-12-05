@@ -374,7 +374,7 @@ object Director {
         // só os jogos da competição atual (os arquivados "tlog_X…" continuam no aprendizado da IA pelos 4 slots)
         repo.dao.tacticLogs(slot).filter { it.kind.startsWith("tlog_R") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }.filter { PlayedTactic.learnable(it) },
         repo.dao.matchReports(slot).mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }
     )
 
@@ -587,7 +587,7 @@ object Director {
     suspend fun recentReports(repo: Repo, slot: Int): List<String> {
         val out = ArrayList<String>()
         val reps = repo.dao.matchReports(slot).mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }.filter { it.has("sh") && it.has("sa") }.sortedByDescending { it.optInt("round") }.take(5)
         for (j in reps) {
             try {

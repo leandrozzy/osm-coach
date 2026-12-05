@@ -9,6 +9,7 @@ import org.json.JSONObject
 object ResultCtx {
     var slot: Int = 0
     var round: Int? = null
+    var cup: Boolean = false
     var at: Long = 0L
 }
 
@@ -100,7 +101,7 @@ class Repo(private val ctx: Context) {
 
     /** Rodadas que já têm placar lido da análise do jogo. */
     suspend fun scoredRounds(slot: Int): Set<Int> = dao.matchReports(slot).mapNotNull { p ->
-        val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: return@mapNotNull null
+        val r = ReportKey.round(p.kind) ?: return@mapNotNull null
         val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { return@mapNotNull null }
         if (j.has("sh") && j.has("sa")) r else null
     }.toSet()
@@ -1668,7 +1669,7 @@ class Repo(private val ctx: Context) {
     ) {
         val now = System.currentTimeMillis()
         val f = fieldMap(slot)
-        val key = "mr_R$round"
+        val key = ReportKey.key(round, roundIsCup(slot, round))
         val old = dao.plan(slot, key)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
         val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
@@ -1773,6 +1774,10 @@ class Repo(private val ctx: Context) {
 
     private fun pct(s: String): Int? = Regex("(\\d{1,3})").find(s)?.groupValues?.get(1)?.toIntOrNull()
 
+    /** A rodada do calendário é só de COPA (todos os jogos com esse número são de copa)? */
+    private suspend fun roundIsCup(slot: Int, round: Int): Boolean =
+        dao.matchesOf(slot).filter { it.round == round }.let { l -> l.isNotEmpty() && l.all { Fixtures.isCup(it) } }
+
     /** Rodada (número do card no Calendário) do jogo de copa a que o relatório se refere: rival igual, ainda sem resultado primeiro; senão a fase igual. */
     private suspend fun cupRoundFor(slot: Int, rep: MatchReportRead): Int? {
         val cups = dao.matchesOf(slot).filter { Fixtures.isCup(it) && it.round != null }
@@ -1793,14 +1798,18 @@ class Repo(private val ctx: Context) {
         val rep = ex.matchReport ?: return 0
         val f = fieldMap(slot)
         var round = rep.round
+        var cupRep = false
         // relatório de COPA (cabeçalho com a fase, sem "Jornada N"): acha o jogo de copa do calendário pelo rival e usa a rodada dele
-        if (round == null && rep.stage != null) round = cupRoundFor(slot, rep)
+        if (round == null && rep.stage != null) { round = cupRoundFor(slot, rep); cupRep = round != null }
         if (round != null) {
+            if (!cupRep) cupRep = rep.stage != null || roundIsCup(slot, round)
             ResultCtx.slot = slot
             ResultCtx.round = round
+            ResultCtx.cup = cupRep
             ResultCtx.at = now
         } else if (ResultCtx.slot == slot && ResultCtx.round != null && now - ResultCtx.at < 600000L) {
             round = ResultCtx.round
+            cupRep = ResultCtx.cup
             ResultCtx.at = now
         } else {
             val done = f[K.ROUND_DONE]?.value?.toIntOrNull()
@@ -1808,7 +1817,7 @@ class Repo(private val ctx: Context) {
             round = done ?: next?.let { it - 1 }
         }
         if (round == null || round <= 0) return 0
-        val key = "mr_R$round"
+        val key = ReportKey.key(round, cupRep)
         val old = dao.plan(slot, key)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
         var changed = 0
@@ -1910,7 +1919,7 @@ class Repo(private val ctx: Context) {
             // identidade ADITIVA do relatório (a chave `mr_R<rodada>` continua; Liga e Copa da mesma rodada ainda dividem a chave): edição + tipo + cid
             runCatching {
                 if (j.optString("eid").isBlank()) j.put("eid", MatchIdentity.edition(this, slot, now))
-                if (j.optString("mtype").isBlank()) j.put("mtype", if (j.optString("stage").isNotBlank()) MatchIdentity.COPA else MatchIdentity.type(fieldMap(slot)))
+                if (j.optString("mtype").isBlank()) j.put("mtype", if (cupRep || j.optString("stage").isNotBlank()) MatchIdentity.COPA else MatchIdentity.type(fieldMap(slot)))
                 if (j.optString("cid").isBlank()) j.put("cid", MatchIdentity.cid(slot, j.optString("eid"), j.optString("mtype"), round, j.optString("stage")))
             }
             dao.putPlan(PlanEntity(slot, key, j.toString(), now))
@@ -1925,7 +1934,7 @@ class Repo(private val ctx: Context) {
             // Sem apelidos legíveis no relatório: descobre o lado pelo nome do meu time ou pelo card do calendário.
             val side = mineSide(slot, round, j.optString("homeTeam"), j.optString("awayTeam")) ?: return
             j.put("mineHome", side)
-            dao.putPlan(PlanEntity(slot, "mr_R$round", j.toString(), now))
+            dao.putPlan(PlanEntity(slot, ReportKey.key(round, j.optString("mtype") == MatchIdentity.COPA), j.toString(), now))
         }
         val mineHome = j.optBoolean("mineHome")
         val hasScore = j.has("sh") && j.has("sa")
@@ -2078,7 +2087,7 @@ class Repo(private val ctx: Context) {
         cleanPollution(slot)
         val now = System.currentTimeMillis()
         for (p in dao.matchReports(slot)) {
-            val round = p.kind.removePrefix("mr_R").toIntOrNull() ?: continue
+            val round = ReportKey.round(p.kind) ?: continue
             val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { continue }
             if (!j.has("sh") || !j.has("sa")) continue
             if (j.has("mom") && Overlay.isChip(j.optString("mom"))) {

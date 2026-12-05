@@ -45,3 +45,42 @@ class Round32Test {
         assertTrue(lres.getJSONObject("copa|liga").getJSONObject("2").has("a"))
     }
 }
+
+class Round32bTest {
+    private val names = listOf("Alfa FC", "Beta FC")
+    private val g = { gh: Int, ga: Int -> LeagueResults.Game("Alfa FC", "Beta FC", gh, ga) }
+
+    @Test fun placarErradoComMuitosQuadrosDaMesmaCapturaEhCorrigidoPorTresCapturasIndependentes() {
+        var r: JSONObject? = null
+        val t0 = 1_000_000_000L
+        repeat(20) { r = LeagueResults.store(r, "c|38", 4, listOf(g(1, 0)), names, t0 + it * 1000L).first }      // 20 quadros da MESMA captura (placar lido errado)
+        for (i in 1..3) r = LeagueResults.store(r, "c|38", 4, listOf(g(2, 1)), names, t0 + i * 3_600_000L).first   // 3 capturas independentes com o certo
+        val e = LeagueResults.games(r, "c|38").single()
+        assertEquals(2, e.gh); assertEquals(1, e.ga)
+    }
+
+    @Test fun placarCertoLidoEmVariasCapturasNaoEhTrocadoPorUmaLeituraErrada() {
+        var r: JSONObject? = null
+        val t0 = 1_000_000_000L
+        for (i in 0..3) r = LeagueResults.store(r, "c|38", 4, listOf(g(1, 0)), names, t0 + i * 3_600_000L).first
+        r = LeagueResults.store(r, "c|38", 4, listOf(g(3, 3)), names, t0 + 9 * 3_600_000L).first
+        assertEquals(1, LeagueResults.games(r, "c|38").single().gh)
+    }
+
+    @Test fun pendenciaLidaDuasVezesNaRodadaDelaNaoSaiPorUmaLeituraDeOutraRodada() {
+        var fix: JSONObject? = null
+        fix = LeagueResults.storePending(fix, "c|38", 9, listOf(Pair("Alfa FC", "Beta FC")), 1L)
+        fix = LeagueResults.storePending(fix, "c|38", 9, listOf(Pair("Alfa FC", "Beta FC")), 2L)
+        val n = LeagueResults.evictElsewhere(fix, "c|38", 7, listOf(Pair("Alfa FC", "Beta FC")), maxN = 1)
+        assertEquals(0, n)
+        assertEquals(1, LeagueResults.pending(fix, "c|38", 9).size)
+    }
+
+    @Test fun chaveDoRelatorioSeparaLigaECopa() {
+        assertEquals("mr_R5", ReportKey.key(5, false))
+        assertEquals("mr_R5_copa", ReportKey.key(5, true))
+        assertEquals(5, ReportKey.round("mr_R5")); assertEquals(5, ReportKey.round("mr_R5_copa"))
+        assertTrue(ReportKey.isCupKind("mr_R5_copa")); assertFalse(ReportKey.isCupKind("mr_R5"))
+        assertNull(ReportKey.round("mr_Q1")); assertFalse(ReportKey.isReport("mr_R5x"))
+    }
+}

@@ -166,7 +166,7 @@ object ArtsVideo {
 
     private class Goal(val min: String?, val who: String, val assist: String?, val ours: Boolean?)
     private suspend fun goalsOf(fx: Facts, m: MatchEntity): Pair<List<Goal>, org.json.JSONObject?> {
-        val j = fx.repo.dao.plan(fx.slot, "mr_R${m.round}")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        val j = ReportKey.find(fx.repo.dao, fx.slot, m)?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
         val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
         val goals = ArrayList<Goal>()
         val evs = j?.optJSONArray("events")
