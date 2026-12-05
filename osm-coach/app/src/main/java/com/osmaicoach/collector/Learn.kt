@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
 object Learned {
     val LABELS = listOf(
         "Contra-ataque", "Jogar pelas alas", "Jogo de passe", "Remate à vista", "Bola longa",
-        "Mentalidade alta", "Atacante a mais", "Ritmo alto", "Avançados ajudando a defender"
+        "Estilo alto (controle)", "Atacante a mais", "Ritmo alto", "Avançados ajudando a defender"
     )
     private val STYLE_ORDER = listOf("Contra-ataque", "Jogar pelas alas", "Jogo de passe", "Remate à vista", "Bola longa")
     const val MIN_GAMES = 8
@@ -157,7 +157,7 @@ object Learned {
 
     /**
      * O que os seus jogos ensinaram, em português (os efeitos mais fortes primeiro).
-     * Ex.: "Contra-ataque: seus gols −55%" ou "Mentalidade alta: gols do rival +20%".
+     * Ex.: "Contra-ataque: seus gols −55%" ou "Estilo alto: gols do rival +20%".
      */
     fun explain(m: Model, max: Int = 4): List<String> {
         val out = ArrayList<Pair<Double, String>>()

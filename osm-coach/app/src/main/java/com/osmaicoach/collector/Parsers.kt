@@ -712,7 +712,7 @@ object Parsers {
         val mk = m.optString("marking").takeIf { it.isNotBlank() }?.let { Osm.marking(it) }
         val wantMk = Osm.marking(plan.optString("marking"))
         if (mk != null && wantMk != null && mk != wantMk) out.add("Marcação $mk — a gerada é $wantMk")
-        for ((k, label) in listOf("pressure" to "Pressão", "mentality" to "Mentalidade", "tempo" to "Temporização")) {
+        for ((k, label) in listOf("pressure" to "Pressão", "mentality" to "Estilo", "tempo" to "Temporização")) {
             val got = m.optString(k).toIntOrNull() ?: continue
             val want = plan.optString(k).toIntOrNull() ?: continue
             if (abs(got - want) > PlayedTactic.SLIDER_TOL) out.add("$label $got — a gerada é $want")

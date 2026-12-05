@@ -1271,7 +1271,7 @@ object Director {
         val best = cands.firstOrNull()
         val table = cands.distinctBy { it.tactic.formation + it.tactic.playStyle }.take(8).joinToString("\n") { c ->
             val p = prob(c.tactic, c.rows)
-            "${c.tactic.formation} • ${c.tactic.playStyle} • mentalidade ${c.tactic.mentality} • ${c.tactic.marking} • impedimento ${c.tactic.offside} " +
+            "${c.tactic.formation} • ${c.tactic.playStyle} • Estilo (controle) ${c.tactic.mentality} • ${c.tactic.marking} • impedimento ${c.tactic.offside} " +
                 "• desarme ${c.tactic.tackle} => ${pct(p)} (pontos esperados ${"%.2f".format(c.points)})"
         }
         val statLines = ArrayList<String>()

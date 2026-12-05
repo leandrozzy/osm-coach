@@ -35,7 +35,7 @@ object SlotDecision {
 
     // ------------------------------------------------------------------ evidência por slider
     /** Campos de configuração (na ordem de `SlotCharts.configKey`): 0 formação, 1 estilo, 2 pressão, 3 mentalidade, 4 ritmo, 5.. demais. */
-    val FIELD_NAMES = listOf("Formação", "Estilo", "Pressão", "Mentalidade", "Ritmo", "Marcação", "Fora-de-jogo", "Desarme", "Ataque", "Meio", "Defesa")
+    val FIELD_NAMES = listOf("Formação", "Estilo", "Pressão", "Estilo (controle)", "Temporização", "Marcação", "Fora-de-jogo", "Desarme", "Ataque", "Meio", "Defesa")
     private val SLIDER_IDX = listOf(2, 3, 4)
 
     class Evidence(val field: String, val aLabel: String, val a: Ppg, val bLabel: String, val b: Ppg) {

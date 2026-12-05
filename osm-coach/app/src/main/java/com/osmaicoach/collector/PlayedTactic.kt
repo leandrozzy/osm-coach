@@ -21,7 +21,7 @@ object PlayedTactic {
     /** Campos comparados, na ordem da tabela da aba Tática (sem "lados" nem "bolas paradas"). */
     val FIELDS = listOf("formation", "playStyle", "pressure", "mentality", "tempo", "marking", "offside", "tackle", "advAttack", "advMid", "advDef")
     val LABEL = mapOf(
-        "formation" to "Formação", "playStyle" to "Estilo de jogo", "pressure" to "Pressão", "mentality" to "Mentalidade", "tempo" to "Temporização",
+        "formation" to "Formação", "playStyle" to "Estilo de jogo", "pressure" to "Pressão", "mentality" to "Estilo", "tempo" to "Temporização",
         "marking" to "Marcação", "offside" to "Impedimento", "tackle" to "Desarme", "advAttack" to "Avançados", "advMid" to "Médios", "advDef" to "Defesas"
     )
     val SLIDERS = setOf("pressure", "mentality", "tempo")

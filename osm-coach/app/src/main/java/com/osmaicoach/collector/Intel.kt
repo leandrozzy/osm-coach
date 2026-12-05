@@ -567,7 +567,7 @@ object WinModel {
             val edgeM = my - rv
             if (m != 0.0) {
                 val (mm, mo) = if (edgeM <= -4) Pair(0.07, 0.15) else if (edgeM >= 4) Pair(0.15, 0.07) else Pair(0.12, 0.10)
-                t.add(Term("Mentalidade ${p.mentality}", mm * m, mo * m))
+                t.add(Term("Estilo (controle) ${p.mentality}", mm * m, mo * m))
             }
             (i.meta ?: Meta.template(edgeM, i.home, i.rivalFormation))?.let { tpl ->
                 if (Meta.follows(tpl, p.formation, p.style, p.pressure, p.mentality, p.tempo)) {
