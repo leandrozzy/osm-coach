@@ -812,11 +812,16 @@ object Parsers {
 
     /** Identidade do rival no cabeçalho do analista: nome do time (1ª linha da esquerda, acima do apelido) e apelido. Vazio = página rolada sem cabeçalho. */
     fun reportIdentity(o: OcrResult, nick: String?): List<String> {
-        val team = o.lines.filter { it.xc < 0.47f && it.yc < 0.45f }.minByOrNull { it.yc }?.text?.trim()
-            ?.takeIf { t ->
-                val n = Txt.norm(t)
-                t.length in 3..32 && NOTE_WORDS.none { n.contains(it) } && !Regex("\\[[^\\]]{1,4}\\]\\s*$").containsMatchIn(t)
-            }
+        // Ruído do OCR antes do nome ("=", "•", ícone) não descarta o clube: limpa as pontas e procura o 1º nome válido ANTES da nota do analista.
+        var team: String? = null
+        for (ln in o.lines.filter { it.xc < 0.47f && it.yc < 0.45f }.sortedBy { it.yc }) {
+            val t = ln.text.trim().trim { !it.isLetterOrDigit() && it != ')' }.trim()
+            val n = Txt.norm(t)
+            if (NOTE_WORDS.any { n.contains(it) }) break          // chegou na nota: o cabeçalho acabou
+            if (t.count { it.isLetter() } < 3 || t.length > 32) continue
+            if (Regex("\\[[^\\]]{1,4}\\]\\s*$").containsMatchIn(t)) continue   // linha do apelido ("... [S1]")
+            team = t; break
+        }
         return listOfNotNull(team, nick?.takeIf { Evidence.plausibleNick(it) })
     }
 

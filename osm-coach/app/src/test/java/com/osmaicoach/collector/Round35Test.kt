@@ -81,10 +81,31 @@ class Round35Test {
     @Test fun headerlessPageInheritsOnlyFromProvenSameSlotSession() {
         val ex0 = Extraction(ScreenType.REPORT, fields = emptyMap())
         val ocr = Fx.ocr(Fx.line("Pelo que pude ver, X deu ordens", 0.2f, 0.4f, 0.4f))
-        val ctx = Triple(1, "Fluminense", 1000L)
-        assertEquals(listOf("Fluminense"), ReportRoute.prepare(ex0, ocr, 1, ctx, 2000L).teamCandidates)
-        assertTrue(ReportRoute.prepare(ex0, ocr, 2, ctx, 2000L).teamCandidates.isEmpty())             // trocou de slot
-        assertTrue(ReportRoute.prepare(ex0, ocr, 1, ctx, 1000L + 700_000L).teamCandidates.isEmpty())  // contexto velho
-        assertTrue(ReportRoute.prepare(ex0, ocr, 1, null, 2000L).teamCandidates.isEmpty())            // sem contexto
+        val ctx = ReportCtx(1, "Fluminense", 1000L, "23")
+        assertEquals(listOf("Fluminense"), ReportRoute.prepare(ex0, ocr, 1, ctx, "23", 2000L).teamCandidates)
+        assertTrue(ReportRoute.prepare(ex0, ocr, 2, ctx, "23", 2000L).teamCandidates.isEmpty())             // trocou de slot
+        assertTrue(ReportRoute.prepare(ex0, ocr, 1, ctx, "23", 1000L + 700_000L).teamCandidates.isEmpty())  // contexto velho
+        assertTrue(ReportRoute.prepare(ex0, ocr, 1, ctx, "24", 2000L).teamCandidates.isEmpty())             // mesma rival, OUTRA rodada
+        assertTrue(ReportRoute.prepare(ex0, ocr, 1, null, "23", 2000L).teamCandidates.isEmpty())            // sem contexto
+    }
+
+    @Test fun ocrNoiseBeforeTheClubNameIsIgnored() {
+        fun cands(vararg head: OcrLine) = Parsers.report(Fx.ocr(*(head.toList() + note().drop(1)).toTypedArray())).teamCandidates
+        assertTrue(cands(Fx.line("= Fluminense", 0.20f, 0.27f, 0.2f, 0.04f)).contains("Fluminense"))
+        assertTrue(cands(Fx.line("=Fluminense", 0.20f, 0.27f, 0.2f, 0.04f)).contains("Fluminense"))
+        assertTrue(cands(Fx.line("=", 0.06f, 0.27f, 0.02f), Fx.line("Fluminense", 0.20f, 0.275f, 0.2f, 0.04f)).contains("Fluminense"))
+        assertTrue(cands(Fx.line("• Fluminense •", 0.20f, 0.27f, 0.2f, 0.04f)).contains("Fluminense"))
+        // só ruído/sem nome: nenhum candidato de time (a nota não vira nome)
+        assertFalse(cands(Fx.line("=", 0.06f, 0.27f, 0.02f)).any { it.contains("Pelo que") || it.contains("Tenho") })
+    }
+
+    @Test fun fiveStylesAreReadAndNothingIsInvented() {
+        assertEquals(5, Osm.STYLES.size)
+        for (st in Osm.STYLES) {
+            val ex = Parsers.report(Fx.ocr(*(note() + listOf(Fx.line(st, 0.70f, 0.03f, 0.15f))).toTypedArray()))
+            assertEquals(st, ex.fields[K.RIVAL_PLAN]?.value)
+        }
+        val bare = Parsers.report(Fx.ocr(*note().toTypedArray()))   // só a nota: sem estilo/marcação/impedimento na tela
+        assertNull(bare.fields[K.RIVAL_PLAN]); assertNull(bare.fields[K.RIVAL_MARKING]); assertNull(bare.fields[K.RIVAL_OFFSIDE])
     }
 }

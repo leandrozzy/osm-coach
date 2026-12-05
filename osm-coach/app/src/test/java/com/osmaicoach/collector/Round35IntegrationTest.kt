@@ -19,7 +19,7 @@ class Round35IntegrationTest {
     private lateinit var ctx: Context
     private lateinit var db: CoachDb
     private lateinit var repo: Repo
-    private var reportCtx: Triple<Int, String, Long>? = null
+    private var reportCtx: ReportCtx? = null
     private val machine = SlotStateMachine()
     private var now = System.currentTimeMillis()
 
@@ -35,12 +35,13 @@ class Round35IntegrationTest {
     private suspend fun slot(s: Int, team: String, rival: String, nick: String = "") {
         field(s, K.TEAM, team); field(s, K.RIVAL_TEAM, rival); if (nick.isNotEmpty()) field(s, K.RIVAL_NICK, nick); field(s, K.ROUND, "23")
     }
-    private fun note(team: String = "Fluminense", nick: String = "UzM NeyDA CLT [S1]", form: String = "6-3-1 A") = listOf(
-        Fx.line(team, 0.20f, 0.27f, 0.2f, 0.04f), Fx.line(nick, 0.20f, 0.32f, 0.2f, 0.04f),
+    private fun note(team: String = "Fluminense", noise: String = "", nick: String = "UzM NeyDA CLT [S1]", form: String = "6-3-1 A") = listOf(
+        Fx.line(if (noise == "SEP") team else noise + team, 0.20f, 0.275f, 0.2f, 0.04f), Fx.line(nick, 0.20f, 0.32f, 0.2f, 0.04f),
         Fx.line("Pelo que pude ver, $team deu ordens aos jogadores para usarem entradas Agressivo.", 0.20f, 0.38f, 0.4f),
         Fx.line("Também consegui descobrir a formação. Parece que vão jogar num $form", 0.20f, 0.42f, 0.4f),
         Fx.line("Tenho a certeza que eles não foram em Estágio.", 0.20f, 0.46f, 0.3f), Fx.line("Nível do estádio: 2", 0.10f, 0.51f, 0.12f)
     )
+    private fun withNoiseLine(l: List<OcrLine>, noise: String) = if (noise == "SEP") listOf(Fx.line("=", 0.06f, 0.268f, 0.02f)) + l else l
     private fun campo(withHeader: Boolean = true) = Fx.ocr(*((if (withHeader) note() else note().drop(2)) + listOf(Fx.line("Formação: 6-3-1 A", 0.70f, 0.03f, 0.2f))).toTypedArray())
     private fun tatica(withHeader: Boolean = true) = Fx.ocr(*((if (withHeader) note() else note().drop(2)) + listOf(
         Fx.line("Jogo de passe", 0.70f, 0.03f, 0.15f), Fx.line("Marcação", 0.67f, 0.68f, 0.08f), Fx.line("À zona", 0.67f, 0.72f, 0.06f),
@@ -50,10 +51,10 @@ class Round35IntegrationTest {
     private suspend fun capture(o: OcrResult): Int? {
         now += 3000
         var ex = Parsers.report(o)
-        ex = ReportRoute.prepare(ex, o, machine.current, reportCtx, now)
+        ex = ReportRoute.prepare(ex, o, machine.current, reportCtx, machine.current?.let { repo.fieldMap(it)[K.ROUND]?.value }, now)
         val asg = machine.onScreen(ScreenType.REPORT, ex.teamCandidates, ex.roundRead, ex.ownerTeam, repo.knownIdentities())
         val rv = ex.teamCandidates.firstOrNull()
-        if (asg.slot != null && rv != null) reportCtx = Triple(asg.slot!!, rv, now)
+        if (asg.slot != null && rv != null) reportCtx = ReportCtx(asg.slot!!, rv, now, repo.fieldMap(asg.slot!!)[K.ROUND]?.value)
         if (asg.slot == null) return null
         repo.apply(asg.slot, ex, "ocr", now); return asg.slot
     }
@@ -118,6 +119,33 @@ class Round35IntegrationTest {
         val before = snap(1)
         assertNull(capture(tatica(withHeader = false)))
         assertEquals(before, snap(1))
+    }
+
+    @Test fun a1_noiseBeforeClub_savedClubWithoutCoachNick_bothOrders_neighbourIntact() = run {
+        for (noise in listOf("= ", "=", "• ", "SEP")) for (order in listOf(0, 1)) {
+            setUpFresh()
+            slot(1, "Meu S1", "Fluminense"); slot(2, "Meu S2", "Outro Rival", "Fulano Y")   // clube salvo, SEM apelido do técnico
+            val before2 = snap(2)
+            machine.adopt(2)
+            fun page(tac: Boolean) = Fx.ocr(*(withNoiseLine(note(noise = noise), noise) + (if (tac) listOf(
+                Fx.line("Jogo de passe", 0.70f, 0.03f, 0.15f), Fx.line("Marcação", 0.67f, 0.68f, 0.08f), Fx.line("À zona", 0.67f, 0.72f, 0.06f),
+                Fx.line("Fazer fora-de-jogo", 0.95f, 0.68f, 0.15f), Fx.line("Sim", 0.95f, 0.72f, 0.04f)) else listOf(Fx.line("Formação: 6-3-1 A", 0.70f, 0.03f, 0.2f)))).toTypedArray())
+            for (tac in if (order == 0) listOf(false, true) else listOf(true, false)) assertEquals("ruído '$noise'", 1, capture(page(tac)))
+            assertRead(1)
+            assertEquals(before2, snap(2))
+        }
+    }
+
+    @Test fun a4_sameRivalNewRound_headerlessPageIsNotMerged_headerPageIsTheNewGame() = run {
+        slot(1, "Meu S1", "Fluminense")
+        assertEquals(1, capture(campo()))
+        assertEquals("6-3-1 A", fields(1)[K.RIVAL_FORMATION])
+        field(1, K.ROUND, "24")   // Pré-jogo: próxima rodada, MESMO rival
+        val before = snap(1)
+        assertNull("página rolada sem cabeçalho não herda a rodada anterior", capture(tatica(withHeader = false)))
+        assertEquals(before, snap(1))
+        assertEquals("com cabeçalho é leitura da tela atual", 1, capture(tatica()))
+        assertEquals("Jogo de passe", fields(1)[K.RIVAL_PLAN])
     }
 
     private suspend fun setUpFresh() {

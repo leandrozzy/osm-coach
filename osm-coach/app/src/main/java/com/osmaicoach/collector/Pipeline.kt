@@ -114,7 +114,7 @@ class FramePipeline private constructor(private val ctx: Context) {
     private val lastOwners = HashMap<ScreenType, Triple<Int, String, Long>>()
     private val noSlot = ArrayList<Pair<Extraction, Long>>()
     /** Última Análise do rival com cabeçalho provado: (slot, nome do rival, hora). Só páginas rolada da MESMA sessão herdam daqui. */
-    private var reportCtx: Triple<Int, String, Long>? = null
+    private var reportCtx: ReportCtx? = null
 
     private var lastType: ScreenType? = null
     private var lastCheck = ""
@@ -1275,7 +1275,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             Diag.parsed.incrementAndGet()
 
             // Rolando a lista o cabeçalho some: reaproveita o dono lido por último (mesmo tipo e slot, até 10 min).
-            if (type == ScreenType.REPORT) ex = ReportRoute.prepare(ex, ocr, machine.current, reportCtx, now)
+            if (type == ScreenType.REPORT) ex = ReportRoute.prepare(ex, ocr, machine.current, reportCtx, machine.current?.let { repo.fieldMap(it)[K.ROUND]?.value }, now)
             if (ex.ownerTeam == null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                 val lo = lastOwners[type]
                 if (lo != null && now - lo.third < 600000L && lo.first == (machine.current ?: -1)) {
@@ -1364,7 +1364,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             val cur = asg.slot
             if (type == ScreenType.REPORT) {
                 val rv = ex.teamCandidates.firstOrNull()
-                if (cur != null && rv != null) reportCtx = Triple(cur, rv, now)
+                if (cur != null && rv != null) reportCtx = ReportCtx(cur, rv, now, repo.fieldMap(cur)[K.ROUND]?.value)
                 else if (cur == null && ex.teamCandidates.isNotEmpty()) Diag.log("Análise do rival (${ex.teamCandidates.joinToString(" / ")}): ${asg.reason} — nada gravado")
                 else if (cur == null) Diag.log("Análise do rival sem cabeçalho e sem sessão provada — nada gravado")
             }
@@ -1629,6 +1629,9 @@ object SigCompare {
     }
 }
 
+/** Identidade provada da última Análise do rival: slot, nome do rival, hora e rodada do slot nesse momento. */
+data class ReportCtx(val slot: Int, val rival: String, val at: Long, val round: String?)
+
 /** Identidade da Análise do rival antes de gravar: página rolada só herda a identidade provada da Análise anterior do MESMO slot (≤10 min). */
 object ReportRoute {
     /** Uma leitura guardada sem slot só pode ir para o slot cujo rival/time ela prova (nada de "primeiro slot reconhecido"). */
@@ -1640,9 +1643,10 @@ object ReportRoute {
         else -> false
     }
 
-    fun prepare(ex: Extraction, ocr: OcrResult, current: Int?, ctx: Triple<Int, String, Long>?, now: Long): Extraction {
+    fun prepare(ex: Extraction, ocr: OcrResult, current: Int?, ctx: ReportCtx?, curRound: String?, now: Long): Extraction {
         if (ex.teamCandidates.isNotEmpty()) return ex
-        if (ctx != null && ctx.first == current && now - ctx.third < 600000L && Parsers.isAnalysis(ocr)) return ex.copy(teamCandidates = listOf(ctx.second))
+        // mesma sessão = mesmo slot, ≤10 min E a rodada do slot não mudou (mesmo rival em outra rodada é OUTRA partida)
+        if (ctx != null && ctx.slot == current && now - ctx.at < 600000L && ctx.round == curRound && Parsers.isAnalysis(ocr)) return ex.copy(teamCandidates = listOf(ctx.rival))
         return if (Parsers.isAnalysis(ocr)) ex else Extraction(ScreenType.REPORT, needsAi = true, note = "sem nome do rival")
     }
 }
