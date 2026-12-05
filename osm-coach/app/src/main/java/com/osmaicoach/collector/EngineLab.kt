@@ -299,7 +299,7 @@ object LabEval {
             if (kick != null && j.optLong("frozenAt") > kick) { skip("previsão registrada depois do início"); continue }
             val preds = j.optJSONObject("preds")
             if (preds == null) { skip("sem previsões"); continue }
-            val played = PlayedTactic.forLog(repo, slot, round, j.optString("rival"))
+            val played = PlayedTactic.forLog(repo, slot, round, j.optString("rival"), j.optString("mtype").ifBlank { null })
             val which = when {
                 PlayedTactic.classify(j.optJSONObject("std") ?: JSONObject(), played).usage == PlayedTactic.SEGUIU -> "stdTactic"
                 PlayedTactic.classify(j.optJSONObject("lab") ?: JSONObject(), played).usage == PlayedTactic.SEGUIU -> "labTactic"

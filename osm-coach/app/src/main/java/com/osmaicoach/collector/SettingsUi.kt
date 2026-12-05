@@ -880,7 +880,7 @@ internal fun SettingsTab() {
                                     Spacer(Modifier.width(8.dp))
                                     Column {
                                         Text("S${i.slot} ${i.team} • ${i.players} jogadores • ${i.matches} jogos", fontSize = 14.sp)
-                                        prev.firstOrNull { it.slot == i.slot }?.let { p -> Text("Prévia: grava ${p.fields} campos e ${p.plans} planos que faltam; mantém ${p.keptNewer} campos mais novos; nada é apagado.", fontSize = 11.5.sp, color = C.MUTED) }
+                                        prev.firstOrNull { it.slot == i.slot }?.let { p -> Text("Prévia: grava ${p.fields} campos e ${p.plans} planos que faltam; mantém ${p.keptNewer} dados mais novos${if (p.legacy > 0) "; guarda ${p.legacy} relatório(s) de outra edição só como histórico" else ""}; nada é apagado.", fontSize = 11.5.sp, color = C.MUTED) }
                                     }
                                 }
                             }

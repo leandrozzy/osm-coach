@@ -51,7 +51,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions { unitTests.isReturnDefaultValues = true; unitTests.isIncludeAndroidResources = true }
 }
 
 dependencies {
@@ -72,5 +72,15 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
+    testImplementation("org.robolectric:robolectric:4.14.1")   // Room real em memória nos testes de integração (só nos testes)
+    testImplementation("androidx.test:core:1.6.1")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.0")   // testa o esquema/consultas da Base Mundial com SQLite de verdade (só nos testes)
+}
+
+// Robolectric offline (sandbox sem acesso do JVM ao Maven): ROBOLECTRIC_DIR aponta para a pasta com o android-all-instrumented já baixado. Na CI fica vazio e ele baixa sozinho.
+tasks.withType<Test>().configureEach {
+    System.getenv("ROBOLECTRIC_DIR")?.takeIf { it.isNotBlank() }?.let {
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.dependency.dir", it)
+    }
 }

@@ -134,18 +134,23 @@ object PlayedTactic {
     }
 
     /** Registro da partida de um jogo já jogado (usa a identidade guardada no tlog: rodada, rival e a competição atual do slot). */
-    suspend fun forLog(repo: Repo, slot: Int, round: Int, rival: String?): JSONObject? {
+    suspend fun forLog(repo: Repo, slot: Int, round: Int, rival: String?, type: String? = null): JSONObject? {
         val f = repo.fieldMap(slot)
         val comp = f[K.COMPETITION]?.value ?: f[K.HUB_TITLE]?.value
-        // tenta o id com o tipo da competição atual (Copa/Batalha) e depois o id de Liga (sem sufixo)
-        for (tag in listOf(typeTag(f), "").distinct()) {
+        // O TIPO vem do jogo do relatório/tlog (não da tela aberta): Copa lê só o registro de Copa, Liga só o de Liga. Sem tipo informado (legado) vale o antigo.
+        val tags = if (!type.isNullOrBlank()) listOf(when (type) { MatchIdentity.COPA -> "#copa"; MatchIdentity.BATALHA -> "#batalha"; else -> "" })
+                   else listOf(typeTag(f), "").distinct()
+        for (tag in tags) {
             val id = matchId(slot, comp.orEmpty() + tag, f[K.ROUND_TOTAL]?.value, round, rival)
             val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
             if (rec != null) return carryFrom(rec, id, round, otherRecords(repo, slot))
         }
-        val id = matchId(slot, comp.orEmpty() + typeTag(f), f[K.ROUND_TOTAL]?.value, round, rival)
+        val id = matchId(slot, comp.orEmpty() + tags.first(), f[K.ROUND_TOTAL]?.value, round, rival)
         return carryFrom(null, id, round, otherRecords(repo, slot))
     }
+
+    /** Atalho para testes de integração (chamada bloqueante de [forLog]). */
+    fun forLogBlocking(repo: Repo, slot: Int, round: Int, rival: String?, type: String?): JSONObject? = kotlinx.coroutines.runBlocking { forLog(repo, slot, round, rival, type) }
 
     /** Campos LIDOS neste jogo (herdados da leitura anterior ficam de fora: valem só como "última conhecida", nunca como aplicação confirmada). */
     fun readNow(played: JSONObject?): Map<String, String> = FIELDS.mapNotNull { f -> cell(played, f)?.takeIf { !it.optBoolean("carried") }?.optString("v")?.takeIf { it.isNotBlank() }?.let { f to it } }.toMap()

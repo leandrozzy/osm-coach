@@ -310,6 +310,9 @@ abstract class CoachDb : RoomDatabase() {
         @Volatile
         private var inst: CoachDb? = null
 
+        /** Só para testes de integração: troca o banco compartilhado por um em memória (null volta ao normal). */
+        internal fun setForTest(db: CoachDb?) { inst = db }
+
         fun get(ctx: Context): CoachDb = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(ctx.applicationContext, CoachDb::class.java, "osm_coach.db")
                 .build().also { inst = it }

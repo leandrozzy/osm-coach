@@ -1684,7 +1684,8 @@ class Repo(private val ctx: Context) {
         val key = ReportKey.key(round, cupM)
         val old = ReportKey.find(dao, slot, round, cupM)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
-        val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+        val tlPlan = tlogOfType(slot, round, cupM)
+        val tl = tlPlan?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
         val myTeam = f[K.TEAM]?.value ?: "Meu time"
         val rival = tl?.optString("rival")?.takeIf { it.isNotBlank() && it != NI } ?: f[K.RIVAL_TEAM]?.value ?: "Adversário"
         j.put("round", round)
@@ -1711,12 +1712,19 @@ class Repo(private val ctx: Context) {
         j.put("stats", stats)
         dao.putPlan(PlanEntity(slot, key, j.toString(), now))
         // permite corrigir um resultado já registrado: limpa o resultado da tática para o vínculo gravar o novo
-        val tp = dao.plan(slot, "tlog_R$round")
-        if (tp != null && tl != null) {
+        if (tlPlan != null && tl != null) {
             tl.put("result", org.json.JSONObject.NULL)
-            dao.putPlan(PlanEntity(slot, "tlog_R$round", tl.toString(), tp.at))
+            dao.putPlan(PlanEntity(slot, tlPlan.kind, tl.toString(), tlPlan.at))
         }
         linkResult(slot, round, j, now)
+    }
+
+    /** Log de tática da rodada DO TIPO pedido (Copa x Liga/Batalha): o da rodada se o tipo gravado bate (sem tipo só vale como Liga), senão o deslocado; nunca o de outro tipo. */
+    private suspend fun tlogOfType(slot: Int, round: Int, cup: Boolean): PlanEntity? {
+        val main = dao.plan(slot, "tlog_R$round")
+        val t = main?.json?.let { runCatching { org.json.JSONObject(it).optString("mtype") }.getOrNull() }
+        if (main != null && t != null && (if (t.isBlank()) !cup else (t == MatchIdentity.COPA) == cup)) return main
+        return dao.plan(slot, MatchIdentity.displacedKind(if (cup) MatchIdentity.COPA else MatchIdentity.LIGA, round))
     }
 
     // ------------------------------------------------------------------ treinos informados à mão
@@ -1931,6 +1939,7 @@ class Repo(private val ctx: Context) {
         if (changed > 0 || old == null) {
             // identidade ADITIVA do relatório (a chave `mr_R<rodada>` continua; Liga e Copa da mesma rodada ainda dividem a chave): edição + tipo + cid
             runCatching {
+                if (changed > 0) j.put("obsAt", now)   // hora da OBSERVAÇÃO que gerou este valor (nunca a de uma cópia/importação)
                 if (j.optString("eid").isBlank()) j.put("eid", MatchIdentity.edition(this, slot, now))
                 if (j.optString("mtype").isBlank()) j.put("mtype", if (cupRep || j.optString("stage").isNotBlank()) MatchIdentity.COPA else MatchIdentity.type(fieldMap(slot)))
                 if (j.optString("cid").isBlank()) j.put("cid", MatchIdentity.cid(slot, j.optString("eid"), j.optString("mtype"), round, j.optString("stage")))
@@ -1970,6 +1979,19 @@ class Repo(private val ctx: Context) {
             ?: (if (j.optString("stage").isNotBlank()) true else null)
             ?: rType?.let { it == MatchIdentity.COPA }
             ?: (if (dao.matchesOf(slot).none { it.round == round && Fixtures.isCup(it) }) false else null)
+        // PRECEDÊNCIA: relatório de OUTRA edição fica guardado (não ativo); placar já confirmado no jogo certo só cede a observação MAIS NOVA da mesma edição
+        // (relatório sem edição/hora comprovadas nunca vence). Vale na gravação, na reabertura do slot e depois de importar diagnóstico.
+        run {
+            val eid = j.optString("eid")
+            val curEd = dao.plan(slot, "edition")?.json?.let { runCatching { org.json.JSONObject(it).optString("id") }.getOrNull() }.orEmpty()
+            if (eid.isNotBlank() && curEd.isNotBlank() && eid != curEd) { Diag.log("S$slot J$round: relatório de outra edição, mantido só como histórico"); return }
+            if (mine != null && opp != null && repCup != null) {
+                val tgt = MatchIdentity.pickCalendar(dao.matchesOf(slot).filter { it.round == round }, repCup, oppName)
+                if (tgt?.scoreMine != null && (tgt.scoreMine != mine || tgt.scoreOpp != opp) && (eid.isBlank() || j.optLong("obsAt", 0L) <= tgt.updatedAt)) {
+                    Diag.log("S$slot J$round: relatório ${mine}x$opp NÃO substitui o placar confirmado ${tgt.scoreMine}x${tgt.scoreOpp} (observação mais antiga ou sem edição)"); return
+                }
+            }
+        }
         if (mine != null && opp != null && repCup != null) {
             setManualMatch(slot, round, oppName, mine, opp, mineHome, repCup)
             // jogo desta rodada acabou: a "próxima rodada" passa a ser a seguinte e o horário antigo sai
@@ -2009,7 +2031,7 @@ class Repo(private val ctx: Context) {
         runCatching {
             val legacy = !t.has("usage") && (t.has("deviated") || PlayedTactic.FIELDS.any { t.has("gen" + it.replaceFirstChar { c -> c.uppercase() }) })
             if (!legacy) {
-                val played = PlayedTactic.forLog(this, slot, round, t.optString("rival").ifBlank { oppName })
+                val played = PlayedTactic.forLog(this, slot, round, t.optString("rival").ifBlank { oppName }, effType)
                 val resultForm = side("formacao", true)?.let { Formations.canonical(it) }
                 val extra = HashMap<String, String>()
                 resultForm?.let { extra["formation"] = it }

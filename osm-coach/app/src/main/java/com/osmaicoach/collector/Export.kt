@@ -365,7 +365,16 @@ object DiagRestore {
     fun writeField(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
     fun writeRow(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
 
-    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int)
+    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int, val legacy: Int = 0)
+
+    /** Relatório/tática de OUTRA edição: volta só como histórico (`legacy_<chave>`), nunca na chave ativa nem na fila de reconciliação. */
+    fun otherEdition(kind: String, json: String, curEd: String): Boolean {
+        if (!(ReportKey.isReport(kind) || kind.startsWith("tlog_R") || kind.startsWith("tlog_Q")) || curEd.isBlank()) return false
+        val eid = runCatching { JSONObject(json).optString("eid") }.getOrDefault("")
+        return eid.isNotBlank() && eid != curEd
+    }
+    private suspend fun currentEdition(dao: CoachDao, slot: Int): String =
+        dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }.orEmpty()
 
     /** Prévia por slot: quanto seria gravado e quanto é mantido por ser mais novo. Não escreve nada. */
     suspend fun preview(ctx: Context, root: JSONObject, slots: Set<Int>): List<Preview> {
@@ -382,7 +391,11 @@ object DiagRestore {
             for (k in fields.keys()) { val o = fields.optJSONObject(k) ?: continue; if (str(o, "v") == null) continue
                 if (writeField(cur[k]?.updatedAt, o.optLong("at", diagAt))) f++ else kept++ }
             val have = dao.plansOf(slot).map { it.kind }.toSet()
-            val plans = s.optJSONObject("plans")?.keys()?.asSequence()?.count { it !in have } ?: 0
+            val curEd = currentEdition(dao, slot)
+            var plans = 0; var legacy = 0
+            s.optJSONObject("plans")?.let { pj -> for (k in pj.keys()) {
+                val od = otherEdition(k, pj.opt(k)?.toString().orEmpty(), curEd)
+                if (od) { if (("legacy_$k") !in have) legacy++ } else if (k !in have) plans++ } }
             // jogadores e jogos: a MESMA conta da gravação (só o que seria de fato escrito)
             val curP = dao.playersOf(slot).associateBy { it.owner + "|" + it.nameKey }
             val curM = dao.matchesOf(slot).associateBy { it.mkey }
@@ -391,7 +404,7 @@ object DiagRestore {
                 if (writeRow(curP[(str(p, "owner") ?: "MY") + "|" + k]?.updatedAt, p.optLong("updatedAt", diagAt))) np++ else kept++ } }
             s.optJSONArray("matches")?.let { a2 -> for (j in 0 until a2.length()) { val m = a2.optJSONObject(j) ?: continue; val k = str(m, "key") ?: continue
                 if (writeRow(curM[k]?.updatedAt, m.optLong("at", diagAt))) nm++ else kept++ } }
-            out.add(Preview(slot, f, np, nm, plans, kept))
+            out.add(Preview(slot, f, np, nm, plans, kept, legacy))
         }
         return out
     }
@@ -462,10 +475,12 @@ object DiagRestore {
             // planos/arquivos mais novos que o diagnóstico NUNCA são apagados (temporada nova fica); só voltam os planos que faltam
             val plans = s.optJSONObject("plans") ?: JSONObject()
             val have = dao.plansOf(slot).map { it.kind }.toSet()
+            val curEd = currentEdition(dao, slot)
             for (k in plans.keys()) {
-                if (k in have) continue
                 val v = plans.opt(k) ?: continue
-                dao.putPlan(PlanEntity(slot, k, v.toString(), diagAt))
+                val target = if (otherEdition(k, v.toString(), curEd)) "legacy_$k" else k
+                if (target in have) continue
+                dao.putPlan(PlanEntity(slot, target, v.toString(), diagAt))
                 nl++
             }
             parts.add("S$slot: $np jogadores, $nm jogos, $nf campos, $nl planos")
