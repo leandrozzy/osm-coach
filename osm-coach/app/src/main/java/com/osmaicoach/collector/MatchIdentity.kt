@@ -52,6 +52,10 @@ object MatchIdentity {
         return (if (same.size == 1) same[0] else null) ?: typed.singleOrNull()?.takeIf { ok == null || Fixtures.opponent(it) == null }
     }
 
+    /** A tática (tipo gravado) pertence a este relatório? Sem tipo só vale se Liga e Copa não disputam o mesmo rival na rodada. */
+    fun tlogTypeOk(mtype: String, repCup: Boolean, ambiguous: Boolean): Boolean =
+        if (mtype.isBlank()) !ambiguous else (mtype == COPA) == repCup
+
     /** ID persistente da EDIÇÃO da competição do slot (plano `edition`). Muda só quando a edição é arquivada: mesmo clube/liga/total em outra edição NÃO é o mesmo ID. */
     suspend fun edition(repo: Repo, slot: Int, now: Long = System.currentTimeMillis()): String {
         repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return it }

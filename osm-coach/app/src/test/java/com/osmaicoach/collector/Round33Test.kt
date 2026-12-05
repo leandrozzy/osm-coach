@@ -42,4 +42,14 @@ class Round33Test {
         // tlog antigo sem tipo, o rival distingue
         assertEquals("L5", Director.tacticMatch(JSONObject().put("round", 5).put("rival", "Rival Liga"), 5, matches)?.mkey)
     }
+
+    @Test fun mesmoRivalLigaECopaNaoMisturaTatica() {
+        // relatório de Copa nunca liga à tática de Liga, nem à sem tipo quando o rival é o mesmo nos dois tipos
+        assertFalse(MatchIdentity.tlogTypeOk("Liga", true, true))
+        assertFalse(MatchIdentity.tlogTypeOk("", true, true))
+        assertTrue(MatchIdentity.tlogTypeOk("Copa", true, true))
+        assertTrue(MatchIdentity.tlogTypeOk("Liga", false, true))
+        assertFalse(MatchIdentity.tlogTypeOk("Copa", false, true))
+        assertTrue(MatchIdentity.tlogTypeOk("", false, false))
+    }
 }

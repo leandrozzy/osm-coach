@@ -1976,13 +1976,19 @@ class Repo(private val ctx: Context) {
             // (o pré-jogo ou o calendário confirmam depois)
             syncRound(slot, now)
         }
-        fun typeOk(js: String) = rType == null || org.json.JSONObject(js).optString("mtype").let { it.isBlank() || it == rType }
+        // sem tipo provado, nada é ligado à tática (relatório fica guardado, sem resultado nem aprendizado)
+        if (repCup == null) return
+        val sameOppAll = dao.matchesOf(slot).filter { it.round == round && oppName != null && SlotMatcher.nameSim(Txt.key(it.opponent.orEmpty()), Txt.key(oppName)) >= 0.8 }
+        val typeAmbiguous = sameOppAll.any { Fixtures.isCup(it) } && sameOppAll.any { !Fixtures.isCup(it) }
+        val effType = if (repCup) MatchIdentity.COPA else (rType?.takeIf { it != MatchIdentity.COPA } ?: MatchIdentity.LIGA)
+        // tlog do MESMO tipo do relatório; tlog antigo sem tipo só vale se Liga e Copa não disputam o mesmo rival nesta rodada
+        fun typeOk(js: String) = MatchIdentity.tlogTypeOk(org.json.JSONObject(js).optString("mtype"), repCup, typeAmbiguous)
         val p = (dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) && typeOk(it.json) }
-            ?: rType?.let { dao.plan(slot, MatchIdentity.displacedKind(it, round))?.takeIf { x -> sameRival(x.json) } })
+            ?: dao.plan(slot, MatchIdentity.displacedKind(effType, round))?.takeIf { x -> sameRival(x.json) && typeOk(x.json) })
             ?: dao.tacticLogs(slot).filter { lp ->
                 val lj = try { org.json.JSONObject(lp.json) } catch (e: Exception) { null }
                 lj != null && lj.isNull("result") && lj.optInt("round", -99) in (round - 2)..round && oppName != null &&
-                    SlotMatcher.nameSim(Txt.key(lj.optString("rival")), Txt.key(oppName)) >= 0.8
+                    SlotMatcher.nameSim(Txt.key(lj.optString("rival")), Txt.key(oppName)) >= 0.8 && typeOk(lp.json)
             }.maxByOrNull { it.at }
             ?: return
         val t = try { org.json.JSONObject(p.json) } catch (e: Exception) { return }
