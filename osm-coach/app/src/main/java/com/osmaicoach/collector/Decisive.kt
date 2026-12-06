@@ -128,13 +128,22 @@ object Decisive {
      */
     suspend fun readCtx(repo: Repo, slot: Int, f: Map<String, StoredField>): String {
         val ed = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() } ?: ""
-        return listOf(f[K.MATCH_AT]?.value ?: "", key(f[K.RIVAL_TEAM]?.value), key(Director.refereeNow(f)), key(f[K.COMPETITION]?.value), f[K.ROUND]?.value ?: "", ed).joinToString("|")
+        // formação, estilo e força do rival entram: mudar qualquer um invalida o comparativo
+        val rv = listOf(K.RIVAL_FORMATION, K.RIVAL_STRENGTH, K.RIVAL_PLAN).joinToString("~") { key(f[it]?.value) }
+        return listOf(f[K.MATCH_AT]?.value ?: "", key(f[K.RIVAL_TEAM]?.value), key(Director.refereeNow(f)), key(f[K.COMPETITION]?.value), f[K.ROUND]?.value ?: "", ed, rv).joinToString("|")
     }
 
     private val applyLock = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun planFor(repo: Repo, slot: Int, f: Map<String, StoredField>): JSONObject? {
-        val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val pe = repo.dao.plan(slot, "tactic") ?: return null
+        val plan = runCatching { JSONObject(pe.json) }.getOrNull() ?: return null
+        // mesma edição: plano gerado ANTES do início da edição atual é de outra edição
+        val since = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optLong("since", 0L) }.getOrNull() } ?: 0L
+        if (since > 0L && pe.at < since) return null
+        // mesma partida: a rodada do plano precisa ser a rodada lida agora (plano da J23 não serve na J24 contra o mesmo rival)
+        val roundNow = f[K.ROUND]?.value?.toIntOrNull()
+        if (roundNow != null && plan.has("forRound") && !plan.isNull("forRound") && plan.optInt("forRound", -1) != roundNow) return null
         val rival = f[K.RIVAL_TEAM]?.value
         if (rival != null && key(plan.optString("rival")) != key(rival)) return null      // plano do rival anterior não vale
         val at = f[K.MATCH_AT]?.value?.toLongOrNull(); val pat = plan.optLong("matchAt", 0L)
@@ -212,7 +221,7 @@ object Decisive {
             // revalida: a partida/tática mudou enquanto a IA respondia?
             val f2 = repo.fieldMap(slot)
             val plan2 = planFor(repo, slot, f2)
-            if (PlayedTactic.matchId(slot, f2) != mid || plan2?.optString("formation") != plan.optString("formation") || plan2?.optLong("matchAt") != plan.optLong("matchAt") || readCtx(repo, slot, f2) != ctx0)
+            if (PlayedTactic.matchId(slot, f2) != mid || plan2 == null || stamp(plan2) != stamp(plan) || plan2.optInt("pressure", -1) != plan.optInt("pressure", -1) || plan2.optInt("mentality", -1) != plan.optInt("mentality", -1) || plan2.optInt("tempo", -1) != plan.optInt("tempo", -1) || readCtx(repo, slot, f2) != ctx0)
                 return Result(Kind.ANTIGA, "A resposta chegou depois de o jogo ou a tática mudar", rival = rival, slot = slot, reason = "Descartada: peça de novo para o jogo atual.")
             val mine = repo.dao.playersOf(slot).filter { it.owner == "MY" }
             var res = evaluate(r.text, plan, allowed, rival, slot, r.by) { campo, v -> validValue(campo, v, allowed) { b -> TacticEngine.lineup(b, mine) != null } }

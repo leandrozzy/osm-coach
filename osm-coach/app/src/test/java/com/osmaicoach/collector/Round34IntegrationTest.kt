@@ -120,7 +120,7 @@ class Round34IntegrationTest {
         extra?.let { for (i in 0 until it.length()) ms.put(it.get(i)) }
         return JSONObject().put("at", at).put("slots", JSONArray().put(JSONObject().put("slot", S).put("fields", JSONObject()).put("players", JSONArray()).put("matches", ms).put("plans", plans)))
     }
-    private suspend fun t2Case(label: String, rep: JSONObject, withOldCalendar: Boolean) {
+    private suspend fun t2Case(label: String, rep: JSONObject, withOldCalendar: Boolean, historyOnly: Boolean = false) {
         tearDown(); setUp()
         base(); cal(S, "L5", "Jornada 5", "Rival Comum", 2, 0, at = T0 + 5000)   // 2x0 confirmado (mais novo)
         putPlan(S, "tlog_R5", tlog("Liga"))                                       // tática atual, sem resultado
@@ -137,6 +137,7 @@ class Round34IntegrationTest {
         assertEquals("$label: 2x0 permanece", "2-0", "${l5.scoreMine}-${l5.scoreOpp}")
         val t = json(S, "tlog_R5")!!
         assertTrue("$label: tática não aprende a derrota antiga", t.isNull("result"))
+        if (historyOnly) { assertTrue("$label: prévia = só histórico", pv.historyOnly); return }   // 79ª rodada: edição diferente/desconhecida nunca ativa nada
         assertTrue("$label: prévia diz o que NÃO troca (calendário)", !withOldCalendar || pv.keptNewer >= 1)
         // a prévia contou exatamente os planos que entraram
         val newPlans = repo.dao.plansOf(S).map { it.kind }.toSet() - before.lines().map { it.substringBefore("=") }.toSet()
@@ -145,16 +146,22 @@ class Round34IntegrationTest {
     @Test fun t2_arquivoAntigo_mesmaEdicao() = run { t2Case("mesma edição", report(0, 3, "Liga", "e1", T0 - 100), withOldCalendar = false) }
     @Test fun t2_arquivoAntigo_mesmaEdicao_comCalendarioAntigo() = run { t2Case("mesma edição + calendário 0x3", report(0, 3, "Liga", "e1", T0 - 100), withOldCalendar = true) }
     @Test fun t2_arquivoAntigo_outraEdicao_vaiParaHistorico() = run {
-        t2Case("outra edição", report(0, 3, "Liga", "e0", T0 - 100), withOldCalendar = true)
+        t2Case("outra edição", report(0, 3, "Liga", "e0", T0 - 100), withOldCalendar = true, historyOnly = true)
         assertNull("relatório de outra edição não ocupa a chave ativa", repo.dao.plan(S, "mr_R5"))
-        assertNotNull(repo.dao.plan(S, "legacy_mr_R5"))
+        assertTrue("fica guardado só como histórico", repo.dao.plansOf(S).any { it.kind.startsWith("legacy_diag_") })
     }
-    @Test fun t2_arquivoAntigo_semEdicaoNemHora_naoPresumeMaisNovo() = run { t2Case("sem edição", report(0, 3, null, null, null), withOldCalendar = false) }
+    @Test fun t2_arquivoAntigo_semEdicaoNemHora_naoPresumeMaisNovo() = run { t2Case("sem edição", report(0, 3, null, null, null), withOldCalendar = false, historyOnly = true) }
 
     @Test fun t2_backupValidoParaPartidaAusenteComplementaSemApagar() = run {
         base(); cal(S, "L5", "Jornada 5", "Rival Comum", 2, 0, at = T0 + 5000)
         val l6 = JSONObject().put("key", "L6").put("label", "Jornada 6").put("round", 6).put("home", false).put("score", "1-1").put("result", "E").put("opp", "Outro").put("at", T0)
         val d = diag(T0, null, "0-3", JSONArray().put(l6))
+        // 79ª rodada: diagnóstico SEM edição conhecida nunca ativa jogo no calendário (só histórico)
+        DiagRestore.restore(ctx, d, setOf(S)); repo.relinkResults(S)
+        assertEquals("2-0", repo.dao.match(S, "L5")!!.let { "${it.scoreMine}-${it.scoreOpp}" })
+        assertNull(repo.dao.match(S, "L6"))
+        // com a MESMA edição provada, a partida ausente é complementada sem apagar nada
+        d.getJSONArray("slots").getJSONObject(0).getJSONObject("plans").put("edition", JSONObject().put("id", "e1").toString())
         DiagRestore.restore(ctx, d, setOf(S)); repo.relinkResults(S)
         assertEquals("2-0", repo.dao.match(S, "L5")!!.let { "${it.scoreMine}-${it.scoreOpp}" })
         assertEquals("1-1", repo.dao.match(S, "L6")!!.let { "${it.scoreMine}-${it.scoreOpp}" })

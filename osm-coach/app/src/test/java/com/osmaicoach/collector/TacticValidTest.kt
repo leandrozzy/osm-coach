@@ -20,7 +20,8 @@ class TacticValidTest {
     @Test fun sameMatchTimeKeepsTheTacticEvenIfTheRoundWasReReadOrLost() {
         val at = now + hour
         assertTrue(Director.tacticValid(plan(31, at), now - hour, fields(31, at), now))
-        assertTrue(Director.tacticValid(plan(31, at), now - hour, fields(32, at), now))
+        // rodada lida DIFERENTE da do plano (mesmo horário): outra partida (J23 × J24 contra o mesmo rival) — 79ª rodada
+        assertFalse(Director.tacticValid(plan(31, at), now - hour, fields(32, at), now))
         assertTrue(Director.tacticValid(plan(31, at), now - hour, fields(null, at), now))
     }
 

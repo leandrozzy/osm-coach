@@ -173,6 +173,7 @@ object TipsWeekly {
             val qs = queries(st0.cursor, prio)
             val srcs = LinkedHashMap<String, Src>().also { m -> st0.sources.forEach { m[it.id] = it } }
             val found = ArrayList<Found>(); var calls = 0; var anyOk = false
+            val okQ = HashSet<String>()   // combinações REALMENTE verificadas (alguma fonte respondeu sem erro para essa consulta)
             fun note(id: String, label: String, err: String?, n: Int) { val p = srcs[id]; if (err == null) anyOk = true
                 srcs[id] = Src(id, label, now, if (err == null) now else p?.ok, err, n) }
             data class Source(val id: String, val label: String, val url: (String) -> String, val parse: (String) -> List<Found>)
@@ -198,9 +199,11 @@ object TipsWeekly {
                     val (code, body) = fetch(s.url(q))
                     err = blocked(code, body)
                     if (err != null) break   // fonte bloqueada: para de insistir nela neste ciclo
+                    okQ.add(q)
                     val l = s.parse(body ?: ""); n += l.size; found.addAll(l)
                 }
-                note(s.id, s.label, err, n)
+                // fonte sem NENHUMA consulta neste ciclo (orçamento esgotado) = "não consultada", nunca "sem novidades"
+                note(s.id, s.label, if (mine == 0 && err == null) "não consultada nesta janela" else err, n)
             }
             // YouTube: só título/canal dos links citados nas fontes (até 3)
             var yt = 0; var ytErr: String? = null
@@ -217,8 +220,8 @@ object TipsWeekly {
             if (anyOk) repo.dao.putPlan(PlanEntity(0, Tips.KIND, Tips.save(out.tips, oldSt.associateBy { it.url }, now), now))
             val fails = if (anyOk) 0 else st0.fails + 1
             val size = maxOf(1, catalog().size)
-            val rot = qs.size - (if (prio.isNotEmpty()) 1 else 0)
-            // só avança o cursor/cobertura quando alguma fonte respondeu (falha total não conta como verificado)
+            // cobertura = combinações da rotação VERIFICADAS em sequência (consulta que nenhuma fonte respondeu não conta nem avança o cursor)
+            val rot = qs.drop(if (prio.isNotEmpty()) 1 else 0).takeWhile { it in okQ }.size
             val cursor = if (anyOk) (st0.cursor + rot) % size else st0.cursor
             val swept0 = if (anyOk) st0.swept + rot else st0.swept
             val complete = anyOk && swept0 >= size
@@ -235,7 +238,11 @@ object TipsWeekly {
     fun summary(st: State, out: Outcome?): String = when {
         !st.verifiedAny -> "Não foi possível verificar: nenhuma fonte respondeu. Mantive a última base válida."
         st.swept > 0 -> "Busca parcial: ${st.swept} de ${catalog().size} combinações verificadas; continuo na próxima janela."
-        (out?.newCount ?: st.newLast) == 0 -> "Nenhuma novidade: as fontes responderam e não há dica nova."
+        (out?.newCount ?: st.newLast) == 0 -> {
+            val bad = st.sources.filter { it.err != null }
+            if (bad.isEmpty()) "Nenhuma novidade: todas as fontes consultadas responderam e não há dica nova."
+            else "Nenhuma novidade nas fontes que responderam; sem verificar: " + bad.joinToString(", ") { it.label + " (" + it.err + ")" } + "."
+        }
         else -> "${out?.newCount ?: st.newLast} dica(s) nova(s) como alternativa" + (if ((out?.reviewMarked ?: 0) > 0) "; ${out!!.reviewMarked} marcada(s) para revisão por mudança oficial" else "") + "."
     }
 

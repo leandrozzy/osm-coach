@@ -185,8 +185,35 @@ class Repo(private val ctx: Context) {
         return out
     }
 
+    /**
+     * Uma captura antiga só vale para a edição/partida ATUAIS: mais velha que o início da edição = outra edição; Pré-jogo precisa
+     * trazer a MESMA rodada e o MESMO rival já guardados (sem os dois conhecidos não prova nada).
+     */
+    suspend fun replayFits(slot: Int, ex: Extraction, at: Long): Boolean {
+        val since = dao.plan(slot, "edition")?.json?.let { runCatching { org.json.JSONObject(it).optLong("since", 0L) }.getOrNull() } ?: 0L
+        if (since > 0L && at < since) return false
+        if (ex.type != ScreenType.PREGAME) return true
+        val f = dao.fieldsOf(slot).associateBy { it.fkey }
+        val oldRound = f[K.ROUND]?.fvalue?.toIntOrNull()
+        val newRound = ex.roundRead ?: ex.fields[K.ROUND]?.value?.toIntOrNull()
+        if (oldRound == null || newRound == null || oldRound != newRound) return false
+        val oldRival = f[K.RIVAL_TEAM]?.fvalue?.takeIf { FieldMerge.known(it) } ?: return false
+        val newRival = ex.fields[K.RIVAL_TEAM]?.value ?: return false
+        if (SlotMatcher.nameSim(Txt.key(oldRival), Txt.key(newRival)) < 0.8) return false
+        return true
+    }
+
     /** Aplica uma extração. Só escreve no slot atribuído; sem slot confiável, nada é gravado. */
     suspend fun apply(slot: Int?, ex: Extraction, source: String, now: Long): Int {
+        // Captura ANTIGA (reprocessamento): não prova a edição atual. Central não muda estado/arquivo; o resto só entra se for da edição
+        // e da partida atuais (`replayFits`); nunca arquiva, troca clube/rival/rodada nem limpa nada (P0-1 da auditoria 543).
+        if (source == "reprocess") {
+            if (ex.type == ScreenType.HUB || ex.type == ScreenType.MISSIONS) return 0
+            if (slot == null || !replayFits(slot, ex, now)) {
+                if (slot != null) Diag.log("S$slot: captura antiga (${ex.type}) guardada, não aplicada: não prova a edição/partida atual")
+                return 0
+            }
+        }
         if (ex.type == ScreenType.HUB) return applyHub(ex, now)
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
@@ -1410,6 +1437,11 @@ class Repo(private val ctx: Context) {
         }
         var allowOver = false
         if (r.over) {
+            // transição de fim exige slot E edição confirmados e iguais (sem ID em qualquer lado = nenhuma limpeza nem marcador)
+            if (eid == null || eNow == null) {
+                Diag.log("Fim de temporada S$slot NÃO aplicado: edição não confirmada (nada foi alterado)")
+                return 0
+            }
             val why = SeasonGate.contradiction(f, dao.matchesOf(slot), now)
             if (why != null) {
                 Diag.log("Fim de temporada S$slot NÃO aplicado ($why); nada foi alterado")
@@ -1463,7 +1495,7 @@ class Repo(private val ctx: Context) {
             }
         }
         // resumo estruturado (para o cartão de fim de competição): cada leitura completa o que faltava
-        if (r.rank != null || r.points != null || r.champion != null || r.squadValue != null) {
+        if (r.rank != null || r.points != null || r.champion != null || r.squadValue != null || allowOver) {
             val s = planJson(slot, "season")
             r.rank?.let { s.put("rank", it) }
             r.points?.let { s.put("points", it) }
@@ -1500,6 +1532,11 @@ class Repo(private val ctx: Context) {
             dao.deletePlan(slot, "tactic")
         }
         return n
+    }
+
+    companion object {
+        /** Frase que só existe por causa da tela de FIM de temporada (campeão, classificação final, valor no fim). */
+        fun isEndMessage(t: String): Boolean { val k = Txt.norm(t); return k.startsWith("campeao da liga") || k.startsWith("fim da competicao") || k.startsWith("valor do plantel no fim") }
     }
 
     /** Mensagens da diretoria / fim de temporada guardadas (mais nova primeiro). */

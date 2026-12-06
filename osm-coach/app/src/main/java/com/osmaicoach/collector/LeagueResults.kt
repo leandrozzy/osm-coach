@@ -15,8 +15,12 @@ object LeagueResults {
     /** [stage] = fase da copa (2 oitavos … 5 final) quando o cabeçalho da lista é "Oitavos-de-final" etc. em vez de "Jornada N"; [pending] = confrontos SEM placar (a jogar). */
     data class Parsed(val round: Int?, val games: List<Game>, val stage: Int? = null, val pending: List<Pair<String, String>> = emptyList())
     /** Contexto da rolagem: o cabeçalho "Jornada N" some ao rolar; só herda dentro da mesma sessão de tela. */
-    class Session { var slot: Int = -1; var round: Int = -1; var at: Long = 0L; var stage: Int = 0 }
+    class Session { var slot: Int = -1; var round: Int = -1; var at: Long = 0L; var stage: Int = 0; var hdrAt: Long = 0L; var eid: String? = null
+        fun reset() { slot = -1; round = -1; at = 0L; stage = 0; hdrAt = 0L; eid = null }
+        /** Herança válida: mesmo slot, mesma edição, ≤40 s da última leitura E ≤90 s do último cabeçalho EXPLÍCITO (a cadeia não se renova sozinha). */
+        fun fresh(slot: Int, now: Long, eid: String?): Boolean = this.slot == slot && now - at <= INHERIT_MS && now - hdrAt <= HEADER_MS && this.eid == eid }
     const val INHERIT_MS = 40_000L
+    const val HEADER_MS = 90_000L
 
     private val RX_SCORE = Regex("^(\\d{1,2})\\s*[-–:xX×]\\s*(\\d{1,2})$")
     private val RX_LINE = Regex("^(.+?)\\s+(\\d{1,2})\\s*[-–:xX×]\\s*(\\d{1,2})\\s+(.+)$")
@@ -375,9 +379,9 @@ object LeagueResults {
     }
 
     /** Define a jornada da leitura: do cabeçalho, ou herdada da MESMA tela/sessão (mesmo slot, até 40 s, cadeia contínua). Senão null = não salva. */
-    fun resolveRound(p: Parsed, slot: Int, now: Long, s: Session): Int? {
-        if (p.round != null) { s.slot = slot; s.round = p.round; s.at = now; return p.round }
-        if (s.slot == slot && s.round > 0 && now - s.at <= INHERIT_MS) { s.at = now; return s.round }
+    fun resolveRound(p: Parsed, slot: Int, now: Long, s: Session, eid: String? = null): Int? {
+        if (p.round != null) { s.slot = slot; s.round = p.round; s.at = now; s.hdrAt = now; s.eid = eid; return p.round }
+        if (s.round > 0 && s.fresh(slot, now, eid)) { s.at = now; return s.round }
         return null
     }
 

@@ -365,7 +365,38 @@ object DiagRestore {
     fun writeField(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
     fun writeRow(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
 
-    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int, val legacy: Int = 0)
+    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int, val legacy: Int = 0, val historyOnly: Boolean = false)
+
+    /** Edição do diagnóstico: o plano `edition` do arquivo; sem ele, a edição carimbada (`eid`) nos relatórios/táticas, se UMA só e consistente. */
+    private fun diagEdition(s: JSONObject): String {
+        val plans = s.optJSONObject("plans") ?: return ""
+        plans.opt("edition")?.toString()?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return it }
+        val ids = HashSet<String>()
+        for (k in plans.keys()) if (ReportKey.isReport(k) || k.startsWith("tlog_R") || k.startsWith("tlog_Q")) {
+            runCatching { JSONObject(plans.opt(k)?.toString().orEmpty()).optString("eid") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+        }
+        return if (ids.size == 1) ids.first() else ""
+    }
+
+    /**
+     * Só ATIVA (campos, jogadores, jogos e planos nas chaves ativas) quando o destino está vazio (nada a contaminar) ou a edição
+     * do diagnóstico é IGUAL à atual. Edição diferente ou desconhecida de qualquer lado = só histórico (`legacy_diag_<hora>`).
+     */
+    suspend fun activates(dao: CoachDao, slot: Int, s: JSONObject): Boolean {
+        val empty = dao.fieldsOf(slot).isEmpty() && dao.matchesOf(slot).isEmpty()
+        if (empty) return true
+        val src = diagEdition(s)
+        val cur = currentEdition(dao, slot)
+        return src.isNotBlank() && cur.isNotBlank() && src == cur
+    }
+
+    /** Guarda o slot inteiro do diagnóstico como histórico consultável (uma vez; importar de novo não muda nada). */
+    private suspend fun keepAsHistory(dao: CoachDao, slot: Int, s: JSONObject, diagAt: Long): Boolean {
+        val kind = "legacy_diag_$diagAt"
+        if (dao.plan(slot, kind) != null) return false
+        dao.putPlan(PlanEntity(slot, kind, s.toString(), diagAt))
+        return true
+    }
 
     /** Relatório/tática de OUTRA edição: volta só como histórico (`legacy_<chave>`), nunca na chave ativa nem na fila de reconciliação. */
     fun otherEdition(kind: String, json: String, curEd: String): Boolean {
@@ -385,6 +416,9 @@ object DiagRestore {
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
             val slot = s.optInt("slot"); if (slot !in slots) continue
+            if (!activates(dao, slot, s)) {
+                out.add(Preview(slot, 0, 0, 0, 0, 0, if (dao.plan(slot, "legacy_diag_$diagAt") == null) 1 else 0, historyOnly = true)); continue
+            }
             val cur = dao.fieldsOf(slot).associateBy { it.fkey }
             var f = 0; var kept = 0
             val fields = s.optJSONObject("fields") ?: JSONObject()
@@ -425,6 +459,11 @@ object DiagRestore {
             val s = arr.optJSONObject(i) ?: continue
             val slot = s.optInt("slot")
             if (slot !in slots) continue
+            if (!activates(dao, slot, s)) {
+                val kept = keepAsHistory(dao, slot, s, diagAt)
+                parts.add("S$slot: edição diferente/desconhecida — " + (if (kept) "guardado só como histórico, nada ativado" else "histórico já guardado, nada mudou"))
+                continue
+            }
             var nf = 0
             var np = 0
             var nm = 0

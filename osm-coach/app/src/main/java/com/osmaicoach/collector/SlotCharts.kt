@@ -60,7 +60,9 @@ object SlotCharts {
     class RawLog(val kind: String, val json: JSONObject, val archived: Boolean)
 
     /** Monta os jogos: partidas do Calendário/Resultados (edição atual) + tlogs; tlog arquivado só entra em "edições anteriores". */
-    fun build(slotMode: String, matches: List<MatchEntity>, logs: List<RawLog>, slot: Int = 0): List<Game> {
+    fun build(slotMode: String, matches: List<MatchEntity>, logs0: List<RawLog>, slot: Int = 0, eid: String? = null): List<Game> {
+        // log de OUTRA edição (eid gravado diferente da atual) nunca vincula a partida atual: vira "edição anterior"
+        val logs = logs0.map { l -> val le = l.json.optString("eid"); if (!l.archived && eid != null && le.isNotBlank() && le != eid) RawLog(l.kind, l.json, true) else l }
         val out = ArrayList<Game>()
         val usedLogs = HashSet<RawLog>()
         fun sameRival(a: String?, b: String?) = a != null && b != null && Txt.sim(Txt.key(a), Txt.key(b)) >= 0.8
@@ -83,9 +85,22 @@ object SlotCharts {
             out.add(game("m|${m.mkey}", m.round, m.opponent, mode, m.home, m.result?.takeIf { it in listOf("V", "E", "D") }, m.scoreMine, m.scoreOpp, log?.json, false, m.mkey))
         }
         // tlog sem partida no Calendário (atual) e tlogs arquivados
+        val seenLeft = HashSet<String>()
         for (l in logs) {
             if (l in usedLogs) continue
             val j = l.json
+            if (!l.archived) {
+                // UM jogo = UMA linha: log sobrando da mesma partida (rodada+rival) que já tem placar no Calendário, ou repetido, fica só consultável (sem 2ª vitória)
+                val mt = j.optString("mtype")
+                val cands = MatchIdentity.candidates(j, matches).filter { mt.isBlank() || MatchIdentity.typeOfMatch(it, slotMode) == mt }
+                val k = j.optString("mtype") + "|" + j.optInt("round", -1) + "|" + Txt.key(j.optString("rival"))
+                val dup = cands.any { it.result != null || it.scoreMine != null } || (j.optInt("round", -1) > 0 && !seenLeft.add(k))
+                if (dup) {
+                    // fica CONSULTÁVEL (linha própria), mas sem resultado nem tática comparável: não duplica o placar da partida nem entra em "aplicada"
+                    out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, j.optString("mtype").ifBlank { "Sem marca" }, null, null, null, null, null, false, linkOk = false))
+                    continue
+                }
+            }
             val res = j.optString("result").takeIf { it in listOf("V", "E", "D") }
             val mode = j.optString("mtype").takeIf { it.isNotBlank() } ?: if (j.has("battle") && !j.isNull("battle")) (if (j.optBoolean("battle")) "Batalha" else "Liga") else "Sem marca"
             val amb = !l.archived && j.optString("mtype").isBlank() && matches.any { MatchIdentity.link(j, it, matches, slotMode) == MatchIdentity.Link.AMBIGUOUS }
@@ -135,7 +150,7 @@ object SlotCharts {
         val f = repo.fieldMap(slot)
         val logs = repo.dao.tacticLogs(slot).mapNotNull { p -> runCatching { RawLog(p.kind, JSONObject(p.json), p.kind.startsWith("tlog_X")) }.getOrNull() }
         val slotMode = if (f[K.COMP_TYPE]?.value == "Batalha") "Batalha" else "Liga"
-        return Pair(slotMode, build(slotMode, repo.dao.matchesOf(slot), logs, slot))
+        return Pair(slotMode, build(slotMode, repo.dao.matchesOf(slot), logs, slot, SeasonGate.peekEdition(repo, slot)))
     }
 }
 

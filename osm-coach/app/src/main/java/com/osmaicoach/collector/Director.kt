@@ -681,6 +681,9 @@ object Director {
         val curAt = f[K.MATCH_AT]?.value?.toLongOrNull()
         if (curAt != null && curAt <= now) return false
         val planMatch = if (j.has("matchAt") && !j.isNull("matchAt")) j.optLong("matchAt") else null
+        // rodada ANTES do horário: plano da J23 contra o mesmo rival não vale na J24 (horário parecido não prova a mesma partida)
+        val roundNow = f[K.ROUND]?.value?.toIntOrNull()
+        if (roundNow != null && j.has("forRound") && !j.isNull("forRound") && j.optInt("forRound", -1) != roundNow) return false
         // mesmo horário de jogo (ainda no futuro): é o mesmo jogo, mesmo que a rodada tenha sido relida diferente
         // ou apagada por uma tela de outro slot
         if (planMatch != null && curAt != null && Math.abs(planMatch - curAt) <= 3L * 3600000L) return true
@@ -1315,7 +1318,9 @@ object Director {
         }
         inp.lessons?.plan?.forEach { statLines.add("LIÇÃO OBRIGATÓRIA do treinador: $it") }
         learnedNote(base)?.let { statLines.add("$it (a simulação já usa isso; confie mais nisso do que em regras genéricas)") }
-        for (b in repo.boardMessages(slot).take(3)) statLines.add("mensagem da diretoria / fim de temporada: $b")
+        // mensagem de FIM de temporada (campeão, posição final, valor no fim) só vai à IA quando o fim deste slot/edição é comprovado
+        val endOk = Hints.competitionOver(repo, slot)
+        for (b in repo.boardMessages(slot).filter { endOk || !Repo.isEndMessage(it) }.take(3)) statLines.add("mensagem da diretoria / fim de temporada: $b")
         val stats = statLines.joinToString("\n").ifBlank { "sem jogos registrados ainda" }
         // a IA pode escolher qualquer formação que o elenco consiga montar (antes só as 3 do cálculo)
         val allowed = Formations.BASES.filter { TacticEngine.lineup(it, inp.players, inp.fitness) != null }

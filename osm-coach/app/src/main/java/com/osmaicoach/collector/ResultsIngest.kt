@@ -10,7 +10,7 @@ object ResultsIngest {
     private suspend fun plan(repo: Repo, slot: Int, kind: String): JSONObject? = repo.dao.plan(slot, kind)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     suspend fun onScreen(repo: Repo, slot: Int, type: ScreenType, ocr: OcrResult, now: Long) {
-        if (type != ScreenType.OTHER_OSM) return
+        if (type != ScreenType.OTHER_OSM) { session.reset(); return }   // saiu de Resultados: o contexto de jornada/fase não sobrevive
         lock.lock()
         try {
             val f = repo.fieldMap(slot)
@@ -165,12 +165,14 @@ object ResultsIngest {
         // fase da copa: do cabeçalho, ou herdada da mesma rolagem (≤40 s); jornada: idem. Cabeçalho novo troca o contexto (copa nunca herda a jornada anterior e vice-versa)
         var stage = p.stage
         var round: Int? = null
-        if (stage != null) { session.slot = slot; session.stage = stage; session.round = -1; session.at = now }
+        val eidNow = SeasonGate.peekEdition(repo, slot)
+        if (stage != null) { session.slot = slot; session.stage = stage; session.round = -1; session.at = now; session.hdrAt = now; session.eid = eidNow }
         else {
-            round = LeagueResults.resolveRound(p, slot, now, session)
+            round = LeagueResults.resolveRound(p, slot, now, session, eidNow)
             if (p.round != null) session.stage = 0
-            else if (round == null && session.slot == slot && session.stage > 0 && now - session.at <= LeagueResults.INHERIT_MS) { stage = session.stage; session.at = now }
+            else if (round == null && session.stage > 0 && session.fresh(slot, now, eidNow)) { stage = session.stage; session.at = now }
         }
+        val explicit = p.round != null || p.stage != null   // sem cabeçalho a seção é só herdada: não remove nem move NENHUM placar já confirmado
         runCatching { cleanStored(repo, slot, f, now) }
         val canon = knownClubs(repo, slot, f)
         // copa e jogos a jogar: só clubes conhecidos (os clubes não mudam na temporada); liga: só troca pelo nome conhecido
@@ -212,18 +214,18 @@ object ResultsIngest {
         // a tela atual manda: o que estava guardado nesta rodada/fase e bate com outro adversário é de outra edição ou leitura errada (sai)
         // TUDO em memória primeiro e UMA transação no fim: a observação do OCR não é o registro oficial — o que a leitura nova aceita é que pode mover/trocar o já guardado
         val rootNow = plan(repo, slot, "lres2")
-        val dropped = LeagueResults.dropClashes(rootNow, key, rr, games0)
+        val dropped = if (explicit) LeagueResults.dropClashes(rootNow, key, rr, games0) else 0
         if (dropped > 0) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: $dropped jogo(s) de baixa confiança removido(s) (a tela atual mostra outro confronto para o mesmo clube)")
         val kept = LeagueResults.fitRound(LeagueResults.games(rootNow, key).filter { it.round == rr }, games0, capNow)
         if (kept.size < games0.size) Diag.log("Resultados S$slot ${if (stage != null) "Copa • " + phaseLabel(stage) else "Jornada $rr"}: ${games0.size - kept.size} jogo(s) descartado(s) (clube repetido na mesma rodada/fase ou rodada já cheia; nada foi movido): " + games0.filter { g -> kept.none { it === g } }.joinToString { "${it.home} × ${it.away}" })
         val games = kept
         // o jogo não se repete: SÓ o que a leitura atual ACEITOU tira o mesmo confronto de outra jornada, e só se o guardado lá tem pouca evidência (<3 leituras); rejeitado/ambíguo não mexe em nada
-        if (stage == null && games.isNotEmpty()) {
+        if (explicit && stage == null && games.isNotEmpty()) {
             val ev = LeagueResults.evictElsewhere(rootNow, key, rr, games.map { Pair(it.home, it.away) }, maxN = 2)
             if (ev > 0) Diag.log("Resultados S$slot Jornada $rr: $ev jogo(s) de baixa evidência em outra jornada movido(s) para a $rr (aceito nesta leitura)")
         }
         val fixNow = plan(repo, slot, "lfix")
-        val evP = LeagueResults.evictElsewhere(fixNow, key, rr, (games.map { Pair(it.home, it.away) } + pend), maxN = 1)   // jogo a jogar lido 2+ vezes na rodada dele não sai por uma leitura só (OCR da J7 não desloca a J9)
+        val evP = if (explicit) LeagueResults.evictElsewhere(fixNow, key, rr, (games.map { Pair(it.home, it.away) } + pend), maxN = 1) else 0   // jogo a jogar lido 2+ vezes na rodada dele não sai por uma leitura só (OCR da J7 não desloca a J9)
         if (evP > 0) Diag.log("Resultados S$slot: $evP confronto(s) a jogar de outra rodada movido(s)")
         var lresOut: JSONObject? = rootNow
         if (games.isNotEmpty()) {
@@ -232,7 +234,7 @@ object ResultsIngest {
         }
         var lfixOut: JSONObject? = fixNow
         if (pend.isNotEmpty()) {
-            LeagueResults.dropClashes(fixNow, key, rr, pend.map { LeagueResults.Game(it.first, it.second, 0, 0) })
+            if (explicit) LeagueResults.dropClashes(fixNow, key, rr, pend.map { LeagueResults.Game(it.first, it.second, 0, 0) })
             lfixOut = LeagueResults.storePending(fixNow, key, rr, pend, now)
         }
         repo.tx {
@@ -269,8 +271,9 @@ object ResultsIngest {
 
     private suspend fun battle(repo: Repo, slot: Int, p: Battle.Parsed, now: Long) {
         val my = repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM).ifBlank { Battle.DEFAULT_TEAM }
-        val round = p.round ?: session.takeIf { it.slot == slot && it.round > 0 && now - it.at <= LeagueResults.INHERIT_MS }?.round
-        if (p.round != null) { session.slot = slot; session.round = p.round; session.at = now }
+        val eidNow = SeasonGate.peekEdition(repo, slot)
+        val round = p.round ?: session.takeIf { it.round > 0 && it.fresh(slot, now, eidNow) }?.round
+        if (p.round != null) { session.slot = slot; session.round = p.round; session.at = now; session.hdrAt = now; session.eid = eidNow }
         val j = Battle.store(plan(repo, slot, "battle"), p, round, my, now)
         repo.dao.putPlan(PlanEntity(slot, "battle", j.toString(), now))
         Diag.log("Batalha S$slot${round?.let { " J$it" } ?: ""}: ${p.left} ${p.aggL}×${p.aggR} ${p.right}, ${p.rows.size} linhas")

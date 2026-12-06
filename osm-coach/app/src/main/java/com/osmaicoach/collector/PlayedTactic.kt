@@ -63,8 +63,26 @@ object PlayedTactic {
 
     // ------------------------------------------------------------------ identidade da partida
     /** slot | competição | total de rodadas | rodada | rival. Competição nova (ou outro slot) = partida diferente, mesmo com a mesma rodada. */
-    fun matchId(slot: Int, comp: String?, total: String?, round: Int?, rival: String?): String =
-        listOf(slot.toString(), Txt.key(comp ?: "").take(40), total?.filter { it.isDigit() }.orEmpty(), (round ?: -1).toString(), Txt.key(rival ?: "").take(40)).joinToString("|")
+    fun matchId(slot: Int, comp: String?, total: String?, round: Int?, rival: String?): String {
+        // o sufixo do tipo (#copa/#batalha) NUNCA entra no corte de 40 letras: nome longo de competição não pode colidir Copa com Liga
+        val raw = comp ?: ""
+        val tag = TAGS.firstOrNull { raw.endsWith(it) } ?: ""
+        val name = raw.removeSuffix(tag)
+        return listOf(slot.toString(), Txt.key(name).take(40) + Txt.key(tag), total?.filter { it.isDigit() }.orEmpty(), (round ?: -1).toString(), Txt.key(rival ?: "").take(40)).joinToString("|")
+    }
+    private val TAGS = listOf("#copa", "#batalha")
+
+    /** O registro pertence à edição ATUAL? Com `eid` gravado vale a igualdade; legado (sem `eid`) só se foi escrito depois do início da edição. */
+    fun fits(rec: JSONObject?, eid: String?, since: Long): Boolean {
+        if (rec == null) return true
+        val re = rec.optString("eid")
+        if (re.isNotBlank()) return eid == null || re == eid
+        return since <= 0L || rec.optLong("at", 0L) >= since
+    }
+    private suspend fun edInfo(repo: Repo, slot: Int): Pair<String?, Long> {
+        val j = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        return (j?.optString("id")?.takeIf { it.isNotBlank() }) to (j?.optLong("since", 0L) ?: 0L)
+    }
 
     /** Sufixo do tipo de competição: Copa e Batalha nunca se misturam com a Liga contra o mesmo clube/rodada (Liga mantém o id antigo). */
     fun typeTag(f: Map<String, StoredField>): String = when (f[K.COMP_TYPE]?.value) { "Copa" -> "#copa"; "Batalha" -> "#batalha"; else -> "" }
@@ -97,9 +115,13 @@ object PlayedTactic {
         val f = repo.fieldMap(slot)
         val id = matchId(slot, f)
         val k = kind(id)
-        val old = repo.dao.plan(slot, k)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val (eid, since) = edInfo(repo, slot)
+        // mesmo time/competição/rodada/rival em OUTRA edição: registro novo (nunca mescla leitura de outra edição)
+        val old = repo.dao.plan(slot, k)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
         val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
-        repo.dao.putPlan(PlanEntity(slot, k, merge(old, id, round, f[K.RIVAL_TEAM]?.value, seen, src, now).toString(), now))
+        val merged = merge(old, id, round, f[K.RIVAL_TEAM]?.value, seen, src, now)
+        eid?.let { merged.put("eid", it) }
+        repo.dao.putPlan(PlanEntity(slot, k, merged.toString(), now))
         UiBus.bump()
     }
 
@@ -107,12 +129,13 @@ object PlayedTactic {
         val f = repo.fieldMap(slot)
         val id = matchId(slot, f)
         val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
-        val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val (eid, since) = edInfo(repo, slot)
+        val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
         return carryFrom(rec, id, round, otherRecords(repo, slot))
     }
 
     private suspend fun otherRecords(repo: Repo, slot: Int): List<JSONObject> =
-        repo.dao.plansOf(slot).filter { it.kind.startsWith("played_") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }
+        run { val (eid, since) = edInfo(repo, slot); repo.dao.plansOf(slot).filter { it.kind.startsWith("played_") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }.filter { fits(it, eid, since) } }
 
     /**
      * REGRA (25/11, pedido do usuário): a tática fica como está até o usuário mudar. Campo que NÃO foi lido nesta partida vale o valor da ÚLTIMA LEITURA daquele campo
@@ -142,7 +165,8 @@ object PlayedTactic {
                    else listOf(typeTag(f), "").distinct()
         for (tag in tags) {
             val id = matchId(slot, comp.orEmpty() + tag, f[K.ROUND_TOTAL]?.value, round, rival)
-            val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val (eid, since) = edInfo(repo, slot)
+            val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
             if (rec != null) return carryFrom(rec, id, round, otherRecords(repo, slot))
         }
         val id = matchId(slot, comp.orEmpty() + tags.first(), f[K.ROUND_TOTAL]?.value, round, rival)
@@ -161,7 +185,7 @@ object PlayedTactic {
     class Diff(val field: String, val suggested: String, val played: String)
     class Verdict(val usage: String, val diffs: List<Diff>, val unknown: List<String>, val compared: Int) {
         /** Configuração INTEIRA lida neste jogo (nenhum campo desconhecido): só então o resultado pode ser creditado à aplicada. */
-        val fullApplied: Boolean get() = compared > 0 && unknown.isEmpty()
+        val fullApplied: Boolean get() = compared > 0 && unknown.isEmpty() && usage != NAO
         fun text(): String = when (usage) {
             SEGUIU -> "Seguiu a sugestão (todos os $compared campos confirmados)"
             ALTEROU -> "Alterou: " + diffs.joinToString("; ") { "${LABEL[it.field]} ${it.played} (sugerido ${it.suggested})" }
@@ -186,7 +210,8 @@ object PlayedTactic {
         }
         val usage = when {
             diffs.isNotEmpty() -> ALTEROU
-            want.isNotEmpty() && unknown.isEmpty() -> SEGUIU
+            // crédito integral só com a formação sugerida E lida neste jogo (sugestão parcial nunca vira "seguiu")
+            want.containsKey("formation") && unknown.isEmpty() -> SEGUIU
             else -> NAO
         }
         return Verdict(usage, diffs, unknown, want.size)

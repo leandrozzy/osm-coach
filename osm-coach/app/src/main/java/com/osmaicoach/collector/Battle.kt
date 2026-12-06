@@ -85,8 +85,12 @@ object Battle {
 
     /** Qual lado sou eu. Igualdade de chave vence; senão similaridade ≥0,85; se os dois lados qualificam igual, é ambíguo (null: não adivinha). */
     /** Nomes da minha equipe: o digitado em Ajustes (aceita vários separados por vírgula) + os padrões (uzMitaofc e o nome do treinador leandrozzy, que aparece como equipe em algumas batalhas). */
-    fun myNames(myTeam: String): List<String> =
-        (myTeam.split(',', ';', '|', '/') + DEFAULT_NAMES).map { Txt.key(it) }.filter { it.length >= 3 }.distinct()
+    fun myNames(myTeam: String): List<String> {
+        val configured = myTeam.split(',', ';', '|', '/').map { Txt.key(it) }.filter { it.length >= 3 }.distinct()
+        // nome EXPLÍCITO (diferente do padrão) tem prioridade e NÃO soma os aliases antigos; os aliases padrão valem só com o ajuste no padrão/vazio
+        val isDefault = configured.isEmpty() || (configured.size == 1 && configured[0] == Txt.key(DEFAULT_TEAM))
+        return if (isDefault) (configured + DEFAULT_NAMES.map { Txt.key(it) }).distinct() else configured
+    }
 
     fun mySide(myTeam: String, left: String, right: String): Char? {
         val names = myNames(myTeam)
