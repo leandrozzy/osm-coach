@@ -769,8 +769,8 @@ class FramePipeline private constructor(private val ctx: Context) {
         }
     }
 
-    private var seasonSlot: Int? = null
-    private var seasonSlotAt = 0L
+    /** Fluxo de fim de temporada provado por NOME (slot + edição); invalidado na central, no pré-jogo e ao trocar de slot. */
+    private var seasonSess: SeasonGate.Session? = null
     private var reportCandidates = 0
     private var resultSaved = 0
     private var pregameSaved = 0
@@ -1376,6 +1376,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Telas de dados lidas antes de o slot ser reconhecido (entrou no slot por uma tela sem nome do time):
             // ficam guardadas e vão para o slot assim que ele é identificado, sem passar pela central no meio.
             val asgSlot = asg.slot
+            if (type == ScreenType.HUB || type == ScreenType.PREGAME || (asgSlot != null && seasonSess?.let { it.slot != asgSlot } == true && !SeasonGate.inherited(asg.reason))) seasonSess = null
             if (type == ScreenType.HUB) {
                 noSlot.clear()
             } else if (asgSlot == null && (type == ScreenType.REPORT || type == ScreenType.PREGAME || type == ScreenType.SQUAD)) {
@@ -1390,6 +1391,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                 noSlot.clear()
             }
             var changed = repo.apply(asg.slot, ex, "ocr", now)
+            if (asg.slot != null && (type == ScreenType.PREGAME || type == ScreenType.CALENDAR)) runCatching { if (repo.repairSeasonOver(asg.slot, now)) UiBus.bump() }
             if (changed > 0) UiBus.bump()   // tudo o que a captura gravou aparece no app sozinho
             if (asgSlot != null && type == ScreenType.SQUAD && (ex.ownerTeam != null || pending?.let { it.slot == asgSlot && it.type == ScreenType.SQUAD } == true) && ex.players.isNotEmpty()) runCatching { saveFlagThumbs(bmp, asgSlot, ex.players) }
             if (type == ScreenType.SQUAD && changed > 0) AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PhotoWeb.run(ctx) } }   // jogador novo (comprado) entra na fila já
@@ -1403,14 +1405,17 @@ class FramePipeline private constructor(private val ctx: Context) {
             if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {
                 val full = Txt.key(ocr.fullText)
                 val byName = known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct()
-                // telas sem nome de time ("A época acabou...") seguem o slot da tela de fim de época vista há pouco
-                val ss = asgSlot ?: byName.singleOrNull() ?: seasonSlot?.takeIf { now - seasonSlotAt < 180000L }
-                if (ss != null) {
-                    seasonSlot = ss
-                    seasonSlotAt = now
+                // 77ª: o NOME manda; sem nome só vale sessão provada da mesma edição; herança/último slot aberto não provam nada
+                val res = SeasonGate.resolve(repo, byName, asgSlot, asg.reason, seasonSess, now)
+                if (res != null) {
+                    val (ss, proof) = res
+                    val eid = SeasonGate.peekEdition(repo, ss)
                     val sr = Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value)
-                    changed += repo.recordSeasonScreen(ss, sr, now)
-                    Diag.log("Fim de temporada/direção → S$ss" + (sr.rank?.let { " (${it}º lugar)" } ?: "") + (if (sr.over) " • competição encerrada" else ""))
+                    if (proof == SeasonGate.Proof.NAME && eid != null) seasonSess = SeasonGate.Session(ss, eid, now)
+                    changed += repo.recordSeasonScreen(ss, sr, now, proof, eid)
+                    Diag.log("Fim de temporada/direção → S$ss (${proof.name})" + (sr.rank?.let { " (${it}º lugar)" } ?: "") + (if (sr.over) " • evidência de fim lida" else ""))
+                } else {
+                    Diag.log("Fim de temporada/direção: slot NÃO provado (${if (byName.size > 1) "nomes de ${byName.size} slots" else "sem nome do time e sem sessão provada"}; navegação: ${asg.reason}) — nada gravado")
                 }
             }
             val rivalSquad = type == ScreenType.SQUAD && asgSlot != null && ex.ownerTeam != null &&
@@ -1562,8 +1567,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         var fields = 0
         val bySlot = HashMap<Int, Int>()
         val owners = HashMap<ScreenType, Triple<Int, String, Long>>()
-        var lastSeasonSlot: Int? = null
-        var lastSeasonAt = 0L
+        var lastSeasonSess: SeasonGate.Session? = null
         for ((i, s) in list.withIndex()) {
             onStep(i, list.size)
             val bmp = BitmapFactory.decodeFile(s.imagePath ?: continue) ?: continue
@@ -1590,14 +1594,17 @@ class FramePipeline private constructor(private val ctx: Context) {
                     owners[type] = Triple(slot, ex.ownerTeam!!, s.at)
                 }
                 var changed = if (type == ScreenType.HUB || slot != null) repo.apply(slot, ex, "reprocess", s.at) else 0
+                if (type == ScreenType.HUB || type == ScreenType.PREGAME) lastSeasonSess = null
                 if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {
                     val full = Txt.key(ocr.fullText)
-                    val ss = slot ?: known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct().singleOrNull()
-                        ?: lastSeasonSlot?.takeIf { s.at - lastSeasonAt < 180000L }
-                    if (ss != null) {
-                        lastSeasonSlot = ss
-                        lastSeasonAt = s.at
-                        changed += repo.recordSeasonScreen(ss, Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value), s.at)
+                    val byName = known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct()
+                    // mesma regra da captura ao vivo (SeasonGate); `slot` aqui é só a navegação do reprocesso e conta como herdada
+                    val res = SeasonGate.resolve(repo, byName, slot, "herdado", lastSeasonSess, s.at)
+                    if (res != null) {
+                        val (ss, proof) = res
+                        val eid = SeasonGate.peekEdition(repo, ss)
+                        if (proof == SeasonGate.Proof.NAME && eid != null) lastSeasonSess = SeasonGate.Session(ss, eid, s.at)
+                        changed += repo.recordSeasonScreen(ss, Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value), s.at, proof, eid)
                     }
                 }
                 if (changed > 0 && slot != null) bySlot[slot] = (bySlot[slot] ?: 0) + changed

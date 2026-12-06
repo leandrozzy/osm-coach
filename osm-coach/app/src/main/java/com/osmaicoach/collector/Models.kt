@@ -791,12 +791,8 @@ object SeasonScreens {
         return WORDS.any { t.contains(it) }
     }
 
-    fun seasonOver(text: String): Boolean {
-        val t = Txt.norm(text)
-        return t.contains("epoca acabou") || t.contains("fim da epoca") || t.contains("classificacao final") ||
-            t.contains("nova epoca") || t.contains("proxima epoca") || t.contains("esta liga termina") ||
-            (t.contains("a gozar") && t.contains("jogadores"))
-    }
+    /** Evidência POSITIVA de fim (SeasonGate): "nova época", "classificação final", "esta liga termina" não bastam. */
+    fun seasonOver(text: String): Boolean = SeasonGate.endEvidence(text)
 }
 
 /** Reconhece as telas do próprio OSM Coach (para nunca serem lidas como tela do jogo). */

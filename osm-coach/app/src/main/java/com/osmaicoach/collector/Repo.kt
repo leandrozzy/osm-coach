@@ -1378,8 +1378,45 @@ class Repo(private val ctx: Context) {
      * demissão): não são de adversário. O texto vira aprendizado do slot (vai para o prompt da IA) e "a época acabou"
      * encerra a competição do slot (nada de tática para um jogo que não existe).
      */
-    suspend fun recordSeasonScreen(slot: Int, r: Parsers.SeasonRead, now: Long): Int {
+    suspend fun recordSeasonScreen(slot: Int, r: Parsers.SeasonRead, now: Long, proof: SeasonGate.Proof, eid: String? = null): Int =
+        tx { recordSeasonTx(slot, r, now, proof, eid) }
+
+    /**
+     * Leitura nova COMPROVADA (jogo futuro/rodada pendente da mesma edição) invalida SÓ o marcador `over` incorreto.
+     * Preserva rank/campeão/diretoria/calendário/resultados/gráficos/outras edições; não restaura o que já foi apagado.
+     * Idempotente: sem marcador ou sem contradição não escreve nada. Devolve true se invalidou.
+     */
+    suspend fun repairSeasonOver(slot: Int, now: Long): Boolean = tx {
+        val p = dao.plan(slot, "season") ?: return@tx false
+        val j = runCatching { JSONObject(p.json) }.getOrNull() ?: return@tx false
+        if (!j.optBoolean("over")) return@tx false
+        val eNow = SeasonGate.peekEdition(this, slot)
+        val oe = j.optString("overEid")
+        val why = if (oe.isNotBlank() && eNow != null && oe != eNow) "marcador de outra edição" else SeasonGate.contradiction(fieldMap(slot), dao.matchesOf(slot), now)
+        if (why == null) return@tx false
+        j.put("over", false).put("overCleared", now).put("overWhy", why)
+        dao.putPlan(PlanEntity(slot, "season", j.toString(), p.at))
+        Diag.log("S$slot: marcador de competição encerrada INVALIDADO ($why); nada mais foi alterado")
+        true
+    }
+
+    /** Reconfere EDIÇÃO e PARTIDA dentro da transação antes de gravar; sem prova, nada é alterado (77ª rodada). */
+    private suspend fun recordSeasonTx(slot: Int, r: Parsers.SeasonRead, now: Long, proof: SeasonGate.Proof, eid: String?): Int {
         val f = fieldMap(slot)
+        val eNow = SeasonGate.peekEdition(this, slot)
+        if (eid != null && eNow != null && eid != eNow) {
+            Diag.log("Fim de temporada S$slot NÃO gravado: a edição mudou desde a leitura")
+            return 0
+        }
+        var allowOver = false
+        if (r.over) {
+            val why = SeasonGate.contradiction(f, dao.matchesOf(slot), now)
+            if (why != null) {
+                Diag.log("Fim de temporada S$slot NÃO aplicado ($why); nada foi alterado")
+                return 0
+            }
+            allowOver = true
+        }
         val team = f[K.TEAM]?.value ?: f[K.HUB_TITLE]?.value ?: "Meu time"
         val items = ArrayList<String>()
         if (r.rank != null) {
@@ -1434,14 +1471,24 @@ class Repo(private val ctx: Context) {
             r.champion?.let { s.put("champion", it) }
             r.squadValue?.let { s.put("value", it) }
             r.valueRank?.let { s.put("valueRank", it) }
-            if (r.over) s.put("over", true)
+            if (allowOver) s.put("over", true).put("overEid", eNow ?: eid ?: "").put("overProof", proof.name)
             dao.putPlan(PlanEntity(slot, "season", s.put("at", now).toString(), now))
         }
         val pos = LinkedHashMap<String, Reading>()
         r.rank?.let { pos[K.LEAGUE_POS] = Reading(it.toString(), 0.9) }
         r.points?.let { pos[K.POINTS] = Reading(it.toString(), 0.9) }
         n += putFields(slot, pos, "fim", now)
-        if (r.over) {
+        if (allowOver) {
+            // antes de qualquer limpeza: copia o que será apagado e CONFERE a cópia lida de volta (falha = lança e a transação desfaz tudo)
+            val tag = "E" + (now / 1000)
+            val io = object : SeasonArchive.PlanIo {
+                override suspend fun read(slot: Int, kind: String) = dao.plan(slot, kind)
+                override suspend fun write(p: PlanEntity) = dao.putPlan(p)
+                override suspend fun remove(slot: Int, kind: String) {}
+            }
+            val copies = ArrayList<SeasonArchive.Move>()
+            for (k in listOf("tactic", "lres", "lres2", "lfix", "league", "clubs")) dao.plan(slot, k)?.let { copies.add(SeasonArchive.Move(k, "old_${tag}_$k", it.json, it.at)) }
+            if (copies.isNotEmpty()) SeasonArchive.archive(io, slot, copies)
             val total = f[K.ROUND_TOTAL]?.value?.toIntOrNull()
             if (total != null && (f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) < total) {
                 dao.putField(FieldEntity(slot, K.ROUND_DONE, total.toString(), 0.9, now, "fim"))

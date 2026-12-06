@@ -53,7 +53,9 @@ object Hints {
     suspend fun competitionOver(repo: Repo, slot: Int, f: Map<String, StoredField> = emptyMap(), now: Long = System.currentTimeMillis()): Boolean {
         val fields = f.ifEmpty { repo.fieldMap(slot) }
         if (Fixtures.seasonEnded(fields, repo.dao.matchesOf(slot), now)) return true
-        return repo.dao.plan(slot, "season")?.json?.let { runCatching { JSONObject(it).optBoolean("over") }.getOrNull() } == true
+        // marcador legado: só manda sem prova de jogo futuro da mesma edição e se for desta edição (SeasonGate)
+        val season = repo.dao.plan(slot, "season")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        return SeasonGate.legacyOverValid(season, SeasonGate.peekEdition(repo, slot), fields, repo.dao.matchesOf(slot), now)
     }
 
     suspend fun needsFor(repo: Repo, slot: Int, matchAt: Long?, active: Boolean, now: Long = System.currentTimeMillis()): List<Fresh.Need> {
