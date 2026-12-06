@@ -164,6 +164,17 @@ class Round36IntegrationTest {
         assertTrue(overOf(4))
     }
 
+    @Test fun d_historicalSeasonFramesCannotEnterTheReplayWritePath() {
+        val oldFinal = endScreen().fullText
+        assertTrue("tela de fim que entrava no ramo de replay da 542", SeasonScreens.isSeasonScreen(oldFinal))
+        assertTrue("a captura antiga contém prova textual de fim", SeasonGate.endEvidence(oldFinal))
+        repeat(2) {
+            assertFalse(SeasonGate.canApplyReplayFrame(ScreenType.OTHER_OSM, oldFinal))
+        }
+        assertTrue(SeasonGate.canApplyReplayFrame(ScreenType.PREGAME, "Red Bull Bragantino Esporte Clube Bahia"))
+        assertTrue(SeasonGate.canApplyReplayFrame(ScreenType.RESULT, "Red Bull Bragantino 1 - 0 Fluminense"))
+    }
+
     // C: S3 já afetado
     @Test fun c_s3WithWrongOverMarkerReopensEverywhere_s4StaysEnded_andRepairIsIdempotent() = run {
         setupS3(); setupS4()

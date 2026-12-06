@@ -1564,10 +1564,10 @@ class FramePipeline private constructor(private val ctx: Context) {
     suspend fun replaySession(sessionId: String, onStep: (Int, Int) -> Unit = { _, _ -> }): ReplayResult {
         val list = dao.screensOfSession(sessionId).filter { it.imagePath != null && File(it.imagePath).exists() }
         var read = 0
+        var skippedSeason = 0
         var fields = 0
         val bySlot = HashMap<Int, Int>()
         val owners = HashMap<ScreenType, Triple<Int, String, Long>>()
-        var lastSeasonSess: SeasonGate.Session? = null
         for ((i, s) in list.withIndex()) {
             onStep(i, list.size)
             val bmp = BitmapFactory.decodeFile(s.imagePath ?: continue) ?: continue
@@ -1575,9 +1575,13 @@ class FramePipeline private constructor(private val ctx: Context) {
                 val img = ImageIo.toImg(bmp)
                 val ocr = OcrEngine.read(bmp)
                 val type = ScreenClassifier.classify(ocr, PixelProbe.isOsmTopBar(img))
+                read++
+                if (!SeasonGate.canApplyReplayFrame(type, ocr.fullText)) {
+                    skippedSeason++
+                    continue
+                }
                 photosFrom(s.slotId.takeIf { it in 1..4 }, ocr, bmp)
                 var ex = parse(ocr, type, img, s.at)
-                read++
                 val known = repo.knownIdentities()
                 // o slot gravado na hora da captura veio da navegação: vale; sem ele, tenta pelos nomes da tela
                 val slot = s.slotId.takeIf { it in 1..4 } ?: when (type) {
@@ -1593,20 +1597,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                 if (slot != null && ex.ownerTeam != null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                     owners[type] = Triple(slot, ex.ownerTeam!!, s.at)
                 }
-                var changed = if (type == ScreenType.HUB || slot != null) repo.apply(slot, ex, "reprocess", s.at) else 0
-                if (type == ScreenType.HUB || type == ScreenType.PREGAME) lastSeasonSess = null
-                if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {
-                    val full = Txt.key(ocr.fullText)
-                    val byName = known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct()
-                    // mesma regra da captura ao vivo (SeasonGate); `slot` aqui é só a navegação do reprocesso e conta como herdada
-                    val res = SeasonGate.resolve(repo, byName, slot, "herdado", lastSeasonSess, s.at)
-                    if (res != null) {
-                        val (ss, proof) = res
-                        val eid = SeasonGate.peekEdition(repo, ss)
-                        if (proof == SeasonGate.Proof.NAME && eid != null) lastSeasonSess = SeasonGate.Session(ss, eid, s.at)
-                        changed += repo.recordSeasonScreen(ss, Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value), s.at, proof, eid)
-                    }
-                }
+                val changed = if (type == ScreenType.HUB || slot != null) repo.apply(slot, ex, "reprocess", s.at) else 0
                 if (changed > 0 && slot != null) bySlot[slot] = (bySlot[slot] ?: 0) + changed
                 fields += changed
             } catch (e: Exception) {
@@ -1616,7 +1607,8 @@ class FramePipeline private constructor(private val ctx: Context) {
             }
         }
         onStep(list.size, list.size)
-        for (slot in 1..4) runCatching { repo.syncRound(slot) }
+        // Uma sessão composta só de telas finais antigas não deve disparar escrita nem limpeza indireta.
+        if (skippedSeason == 0 || read > skippedSeason) for (slot in 1..4) runCatching { repo.syncRound(slot) }
         return ReplayResult(list.size, read, fields, bySlot)
     }
 }

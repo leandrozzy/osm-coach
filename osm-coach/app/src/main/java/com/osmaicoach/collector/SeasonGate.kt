@@ -25,6 +25,10 @@ object SeasonGate {
             (t.contains("campeao da liga") && t.contains("nova epoca"))
     }
 
+    /** Capturas antigas não provam a edição na qual foram gravadas: o fim e a diretoria são só do fluxo ao vivo. */
+    fun canApplyReplayFrame(type: ScreenType, text: String): Boolean =
+        type != ScreenType.OTHER_OSM || !SeasonScreens.isSeasonScreen(text)
+
     /** Atribuição que veio da sessão (não de evidência da própria tela). */
     fun inherited(reason: String): Boolean = reason.startsWith("herdado") || reason == "ignorada" || reason == "sem slot"
 
