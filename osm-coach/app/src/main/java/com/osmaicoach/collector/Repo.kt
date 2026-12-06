@@ -203,6 +203,26 @@ class Repo(private val ctx: Context) {
         return true
     }
 
+    /**
+     * Alarme das regras da liga (🚫): se há violação ou jogador prestes a violar, notifica com som/vibração. Repete a cada 20 min
+     * enquanto a situação não mudar (sem repetir a cada leitura) e dispara na hora se o conjunto de jogadores mudou.
+     */
+    suspend fun ruleAlarm(slot: Int, now: Long) {
+        val r = SlotRules.load(this, slot) ?: return
+        val f = fieldMap(slot)
+        val xi = emptySet<String>()
+        val bad = SlotRules.tips(r, playersOf(slot), xi, f[K.ROUND]?.value?.toIntOrNull(), f[K.ROUND_TOTAL]?.value?.toIntOrNull(), null, now, SlotRules.gather(this, slot, r, f, now))
+            .filter { it.title.startsWith("🚫") }
+        val old = dao.plan(slot, "rulealarm")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (bad.isEmpty()) { if (old != null) dao.deletePlan(slot, "rulealarm"); return }
+        val sig = bad.joinToString("|") { it.title }
+        if (old != null && old.optString("sig") == sig && now - old.optLong("at") < 20L * 60_000L) return
+        dao.putPlan(PlanEntity(slot, "rulealarm", JSONObject().put("sig", sig).put("at", now).toString(), now))
+        val top = bad.first()
+        Notifier.ruleAlert(ctx, slot, top.title, bad.joinToString("\n") { it.title.removePrefix("🚫 REGRA DA LIGA — ") })
+        Diag.log("S$slot: ALERTA de regra da liga enviado: ${top.title.take(90)}")
+    }
+
     /** Aplica uma extração. Só escreve no slot atribuído; sem slot confiável, nada é gravado. */
     suspend fun apply(slot: Int?, ex: Extraction, source: String, now: Long): Int {
         // Captura ANTIGA (reprocessamento): não prova a edição atual. Central não muda estado/arquivo; o resto só entra se for da edição
@@ -218,6 +238,8 @@ class Repo(private val ctx: Context) {
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
         val n = applyTyped(slot, ex, source, now)
+        // regra da liga estourando: avisa na hora (som + vibração), não só dentro do app
+        if (source != "reprocess" && ex.type in setOf(ScreenType.TRAINING, ScreenType.SQUAD, ScreenType.PREGAME, ScreenType.HUB)) runCatching { ruleAlarm(slot, now) }
         // Base Mundial: registra as observações lidas (só grava; falha ou lentidão nunca afetam o OCR/slots)
         runCatching { WorldOcr.submit(ctx, slot, ex, now) }
         // registra que a tela foi lida (base do "telas para atualizar"): só se trouxe conteúdo de verdade

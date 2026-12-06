@@ -70,6 +70,7 @@ object Notifier {
     const val CH_GAME = "jogos"
     const val CH_DIRECTOR = "diretor"
     const val CH_TIMER = "cronometros"
+    const val CH_RULES = "regras_liga"
     private const val MIN = 60000L
 
     data class Alarm(val kind: String, val at: Long)
@@ -99,6 +100,13 @@ object Notifier {
         dir.description = "Treino livre, preço do mercado, estádio e meta da temporada"
         val tm = NotificationChannel(CH_TIMER, "Treinos e estádio", NotificationManager.IMPORTANCE_HIGH)
         tm.description = "Quando um treino ou uma obra do estádio termina"
+        // regra da liga estourando: som de ALARME + vibração forte (o usuário perdeu 2 craques por um aviso mudo)
+        val rules = NotificationChannel(CH_RULES, "Regras da liga (urgente)", NotificationManager.IMPORTANCE_HIGH)
+        rules.description = "Alerta com som e vibração quando um jogador treinando vai estourar o limite da liga"
+        rules.enableVibration(true); rules.vibrationPattern = longArrayOf(0, 600, 250, 600, 250, 900)
+        rules.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM),
+            android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build())
+        nm.createNotificationChannel(rules)
         nm.createNotificationChannel(game)
         nm.createNotificationChannel(dir)
         nm.createNotificationChannel(tm)
@@ -429,6 +437,17 @@ object Notifier {
     fun test(ctx: Context) {
         ensureChannels(ctx)
         post(ctx, CH_GAME, 990, "✅ Notificações funcionando", "Você receberá o aviso 20 minutos antes de cada jogo para reler o pré-jogo e a análise do rival.", 0, 0, false)
+    }
+
+    /** Regra da liga estourando (🚫): notificação com som de alarme + vibração, abre a aba Tática do slot. */
+    fun ruleAlert(ctx: Context, slot: Int, title: String, text: String) {
+        ensureChannels(ctx)
+        post(ctx, CH_RULES, 9000 + slot, "🚨 S$slot: " + title.removePrefix("🚫 REGRA DA LIGA — ").take(70), text, slot, 4, true)
+        runCatching {
+            @Suppress("DEPRECATION")
+            val v = ctx.getSystemService(android.os.Vibrator::class.java)
+            v?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 600, 250, 600, 250, 900), -1))
+        }
     }
 
     /** O rival mudou algo depois da tática gerada: abre direto na aba Tática do slot. */

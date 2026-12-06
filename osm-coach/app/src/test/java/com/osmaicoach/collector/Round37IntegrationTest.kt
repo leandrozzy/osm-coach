@@ -250,4 +250,23 @@ class Round37IntegrationTest {
         assertTrue(usable[0].startsWith("Direção"))
         assertTrue(Repo.isEndMessage("Campeão da liga: X."))
     }
+
+    // regra da liga: jogador treinando no limite dispara o alarme (registro do alarme gravado, repete só após 20 min)
+    @Test fun ruleAlarmFiresForTrainingAtLimitAndRepeatsAfter20Min() = run {
+        setupS3()
+        field(3, K.COMPETITION, "Liga Teste")
+        SlotRules.save(repo, 3, "Proibido ultrapassar over de treino 95", now)
+        repo.dao.putPlayer(PlayerEntity(3, "MY", "atk", "Atacante", 25, "ATA", "ATA", 94, null, true, false, now))
+        repo.ruleAlarm(3, now)
+        val a1 = repo.dao.plan(3, "rulealarm")
+        assertNotNull("alarme registrado", a1)
+        repo.ruleAlarm(3, now + 60_000L)
+        assertEquals("não repete antes de 20 min", a1!!.json, repo.dao.plan(3, "rulealarm")!!.json)
+        repo.ruleAlarm(3, now + 21 * 60_000L)
+        assertNotEquals("repete depois de 20 min", a1.json, repo.dao.plan(3, "rulealarm")!!.json)
+        repo.dao.putPlayer(PlayerEntity(3, "MY", "atk", "Atacante", 25, "ATA", "ATA", 94, null, false, false, now + 1))
+        repo.dao.putPlayer(PlayerEntity(3, "MY", "atk", "Atacante", 25, "ATA", "ATA", 80, null, false, false, now + 2))
+        repo.ruleAlarm(3, now + 22 * 60_000L)
+        assertNull("sem violação, limpa", repo.dao.plan(3, "rulealarm"))
+    }
 }

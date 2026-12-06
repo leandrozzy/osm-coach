@@ -53,6 +53,7 @@ class KeepAliveService : Service() {
             while (isActive) {
                 try { Notifier.reschedule(applicationContext) } catch (e: Exception) { Diag.lastError = "Avisos: " + (e.message ?: e.javaClass.simpleName) }
                 runCatching { Coins.refreshIfStale(applicationContext) }
+                runCatching { val rp = Repo(applicationContext); for (sl in 1..4) rp.ruleAlarm(sl, System.currentTimeMillis()) }   // regra da liga estourando: repete o alarme a cada 20 min
                 runCatching { WebKnow.refreshIfStale(applicationContext) }
                 runCatching { TipsWeekly.tick(applicationContext) }
                 runCatching { PhotoWeb.run(applicationContext) }
