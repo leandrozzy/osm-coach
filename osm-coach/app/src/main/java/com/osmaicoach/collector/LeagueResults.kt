@@ -405,7 +405,30 @@ object LeagueResults {
     fun junkName(n: String): Boolean {
         val t = Txt.norm(n)
         return Fixtures.notAClub(n) || t in setOf("casa", "fora", "vs", "resultados", "classificacao", "calendario") ||
+            Regex("\\d+\\s*h\\s*\\d+\\s*m|\\d+\\s*m\\s*\\d+\\s*s").containsMatchIn(t) || Regex("^\\d+[a-z]").containsMatchIn(t.trim()) ||
             t.contains("pontos") || t.contains("descanso") || t.contains("anniver") || t.contains("jornada") || t.contains("resultado")
+    }
+
+    /** Texto que é apelido de treinador (lido como se fosse clube): contém o apelido de algum clube da Classificação. */
+    fun nickLike(n: String, nicks: List<String>): Boolean { val k = Txt.key(n); return nicks.any { it.length >= 5 && k.contains(Txt.key(it)) } }
+
+    /** Tira do gravado o que não pode ser clube (cronômetro, número colado, apelido de treinador). Devolve quantos saíram. */
+    fun purgeJunk(root: JSONObject?, nicks: List<String>): Int {
+        root ?: return 0
+        var n = 0
+        for (k in root.keys().asSequence().toList()) {
+            if (k in META) continue
+            val c = root.optJSONObject(k) ?: continue
+            for (rk in c.keys().asSequence().toList()) {
+                val r = c.optJSONObject(rk) ?: continue
+                for (gk in r.keys().asSequence().toList()) {
+                    val e = r.optJSONObject(gk) ?: continue
+                    val h = e.optString("h"); val a = e.optString("a")
+                    if (junkName(h) || junkName(a) || nickLike(h, nicks) || nickLike(a, nicks)) { r.remove(gk); n++ }
+                }
+            }
+        }
+        return n
     }
 
     /** Nome do clube conhecido (Classificação do início da temporada, meu time, rivais do calendário): os clubes não mudam durante a temporada. */

@@ -49,29 +49,31 @@ object FormRead {
      */
     data class RivalForm(val dots: String, val source: String, val lastRound: Int?, val stale: Boolean, val note: String)
 
-    fun rivalForm(games: List<LeagueResults.Stored>, rival: String?, roundDone: Int?, dots: String?, dotsFresh: Boolean, cupOrBattle: Boolean): RivalForm? {
+    fun rivalForm(games: List<LeagueResults.Stored>, rival: String?, roundDone: Int?, dots: String?, dotsFresh: Boolean, cupOrBattle: Boolean, rests: Set<Int> = emptySet()): RivalForm? {
         val d = dots?.takeIf { it.isNotEmpty() && dotsFresh }
         if (cupOrBattle) return d?.let { RivalForm(it, "prejogo", null, false, "Bolinhas do Pré-jogo (não são placares confirmados; Copa/Batalha não usam a tabela da liga)") }
         // placar de rodada ALÉM da rodada jogada (+1) não existe na mesma temporada: é de uma liga anterior com o mesmo nome/nº de rodadas; nunca vale como forma
         val sameSeason = if (roundDone == null) games else games.filter { it.round <= roundDone + 1 }
         val (res, last) = LeagueResults.formRun(sameSeason, rival)
         // placares confirmados cobrindo a rodada MAS com menos jogos que as bolinhas lidas agora no Pré-jogo (que mostram os últimos 5 do próprio OSM): vale a leitura mais completa
-        val current = res.isNotEmpty() && (roundDone == null || last >= roundDone) && (d == null || res.length >= d.length)
+        // rodada em que o rival FOLGOU (liga com nº ímpar de clubes: a rodada está completa e ele não joga nela) não é jogo que falta ler
+        val effDone = roundDone?.let { rd -> var r = rd; while (r > last && r in rests) r--; r }
+        val current = res.isNotEmpty() && (effDone == null || last >= effDone) && (d == null || res.length >= d.length)
         return when {
             current -> RivalForm(res, "resultados", last, false, "${res.length} resultado${if (res.length > 1) "s" else ""} confirmado${if (res.length > 1) "s" else ""}, até a rodada $last")
             d != null -> RivalForm(d, "prejogo", null, false, "Bolinhas do Pré-jogo (não são placares confirmados)" + (if (res.isNotEmpty()) "; só ${res.length} resultado(s) confirmado(s) até a rodada $last" else ""))
-            res.isNotEmpty() -> RivalForm(res, "resultados", last, true, "Série desatualizada: resultados só até a rodada $last. " + (roundDone?.takeIf { it > last }?.let { r -> "Leia no OSM (Resultados) a${if (r - last > 1) "s rodadas ${last + 1} a $r" else " rodada $r"}." } ?: "Abra Resultados no OSM e leia as rodadas mais recentes."))
+            res.isNotEmpty() -> RivalForm(res, "resultados", last, true, "Série desatualizada: resultados só até a rodada $last. " + (effDone?.takeIf { it > last }?.let { r -> "Leia no OSM (Resultados) a${if (r - last > 1) "s rodadas ${last + 1} a $r" else " rodada $r"}." } ?: "Abra Resultados no OSM e leia as rodadas mais recentes."))
             else -> null
         }
     }
 
     /** Corta as bolinhas ao nº de jogos já disputados na competição (rodadas jogadas ou resultados lidos, o maior). */
-    fun cap(form: String, matches: List<MatchEntity>, roundDone: Int?, complete: Boolean = false): String {
+    fun cap(form: String, matches: List<MatchEntity>, roundDone: Int?, complete: Boolean = false, rests: Int = 0): String {
         val played = maxOf(roundDone ?: 0, matches.count { it.result in listOf("V", "E", "D") })
         if (played <= 0) return ""
         val f = form.takeLast(played)
         // leitura parcial (quadro coberto pela janela do app: 1 bolinha com 13 jogos): não mostra, em vez de mostrar errado
-        return if (complete && f.length < minOf(5, played)) "" else f
+        return if (complete && f.length < minOf(5, played - rests)) "" else f
     }
 
     /** Rodadas jogadas que o calendário ainda não mostra (2 ou mais = leitura incompleta; 0 = em dia). */

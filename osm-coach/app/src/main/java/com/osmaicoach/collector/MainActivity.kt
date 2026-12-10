@@ -1620,10 +1620,18 @@ internal suspend fun slotForms(repo: Repo, slot: Int, f: Map<String, StoredField
     val rivalGames = LeagueResults.compKey(f)?.let { ck -> LeagueResults.games(repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, ck) } ?: emptyList()
     val nextMatch = Fixtures.nextFor(all, f[K.RIVAL_TEAM]?.value, f[K.ROUND]?.value?.toIntOrNull())
     val cupOrBattle = f[K.COMP_TYPE]?.value.let { it == "Copa" || it == "Batalha" } || (nextMatch != null && Fixtures.isCup(nextMatch))
+    // folgas do rival: rodada COMPLETA lida (jogos = clubes/2 da Classificação) em que ele não aparece (liga com nº ímpar de clubes)
+    val rdNow = f[K.ROUND_DONE]?.value?.toIntOrNull()
+    val restSet: Set<Int> = run {
+        val ranks = League.table(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, "st").mapNotNull { it.rank }.sorted()
+        val n = ranks.size.takeIf { it >= 8 && ranks == (1..it).toList() && it % 2 == 1 } ?: return@run emptySet()
+        val rv = f[K.RIVAL_TEAM]?.value ?: return@run emptySet()
+        rivalGames.groupBy { it.round }.filter { (r, gs) -> r <= (rdNow ?: 0) && gs.size >= n / 2 && gs.none { LeagueResults.sameClub(it.home, rv) || LeagueResults.sameClub(it.away, rv) } }.keys
+    }
     val dotsStr: String? = ((if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else (if (fr != null && fr.optString("tag") == "${f[K.ROUND]?.value}|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")) fr.optString("rival").takeIf { it.isNotEmpty() } else null)
                 ?: f[K.RIVAL_FORM]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value)
-                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true) })?.takeIf { it.isNotEmpty() }
-    val rf = FormRead.rivalForm(rivalGames, f[K.RIVAL_TEAM]?.value, f[K.ROUND_DONE]?.value?.toIntOrNull(), dotsStr, dotsStr != null, cupOrBattle)
+                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true, rests = restSet.size) })?.takeIf { it.isNotEmpty() }
+    val rf = FormRead.rivalForm(rivalGames, f[K.RIVAL_TEAM]?.value, f[K.ROUND_DONE]?.value?.toIntOrNull(), dotsStr, dotsStr != null, cupOrBattle, restSet)
     val myForm = (if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else FormRead.mine(all, f[K.ROUND_DONE]?.value?.toIntOrNull(), fr?.optString("my")?.takeIf { it.isNotEmpty() && now - fr.optLong("at") <= 7L * 86_400_000L }
                 ?: f[K.MY_FORM]?.value, fr?.optInt("round")?.takeIf { fr.has("round") }))
                 ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull()) }

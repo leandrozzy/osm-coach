@@ -114,6 +114,13 @@ object ResultsIngest {
     /** Limpa o que já estava gravado (jogos de resultados e a jogar) com a lista oficial de clubes; só regrava se mudou. */
     suspend fun cleanStored(repo: Repo, slot: Int, f: Map<String, StoredField>, now: Long) {
         val reg = registry(repo, slot, f)
+        // lixo evidente (cronômetro, número colado, apelido de treinador) sai SEMPRE, mesmo com a lista de clubes aberta (S2: "5leandrozzy" e "2h 44m 32s" viravam jogo da rodada 5)
+        val nicks = League.table(plan(repo, slot, "league"), "st").mapNotNull { it.nick }
+        for (kind in listOf("lres2", "lfix")) {
+            val j = plan(repo, slot, kind) ?: continue
+            val n = LeagueResults.purgeJunk(j, nicks)
+            if (n > 0) { repo.dao.putPlan(PlanEntity(slot, kind, j.toString(), now)); Diag.log("Limpeza S$slot ($kind): $n jogo(s) com nome que não é clube (cronômetro/apelido) removido(s)") }
+        }
         if (!Clubs.carouselActive(reg, Clubs.expected(f, reg))) return
         val canon = knownClubs(repo, slot, f)
         for (kind in listOf("lres2", "lfix")) {
