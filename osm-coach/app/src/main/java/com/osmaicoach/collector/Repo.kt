@@ -238,8 +238,8 @@ class Repo(private val ctx: Context) {
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
         val n = applyTyped(slot, ex, source, now)
-        // regra da liga estourando: avisa na hora (som + vibração), não só dentro do app
-        if (source != "reprocess" && ex.type in setOf(ScreenType.TRAINING, ScreenType.SQUAD, ScreenType.PREGAME, ScreenType.HUB)) runCatching { ruleAlarm(slot, now) }
+        // regra da liga estourando: som + vibração SÓ ao abrir o Treino do slot correspondente
+        if (source != "reprocess" && ex.type == ScreenType.TRAINING) runCatching { ruleAlarm(slot, now) }   // só na tela de TREINO do slot (slot provado pelo nome do time)
         // Base Mundial: registra as observações lidas (só grava; falha ou lentidão nunca afetam o OCR/slots)
         // clubes: o nome vem do cadastro da liga do slot (uma grafia só; lixo de OCR e clube que não é da liga não entram na Base)
         val clubReg = runCatching { Clubs.confirmed(Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) })) }.getOrDefault(emptyList())

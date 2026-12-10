@@ -269,4 +269,17 @@ class Round37IntegrationTest {
         repo.ruleAlarm(3, now + 22 * 60_000L)
         assertNull("sem violação, limpa", repo.dao.plan(3, "rulealarm"))
     }
+
+    // o alarme da regra só sai ao ler o TREINO do slot (Plantel/Pré-jogo/Central não disparam)
+    @Test fun ruleAlarmOnlyOnTrainingScreen() = run {
+        setupS3()
+        field(3, K.COMPETITION, "Liga Teste")
+        SlotRules.save(repo, 3, "Proibido ultrapassar over de treino 95", now)
+        repo.dao.putPlayer(PlayerEntity(3, "MY", "atk", "Atacante", 25, "ATA", "ATA", 94, null, true, false, now))
+        repo.apply(3, Extraction(ScreenType.SQUAD, ownerTeam = "Red Bull Bragantino"), "ocr", now)
+        repo.apply(3, Extraction(ScreenType.PREGAME), "ocr", now)
+        assertNull("fora do Treino não alarma", repo.dao.plan(3, "rulealarm"))
+        repo.apply(3, Extraction(ScreenType.TRAINING), "ocr", now + 1000L)
+        assertNotNull("no Treino alarma", repo.dao.plan(3, "rulealarm"))
+    }
 }

@@ -82,6 +82,47 @@ object CrestWeb {
         return ta.isNotEmpty() && ta.all { a -> tb.any { b -> a == b || Txt.sim(a, b) >= 0.75 } }
     }
 
+
+    /** Candidato de escudo para a busca manual (como a de jogadores): nome na fonte, de onde veio e a imagem já baixada. */
+    class Cand(val name: String, val source: String, val score: Int, val bmp: android.graphics.Bitmap)
+
+    /** Procura escudos pelo texto digitado: repositório football-logos (vetor) e TheSportsDB. Bloqueante: chamar fora da thread principal. */
+    fun search(ctx: Context, query: String): List<Cand> {
+        val q = query.trim(); val kq = Txt.key(q)
+        if (kq.length < 3) return emptyList()
+        val out = ArrayList<Cand>()
+        fun score(name: String): Int {
+            val kn = Txt.key(name)
+            val ta = Txt.norm(q).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 && it !in STOP }
+            val tb = Txt.norm(name).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 && it !in STOP }
+            val cover = if (ta.isEmpty()) 0.0 else ta.count { a -> tb.any { b -> a == b || Txt.sim(a, b) >= 0.8 } }.toDouble() / ta.size
+            return (maxOf(Txt.sim(kq, kn), cover * 0.9) * 100).toInt()
+        }
+        runCatching {
+            val idx = loadIndex(ctx.filesDir)
+            idx.map { it to score(nameOfPath(it)) }.filter { it.second >= 55 && !nameOfPath(it.first).contains("National Team", true) }
+                .sortedByDescending { it.second }.take(6).forEach { (path, sc) ->
+                    val url = RAW + path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                    val (code, body) = get(url, true)
+                    if (code in 200..299 && body != null && body.size <= MAX_SVG) renderSvg(body)?.let { out.add(Cand(nameOfPath(path) + " (" + path.substringAfter("logos/").substringBefore('/') + ")", "football-logos", sc, it)) }
+                }
+        }
+        runCatching {
+            val (code, body) = get(SEARCH + java.net.URLEncoder.encode(q, "UTF-8"), true)
+            val arr = if (code in 200..299 && body != null) JSONObject(String(body)).optJSONArray("teams") else null
+            if (arr != null) for (i in 0 until minOf(arr.length(), 6)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val badge = o.optString("strBadge"); val name = o.optString("strTeam")
+                if (badge.isBlank() || name.isBlank()) continue
+                val bytes = get("$badge/small", true).let { r -> r.second?.takeIf { r.first in 200..299 } } ?: get(badge, true).second ?: continue
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                if (bmp.width < 40 || bmp.height < 40) { bmp.recycle(); continue }
+                out.add(Cand(name + (o.optString("strCountry").takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""), "TheSportsDB", score(name), bmp))
+            }
+        }
+        return out.sortedByDescending { it.score }
+    }
+
     /** Uma vez: escudo/nome real gravado para um clube cujo nome da web NÃO é o mesmo clube pela regra atual ("Europa Point" ← "Europa") é apagado e refeito. */
     fun purgeWrongOnce(ctx: Context, names: Collection<String>) {
         val fd = ctx.filesDir

@@ -287,7 +287,40 @@ private fun OsmClubDetail(key: String, nav: WorldNav) {
         if (aliases.isNotEmpty()) Text("Outros nomes: " + aliases.joinToString(" • "), fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
         Text("Elenco por temporada não existe nas fontes abertas integradas; os jogadores do clube que o jogo mostrou estão em Jogadores.", fontSize = 11.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
     }
+    CrestPicker(row.raw)
     PickReal("club", row.key, row.raw, row.slots.split(",").mapNotNull { it.trim().toIntOrNull() }.singleOrNull())
+}
+
+/** Busca manual do ESCUDO do clube (igual à busca de jogadores): procura nas fontes, mostra os candidatos com a imagem e "É este" grava como o escudo escolhido à mão. */
+@Composable
+private fun CrestPicker(team: String) {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    var text by remember(team) { mutableStateOf(team) }; var busy by remember(team) { mutableStateOf(false) }; var msg by remember(team) { mutableStateOf("") }
+    var cands by remember(team) { mutableStateOf<List<CrestWeb.Cand>>(emptyList()) }
+    fun search() { busy = true; msg = ""; scope.launch(Dispatchers.IO) {
+        val r = runCatching { CrestWeb.search(ctx, text) }.getOrDefault(emptyList())
+        cands = r; msg = if (r.isEmpty()) "Nenhum escudo parecido com esse nome. Tente outra grafia (ex.: sem \"F.C.\")." else ""
+        busy = false } }
+    DsSection("Escolher o escudo certo")
+    WorldCard {
+        OutlinedTextField(text, { text = it }, singleLine = true, label = { Text("Nome do clube para procurar o escudo") }, modifier = Modifier.fillMaxWidth())
+        Button(onClick = { search() }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text(if (busy) "Procurando…" else "Procurar escudos", fontWeight = FontWeight.ExtraBold) }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp), color = C.PRIMARY, trackColor = DS.ELEVATED)
+        if (msg.isNotEmpty()) Text(msg, fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        for (c in cands) {
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.Image(c.bmp.asImageBitmap(), null, Modifier.size(48.dp)); Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) { Text(c.name, fontWeight = FontWeight.Bold, fontSize = 14.sp); Text("fonte: ${c.source}", fontSize = 11.5.sp, color = C.MUTED) }
+                DsChip("${c.score}", if (c.score >= 90) C.OK else if (c.score >= 75) C.GOLD else C.MUTED); Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = { scope.launch(Dispatchers.IO) {
+                    val ok = CrestAdmin.setManual(ctx, team, c.bmp)
+                    if (ok) runCatching { ClubNames.put(ctx.filesDir, team, c.name.substringBefore(" (")) }
+                    msg = if (ok) "✅ Escudo de $team trocado por ${c.name}" else "Não consegui gravar o escudo."
+                } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("É este", fontSize = 12.sp) }
+            }
+        }
+        Text("O escudo que você escolher vale mais que o automático e não é trocado sozinho. Para usar uma imagem da galeria: Ajustes → Imagens → Escudos dos clubes.", fontSize = 11.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 8.dp))
+    }
 }
 
 @Composable
