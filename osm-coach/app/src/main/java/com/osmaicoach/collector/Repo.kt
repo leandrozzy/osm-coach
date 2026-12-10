@@ -612,6 +612,20 @@ class Repo(private val ctx: Context) {
         }
     }
 
+    /**
+     * Horário do jogo pela contagem do Pré-jogo: o OCR às vezes perde o 1º dígito ("11h 45m" lido "1h 45m" = jogo 10 h mais cedo; a tática era gerada
+     * com 11 h de sobra). Cada leitura vota num horário (agrupa ±6 min); vale o mais votado, empate fica com o guardado. Plano `matchvote`.
+     */
+    private suspend fun voteMatchAt(slot: Int, r: Reading, now: Long): Reading {
+        val at = r.value.toLongOrNull() ?: return r
+        val cur = dao.fieldsOf(slot).firstOrNull { it.fkey == K.MATCH_AT }?.fvalue?.toLongOrNull()
+        val old = MatchVote.parse(planJson(slot, "matchvote"))
+        val (list, chosen) = MatchVote.add(old, at, cur, now)
+        dao.putPlan(PlanEntity(slot, "matchvote", MatchVote.toJson(list).toString(), now))
+        if (chosen != at) Diag.log("S$slot: contagem do Pré-jogo diferente das outras leituras; mantenho o horário mais votado")
+        return Reading(chosen.toString(), r.conf)
+    }
+
     private suspend fun applyPregame(slot: Int, ex: Extraction, source: String, now: Long): Int {
         // competição nova só pela jornada lida com segurança (OCR); a leitura da IA (0,65) pode errar a jornada
         run {
@@ -619,7 +633,12 @@ class Repo(private val ctx: Context) {
             val nt = ex.fields[K.TEAM]?.takeIf { it.conf >= 0.8 }?.value
             val ot = dao.fieldsOf(slot).firstOrNull { it.fkey == K.TEAM }?.fvalue
             if (nt != null && ot != null && Txt.sim(Txt.key(ot), Txt.key(nt)) < 0.6) {
-                runCatching { confirmSwitch(slot, "P|" + Txt.key(nt), true, "meu time agora é $nt", now, 2) }
+                val rv = dao.fieldsOf(slot).firstOrNull { it.fkey == K.RIVAL_TEAM }?.fvalue ?: ex.fields[K.RIVAL_TEAM]?.value
+                if (rv != null && SlotMatcher.nameSim(Txt.key(ot), Txt.key(rv)) >= 0.9) {
+                    // o "meu time" guardado é o nome do RIVAL (lido do plantel dele): corrige o nome e NÃO trata como clube novo (isso apagava a Análise do rival)
+                    dao.putField(FieldEntity(slot, K.TEAM, nt, 0.9, now, "pregame"))
+                    Diag.log("S$slot: o time guardado ($ot) era o nome do rival; corrigido para $nt")
+                } else runCatching { confirmSwitch(slot, "P|" + Txt.key(nt), true, "meu time agora é $nt", now, 2) }
             }
         }
         newSeasonIfNeeded(slot, ex.roundRead ?: ex.fields[K.ROUND]?.takeIf { it.conf >= 0.85 }?.value?.toIntOrNull(), now)
@@ -666,10 +685,11 @@ class Repo(private val ctx: Context) {
                 dao.deletePlan(slot, "evidence")
             }
         }
-        val readings = if (cpuProof) ex.fields - K.RIVAL_HUMAN
+        val readings0 = if (cpuProof) ex.fields - K.RIVAL_HUMAN
         else if (ex.fields[K.RIVAL_HUMAN]?.value == "Não" && (nickSeen || ex.fields.containsKey(K.RIVAL_LOGIN_BONUS) || humanHints(slot))) {
             ex.fields - K.RIVAL_HUMAN
         } else ex.fields
+        val readings = readings0[K.MATCH_AT]?.let { r -> readings0 + (K.MATCH_AT to voteMatchAt(slot, r, now)) } ?: readings0
         var n = putTracked(slot, readings - K.MY_FORM - K.RIVAL_FORM, source, "PREGAME", now)
         runCatching { keepForms(slot, ex, now) }
         // Meu apelido não foi lido: o apelido sob o time que é o rival guardado ainda conta.
@@ -718,8 +738,13 @@ class Repo(private val ctx: Context) {
         val ot = ex.ownerTeam
         if (ot != null) {
             val k = Txt.key(ot)
-            if (myTeam != null && SlotMatcher.nameSim(k, Txt.key(myTeam)) >= 0.8) guess = "MY"
-            else if (rival != null && SlotMatcher.nameSim(k, Txt.key(rival)) >= 0.8) guess = "RIVAL"
+            // nome exato pesa mais que parecido (prefixo "Europa" ⊂ "Europa Point" dá 1,0 nos dois)
+            fun sc(t: String?): Double = if (t == null) 0.0 else if (Txt.key(t) == k) 2.0 else SlotMatcher.nameSim(k, Txt.key(t))
+            val sMy = sc(myTeam)
+            val sRv = sc(rival)
+            // nomes parecidos entre os dois clubes ("Europa" × "Europa Point"): vale o mais parecido; empate = não adivinha
+            if (sMy >= 0.8 && sMy > sRv) guess = "MY"
+            else if (sRv >= 0.8 && sRv > sMy) guess = "RIVAL"
         }
         val nick = ex.ownerNick
         if (guess == null && nick != null && Txt.sim(Txt.key(nick), MY_NICK) >= 0.75) guess = "MY"

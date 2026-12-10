@@ -242,7 +242,22 @@ class FramePipeline private constructor(private val ctx: Context) {
     private suspend fun saveBigCard(slot: Int, ocr: OcrResult, bmp: Bitmap): Boolean {
         // âncora = "IDADE: NN" (só existe no cartão grande); o nome é a linha logo ACIMA dela (com ou sem o nº da camisa)
         val ageLine = ocr.lines.filter { l -> Txt.norm(l.text).startsWith("idade") && l.xc in 0.08f..0.36f && l.yc in 0.20f..0.46f }.minByOrNull { it.yc } ?: return false
-        val nameLine = ocr.lines.filter { l -> l !== ageLine && l.yc < ageLine.yc && ageLine.yc - l.yc < 0.07f && Math.abs(l.xc - ageLine.xc) < 0.10f && l.text.count { it.isLetter() } >= 3 }.maxByOrNull { it.yc } ?: return false
+        val age0 = Regex("\\d{2}").find(ageLine.text)?.value?.toIntOrNull()
+        val mine0 = dao.playersOf(slot).filter { it.owner == "MY" }
+        // nome curto (Dodô, Fati) fica em outra posição: aceita as linhas logo acima e escolhe a que casa com UM jogador do elenco
+        fun matchOf(text: String): PlayerEntity? {
+            val sh = text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim(); val kk = Txt.key(sh)
+            if (kk.length < 3) return null
+            return mine0.filter { pl ->
+                val mine = Txt.norm(pl.name).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+                val card = Txt.norm(sh).split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }
+                (pl.nameKey == kk || (pl.nameKey.length >= 4 && kk.contains(pl.nameKey)) || Txt.sim(pl.nameKey, kk) >= 0.85 ||
+                    (mine.isNotEmpty() && mine.all { m -> card.any { c -> c == m || (m.length >= 4 && Txt.sim(c, m) >= 0.85) } })) &&
+                    (age0 == null || pl.age == null || pl.age == age0)
+            }.distinctBy { it.nameKey }.singleOrNull()
+        }
+        val cands = ocr.lines.filter { l -> l !== ageLine && l.yc < ageLine.yc && ageLine.yc - l.yc < 0.09f && Math.abs(l.xc - ageLine.xc) < 0.16f && l.text.count { it.isLetter() } >= 3 }.sortedByDescending { it.yc }
+        val nameLine = cands.firstOrNull { matchOf(it.text) != null } ?: cands.firstOrNull() ?: return false
         val age = Regex("\\d{2}").find(ageLine.text)?.value?.toIntOrNull()
         val shown = nameLine.text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim()
         val k = Txt.key(shown)
@@ -311,7 +326,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         val wf = warm.toFloat() / px.size
         if (wf < 0.08f) {   // silhueta: o OSM não tem foto deste jogador
             crop.recycle(); PhotoWeb.markNone(ctx.filesDir, p.nameKey, true)
-            say("Cartão grande de ${p.name}: o OSM mostra SILHUETA (sem foto)", "ℹ ${p.name}: o OSM não tem foto dele (silhueta). Só a API pode achar; não precisa abrir de novo.")
+            say("Cartão grande de ${p.name}: o OSM mostra SILHUETA (sem foto)")
             return true
         }
         if (grad < 3.0f) { crop.recycle(); say("Cartão grande de ${p.name}: quadro borrado (nitidez ${"%.1f".format(java.util.Locale.US, grad)}), espere a tela parar"); return true }
@@ -655,10 +670,7 @@ class FramePipeline private constructor(private val ctx: Context) {
     private fun farNote(slot: Int, f: Map<String, StoredField>, type: ScreenType?, delta: String?, matchAt: Long, now: Long) {
         fun v(k: String) = f[k]?.value?.takeIf { FieldMerge.known(it) }
         val read = when (type) {
-            ScreenType.PREGAME -> {
-                val a = v(K.MY_STRENGTH); val b = v(K.RIVAL_STRENGTH)
-                if (a != null && b != null) "✅ S$slot: Pré-jogo lido — forças $a × $b." else "S$slot: Pré-jogo lido, mas não consegui ler as duas forças."
-            }
+            ScreenType.PREGAME -> return   // longe do jogo o Pré-jogo é lido o tempo todo: falar nele só enche a bolha de aviso repetido
             ScreenType.REPORT -> delta ?: run {
                 val fm = v(K.RIVAL_FORMATION); val pl = v(K.RIVAL_PLAN)
                 when {
@@ -668,7 +680,6 @@ class FramePipeline private constructor(private val ctx: Context) {
                     else -> "S$slot: Análise do rival: não consegui ler formação nem estilo."
                 }
             }
-            ScreenType.SQUAD -> "S$slot: Plantel do rival lido."
             else -> return
         }
         val h = ((matchAt - now) / 3_600_000L).coerceAtLeast(0)
