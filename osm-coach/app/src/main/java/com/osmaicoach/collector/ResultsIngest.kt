@@ -252,7 +252,10 @@ object ResultsIngest {
             // um clube joga UMA vez por rodada: confronto a jogar com clube que já tem jogo lido na rodada é leitura velha, não conta
             val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have).filter { (h, a) -> Txt.key(h) !in playedClubs && Txt.key(a) !in playedClubs }
             val total = have.size + pendAll.size
-            val expected = if (stage != null) LeagueResults.cupCap(stage, exp) else exp?.div(2)
+            // total de rodadas do Hub nem sempre dá o nº de clubes (S2: 26 rodadas, 11 clubes; sobra um clube por rodada): com a Classificação completa (posições 1..N seguidas), N/2 jogos por rodada
+            val tblRanks = League.table(plan(repo, slot, "league"), "st").mapNotNull { it.rank }.sorted()
+            val tblN = tblRanks.size.takeIf { it >= 8 && tblRanks == (1..it).toList() }
+            val expected = if (stage != null) LeagueResults.cupCap(stage, exp) else (exp?.div(2) ?: tblN?.div(2))
             val seen = HashSet<String>().also { sset -> have.forEach { sset.add(Txt.key(it.home)); sset.add(Txt.key(it.away)) }; pendAll.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }
             val missingClubs = if (stage == null && expected != null) canon.filter { c -> seen.none { Clubs.same(it, c) || Txt.key(c) == it } } else emptyList()
             val done = expected != null && total >= expected

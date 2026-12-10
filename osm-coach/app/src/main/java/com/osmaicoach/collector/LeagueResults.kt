@@ -405,7 +405,7 @@ object LeagueResults {
     fun junkName(n: String): Boolean {
         val t = Txt.norm(n)
         return Fixtures.notAClub(n) || t in setOf("casa", "fora", "vs", "resultados", "classificacao", "calendario") ||
-            t.contains("pontos") || t.contains("anniver") || t.contains("jornada") || t.contains("resultado")
+            t.contains("pontos") || t.contains("descanso") || t.contains("anniver") || t.contains("jornada") || t.contains("resultado")
     }
 
     /** Nome do clube conhecido (Classificação do início da temporada, meu time, rivais do calendário): os clubes não mudam durante a temporada. */

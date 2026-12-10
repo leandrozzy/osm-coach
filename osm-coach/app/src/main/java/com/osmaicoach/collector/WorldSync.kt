@@ -84,9 +84,9 @@ object WorldSync {
 
     /** Uma vez: escudos baixados com nome de OUTRO clube ("Europa Point" ← "Europa") saem e são buscados de novo. */
     private fun purgeWrongCrestsOnce(ctx: Context) {
-        if (Settings.get(ctx, "crest_wrong_v1", "") == "1") return
+        if (Settings.get(ctx, "crest_wrong_v2", "") == "1") return
         val repo = Repo(ctx.applicationContext)
-        AppScope.scope.launch(Dispatchers.IO) { WorldMaint.once(ctx, "crest_wrong_v1", "Limpeza de escudos trocados") { kotlinx.coroutines.runBlocking {
+        AppScope.scope.launch(Dispatchers.IO) { WorldMaint.once(ctx, "crest_wrong_v2", "Limpeza de escudos trocados") { kotlinx.coroutines.runBlocking {
             val names = HashSet<String>()
             for (s in 1..4) {
                 for (f in repo.dao.fieldsOf(s)) if (f.fkey in setOf(K.TEAM, K.RIVAL_TEAM, K.HUB_TITLE)) names.add(f.fvalue)

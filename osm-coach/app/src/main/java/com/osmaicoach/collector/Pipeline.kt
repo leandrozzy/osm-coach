@@ -258,13 +258,16 @@ class FramePipeline private constructor(private val ctx: Context) {
         }
         val cands = ocr.lines.filter { l -> l !== ageLine && l.yc < ageLine.yc && ageLine.yc - l.yc < 0.09f && Math.abs(l.xc - ageLine.xc) < 0.16f && l.text.count { it.isLetter() } >= 3 }.sortedByDescending { it.yc }
         val nameLine = cands.firstOrNull { matchOf(it.text) != null } ?: cands.firstOrNull() ?: return false
+        // o cartão mostra o nome COMPLETO ("DOMILSON CORDEIRO DOS SANTOS") e o elenco o apelido ("Dodô"): "Definir um preço para Dodô" (Lista de transferências) traz o apelido do elenco
+        val viaPrice: PlayerEntity? = ocr.lines.asSequence().mapNotNull { l -> Regex("(?i)pre[cç]o\\s+para\\s+(.{2,})$").find(l.text.trim())?.groupValues?.get(1) }
+            .mapNotNull { matchOf(it) }.firstOrNull()
         val age = Regex("\\d{2}").find(ageLine.text)?.value?.toIntOrNull()
         val shown = nameLine.text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim()
         val k = Txt.key(shown)
         if (k.length < 3) return false
         // "JOGOS" do cartão grande (regra de jogos da nacionalidade): grava para QUALQUER jogador do meu elenco, com casamento próprio e mais tolerante
         runCatching {
-            val who = CardGames.match(shown, age, dao.playersOf(slot).filter { it.owner == "MY" })
+            val who = CardGames.match(shown, age, dao.playersOf(slot).filter { it.owner == "MY" }) ?: viaPrice
             val pos = CardGames.labelPos(ocr)
             val nowMs = System.currentTimeMillis()
             if (who != null && pos != null && nowMs - (gamesOkAt[who.nameKey] ?: 0L) < 15_000L) return@runCatching   // acabou de ler este jogador
@@ -299,7 +302,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                     (mine.isNotEmpty() && mine.all { m -> card.any { c -> c == m || (m.length >= 4 && Txt.sim(c, m) >= 0.85) } })) &&
                     (age == null || pl.age == null || pl.age == age)
             }
-            .distinctBy { it.nameKey }.singleOrNull()
+            .distinctBy { it.nameKey }.singleOrNull() ?: viaPrice
         if (p == null) return false   // pode ser de outro slot (photosFrom tenta os demais)
         runCatching { WorldOcr.bigCard(ctx, slot, p.name, shown) }   // o card mostra o NOME COMPLETO: identificação real pelo nome inteiro
         val now = System.currentTimeMillis()
