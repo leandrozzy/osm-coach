@@ -70,8 +70,28 @@ object CrestWeb {
         val ta = toks(osm); val tb = toks(cand)
         if (ta.isEmpty() || tb.isEmpty()) return false
         val (sh, lg) = if (ta.size <= tb.size) ta to tb else tb to ta
+        // o nome do JOGO tem palavra que o candidato não tem ("Europa Point" × "Europa"): são clubes diferentes; só vale o jogo abreviar o nome da web
+        if (ta.size > tb.size && ta.any { it !in tb && it !in GENERIC }) return false
         return sh.all { it in lg } && sh.joinToString("").length >= 6
     }
+
+    /** Uma vez: escudo/nome real gravado para um clube cujo nome da web NÃO é o mesmo clube pela regra atual ("Europa Point" ← "Europa") é apagado e refeito. */
+    fun purgeWrongOnce(ctx: Context, names: Collection<String>) {
+        val fd = ctx.filesDir
+        val f = File(dir(fd), "_names.json")
+        val j = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return
+        var changed = false
+        for (n in names.distinct()) {
+            val k = Txt.key(n); val real = j.optString(k)
+            if (real.isBlank() || sameClub(n, real)) continue
+            File(dir(fd), "$k.png").delete(); j.remove(k); changed = true
+            runCatching { val m = missFile(fd); if (m.exists()) { val mj = JSONObject(m.readText()); mj.remove(k); m.writeText(mj.toString()) } }
+            Diag.log("Escudo de $n apagado: era de \"$real\" (outro clube); busco de novo")
+        }
+        if (changed) { f.writeText(j.toString()); UiBus.bump() }
+    }
+    /** Prefixos de clube/marca que o jogo escreve e a web dispensa: não distinguem um clube de outro. */
+    private val GENERIC = setOf("sku", "ask", "tsv", "vfb", "vfl", "vfr", "fk", "ec", "esporte", "sport", "sociedade", "red", "bull", "associacao", "atletico")
     private val STOP = setOf("club", "clube", "fc", "sc", "sk", "sv", "ac", "afc", "cf", "the", "de", "del", "der", "von")
 
     /** Pede o escudo de um clube (fila única, ritmo de 1 consulta a cada ~2,5 s; o que já existe ou falhou há pouco não repete). */

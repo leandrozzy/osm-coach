@@ -65,6 +65,7 @@ object WorldSync {
         runCatching { CrestWeb.resetMissesOnce(ctx) }
         runCatching { resetNatisoOnce(ctx) }
         runCatching { resetFormOnce(ctx) }
+        runCatching { purgeWrongCrestsOnce(ctx) }
         if (running != null || pause.get()) return
         val app = ctx.applicationContext
         val last = Settings.get(app, "world_last_tick", "0").toLongOrNull() ?: 0L
@@ -79,6 +80,21 @@ object WorldSync {
         if (Settings.get(ctx, "natiso_reset_v3", "") == "1") return
         val repo = Repo(ctx.applicationContext)
         AppScope.scope.launch(Dispatchers.IO) { WorldMaint.once(ctx, "natiso_reset_v3", "Reidentificação das bandeiras") { kotlinx.coroutines.runBlocking { for (s in 1..4) repo.dao.deletePlan(s, "natiso4") } } }
+    }
+
+    /** Uma vez: escudos baixados com nome de OUTRO clube ("Europa Point" ← "Europa") saem e são buscados de novo. */
+    private fun purgeWrongCrestsOnce(ctx: Context) {
+        if (Settings.get(ctx, "crest_wrong_v1", "") == "1") return
+        val repo = Repo(ctx.applicationContext)
+        AppScope.scope.launch(Dispatchers.IO) { WorldMaint.once(ctx, "crest_wrong_v1", "Limpeza de escudos trocados") { kotlinx.coroutines.runBlocking {
+            val names = HashSet<String>()
+            for (s in 1..4) {
+                for (f in repo.dao.fieldsOf(s)) if (f.fkey in setOf(K.TEAM, K.RIVAL_TEAM, K.HUB_TITLE)) names.add(f.fvalue)
+                Clubs.parse(repo.dao.plan(s, "clubs")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }).forEach { c -> names.add(c.name); names.addAll(c.aliases) }
+                for (m in repo.dao.matchesOf(s)) m.opponent?.let { names.add(it) }
+            }
+            CrestWeb.purgeWrongOnce(ctx, names.filter { it.isNotBlank() })
+        } } }
     }
 
     /** Uma vez: apaga as bolinhas V/E/D guardadas pela leitura antiga (cache automático; a leitura nova refaz). A conclusão só é gravada depois do sucesso. */

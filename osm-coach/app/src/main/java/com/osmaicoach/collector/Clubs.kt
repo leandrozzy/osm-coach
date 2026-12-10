@@ -55,6 +55,16 @@ object Clubs {
     fun find(l: List<Club>, name: String): Club? =
         l.firstOrNull { c -> same(c.name, name) || c.aliases.any { same(it, name) } }
 
+    /**
+     * Nome com que um clube lido entra na Base Mundial: lixo nunca; cadastro com 8+ clubes confirmados = a grafia do cadastro (acaba "Eurapa Point"/"Europa Point"
+     * duplicados); nome fora do cadastro entra como foi lido (o cadastro pode estar incompleto), só lixo é descartado.
+     */
+    fun baseCanon(reg: List<Club>): (String, String) -> String? = { name, _ ->
+        if (junk(name) || junkLike(name)) null
+        else if (reg.size < 8) name
+        else find(reg, name)?.name ?: name
+    }
+
     fun confirmed(l: List<Club>): List<Club> = l.filter { it.trusted || it.seen >= SEEN_CONFIRM }
     fun active(l: List<Club>, exp: Int?): Boolean = carouselActive(l, exp)
 

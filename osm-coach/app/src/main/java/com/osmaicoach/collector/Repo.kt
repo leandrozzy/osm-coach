@@ -241,7 +241,9 @@ class Repo(private val ctx: Context) {
         // regra da liga estourando: avisa na hora (som + vibração), não só dentro do app
         if (source != "reprocess" && ex.type in setOf(ScreenType.TRAINING, ScreenType.SQUAD, ScreenType.PREGAME, ScreenType.HUB)) runCatching { ruleAlarm(slot, now) }
         // Base Mundial: registra as observações lidas (só grava; falha ou lentidão nunca afetam o OCR/slots)
-        runCatching { WorldOcr.submit(ctx, slot, ex, now) }
+        // clubes: o nome vem do cadastro da liga do slot (uma grafia só; lixo de OCR e clube que não é da liga não entram na Base)
+        val clubReg = runCatching { Clubs.confirmed(Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) })) }.getOrDefault(emptyList())
+        runCatching { WorldOcr.submit(ctx, slot, ex, now, Clubs.baseCanon(clubReg)) }
         // registra que a tela foi lida (base do "telas para atualizar"): só se trouxe conteúdo de verdade
         val meaningful = when (ex.type) {
             // tela reconhecida pelo classificador = você passou por ela (mesmo sem treinador/obra/listagem para ler)
