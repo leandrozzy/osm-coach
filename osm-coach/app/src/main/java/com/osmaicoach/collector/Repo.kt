@@ -1396,6 +1396,7 @@ class Repo(private val ctx: Context) {
         if (list.isEmpty()) return 0
         val j = planJson(slot, "trainscreen")
         for (t in list) {
+            if (t.state == "active" && t.endAt == null) Diag.log("Treino ${t.role}: ${t.name ?: "?"} treinando, mas o cronômetro não foi lido (sem horário de término)")
             j.put(t.role, JSONObject().put("name", t.name ?: JSONObject.NULL).put("state", t.state).put("at", now))
         }
         dao.putPlan(PlanEntity(slot, "trainscreen", j.toString(), now))

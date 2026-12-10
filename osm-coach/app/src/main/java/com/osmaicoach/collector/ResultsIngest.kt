@@ -5,6 +5,8 @@ import org.json.JSONObject
 /** Liga os leitores de resultados da liga e da batalha à captura (chamado por `Repo.smartReads` em toda tela de um slot). */
 object ResultsIngest {
     private val session = LeagueResults.Session()
+    private class Grow(var total: Int, var since: Long, var last: Long, var n: Int)
+    private val grow = java.util.concurrent.ConcurrentHashMap<String, Grow>()
     private val lock = kotlinx.coroutines.sync.Mutex()
 
     private suspend fun plan(repo: Repo, slot: Int, kind: String): JSONObject? = repo.dao.plan(slot, kind)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -158,7 +160,16 @@ object ResultsIngest {
         l.yc < 0.40f && l.xc in 0.25f..0.75f && (Regex("(?:jornada|rodada)\\s*\\d{1,2}").containsMatchIn(Txt.norm(l.text)) || LeagueResults.phaseOf(l.text) != null)
     } && !Txt.norm(ocr.fullText).let { it.contains("classificacao") && it.contains("gm-gs") }
 
+    /** A lista de Resultados tem a barra azul fixa com "Casa … Fora" no topo; tela de campo/tática/elenco não tem (cartões lado a lado viravam "confrontos"). */
+    internal fun hasResultsBar(ocr: OcrResult): Boolean {
+        val top = ocr.lines.filter { it.yc < 0.42f }
+        val casa = top.any { it.xc < 0.20f && Txt.norm(it.text).trim().let { t -> t == "casa" || (t.length <= 5 && Txt.sim(t, "casa") >= 0.75) } }
+        val fora = top.any { it.xc > 0.80f && Txt.norm(it.text).trim().let { t -> t == "fora" || (t.length <= 5 && Txt.sim(t, "fora") >= 0.75) } }
+        return casa || fora
+    }
+
     private suspend fun league(repo: Repo, slot: Int, f: Map<String, StoredField>, ocr: OcrResult, now: Long, p: LeagueResults.Parsed?) {
+        if (!hasResultsBar(ocr)) return   // não é a lista de Resultados: nada lido, nada gravado, nenhuma mensagem
         if (p == null) { if (looksLikeResults(ocr)) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: não consegui ler os confrontos (role devagar)"); return }
         val comp = LeagueResults.compKey(f)
         if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: competição do slot não lida"); return }
@@ -251,15 +262,29 @@ object ResultsIngest {
             val playedClubs = HashSet<String>().also { ps -> have.forEach { ps.add(Txt.key(it.home)); ps.add(Txt.key(it.away)) } }
             // um clube joga UMA vez por rodada: confronto a jogar com clube que já tem jogo lido na rodada é leitura velha, não conta
             val pendAll = LeagueResults.pending(plan(repo, slot, "lfix"), key, rr, have).filter { (h, a) -> Txt.key(h) !in playedClubs && Txt.key(a) !in playedClubs }
-            val total = have.size + pendAll.size
+            // cada clube joga UMA vez por rodada: o confronto com grafia/adversário diferente do mesmo clube não conta de novo (a leitura desta tela vem primeiro)
+            val cnt = ArrayList<Pair<String, String>>()
+            fun clash(x: String, y: String) = Clubs.same(x, y) || Txt.key(x) == Txt.key(y)
+            val thisScreen = pend.filter { pr -> pendAll.any { clash(it.first, pr.first) && clash(it.second, pr.second) } }
+            for ((h, a) in have.map { Pair(it.home, it.away) } + thisScreen + pendAll) {
+                if (cnt.none { c -> clash(c.first, h) || clash(c.first, a) || clash(c.second, h) || clash(c.second, a) }) cnt.add(Pair(h, a))
+            }
+            val total = cnt.size
+            if (cnt.size < have.size + pendAll.size) Diag.log("Resultados S$slot $label: ${have.size + pendAll.size - cnt.size} confronto(s) repetido(s) (mesmo clube duas vezes na rodada) não contado(s): " + cnt.joinToString { "${it.first} × ${it.second}" })
             // total de rodadas do Hub nem sempre dá o nº de clubes (S2: 26 rodadas, 11 clubes; sobra um clube por rodada): com a Classificação completa (posições 1..N seguidas), N/2 jogos por rodada
             val tblRanks = League.table(plan(repo, slot, "league"), "st").mapNotNull { it.rank }.sorted()
             val tblN = tblRanks.size.takeIf { it >= 8 && tblRanks == (1..it).toList() }
             val expected = if (stage != null) LeagueResults.cupCap(stage, exp) else (exp?.div(2) ?: tblN?.div(2))
-            val seen = HashSet<String>().also { sset -> have.forEach { sset.add(Txt.key(it.home)); sset.add(Txt.key(it.away)) }; pendAll.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }
+            val seen = HashSet<String>().also { sset -> cnt.forEach { sset.add(Txt.key(it.first)); sset.add(Txt.key(it.second)) } }
             val missingClubs = if (stage == null && expected != null) canon.filter { c -> seen.none { Clubs.same(it, c) || Txt.key(c) == it } } else emptyList()
-            val done = expected != null && total >= expected
+            // tamanho desconhecido (ex.: fase preliminar da copa): a lista "parou" quando o total não cresce em 3 leituras seguidas com ≥2 s entre a 1ª e a última
+            val sk = "$slot|$key|$rr"
+            val st = grow.getOrPut(sk) { Grow(total, now, now, 1) }
+            if (st.total != total) { st.total = total; st.since = now; st.last = now; st.n = 1 } else if (now - st.last >= 400L) { st.last = now; st.n++ }
+            val stopped = expected == null && total >= 1 && st.n >= 3 && now - st.since >= 2_000L
+            val done = (expected != null && total >= expected) || stopped
             val msg = when {
+                stopped -> "✓ $label: $total jogos lidos (a lista não cresceu mais)"
                 expected == null -> "● $label: $total jogos lidos — role até o fim da lista"
                 done -> "✓ $label completa ($total de $expected jogos)"
                 missingClubs.isNotEmpty() -> "● $label: $total de $expected jogos — role mais: faltam ${missingClubs.take(4).joinToString(", ")}${if (missingClubs.size > 4) " e mais ${missingClubs.size - 4}" else ""}"
