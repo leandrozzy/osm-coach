@@ -652,11 +652,12 @@ class CaptureService : AccessibilityService() {
         val rules = chip("📜 Regras", 0xFFB45309.toInt(), dp).apply { visibility = View.GONE; setTypeface(typeface, android.graphics.Typeface.BOLD) }
         rulesBtn = rules
         val printBtn = chip("📌 Print", 0xFF1C2938.toInt(), dp)
+        val doneBtn = chip("✅ Terminei", 0xFF16A34A.toInt(), dp).apply { setTypeface(typeface, android.graphics.Typeface.BOLD) }
         val statusPill = chip("● Capturando", 0xF239BDF8.toInt(), dp).apply { setTextColor(0xFF0B111B.toInt()); setTypeface(typeface, android.graphics.Typeface.BOLD); visibility = View.GONE }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             fun lp() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = (6 * dp).toInt() }
-            addView(toggle, lp()); addView(tactic, lp()); addView(printBtn, lp()); addView(rules, lp()); addView(end, lp())
+            addView(doneBtn, lp()); addView(toggle, lp()); addView(tactic, lp()); addView(printBtn, lp()); addView(rules, lp()); addView(end, lp())
         }
         val scroll = android.widget.ScrollView(this).apply { addView(list) }
         val card = LinearLayout(this).apply {
@@ -775,6 +776,7 @@ class CaptureService : AccessibilityService() {
         dragOrTap(toggle, snap = false) { onToggleTap() }
         dragOrTap(tactic, snap = false) { onTacticTap() }
         dragOrTap(rules, snap = false) { onRulesTap() }
+        dragOrTap(doneBtn, snap = false) { Diag.finishReq = System.currentTimeMillis(); card.visibility = View.GONE; box.post { markBounds(box) }; Toast.makeText(applicationContext, "✅ Leitura encerrada: o que foi lido fica guardado.", Toast.LENGTH_SHORT).show() }
         dragOrTap(printBtn, snap = false) { card.visibility = View.GONE; box.post { markBounds(box) }; onPrintTap() }
         dragOrTap(notice, snap = false) { notice.visibility = View.GONE }
         box.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> markBounds(v) }

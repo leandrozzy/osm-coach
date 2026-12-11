@@ -590,6 +590,31 @@ class FramePipeline private constructor(private val ctx: Context) {
         }
     }
 
+    private var lastFinish = 0L
+
+    /** "✅ Terminei": o usuário confirma o fim da rolagem. Conclui a leitura pendente (Plantel/Calendário/Resultado/Mercado) e fecha a mensagem das listas (Classificação/Resultados) sem inventar o que faltou. */
+    private suspend fun userFinish() {
+        var did = false
+        pending?.let { pd ->
+            if (!pd.done) {
+                pd.endSeen = true; pd.done = true; did = true
+                Diag.setRead(2, pd.type.name)
+                if (pd.type == ScreenType.SQUAD && pd.owner != "RIVAL") runCatching {
+                    val n = repo.reconcileSlot(pd.slot, pd.startAt)   // continua exigindo 14+ jogadores e os 4 setores
+                    if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
+                }
+                summary(pd, true)?.let { note(pd.slot, it, System.currentTimeMillis()) }
+            }
+        }
+        val m = Diag.readMsg
+        if (m != null && (m.startsWith("●") || m.startsWith("⚠"))) {
+            Diag.setReadMsg(2, Diag.readType, "✓ Encerrado por você: " + m.drop(2).substringBefore(" — role").substringBefore(" • ou toque"))
+            did = true
+        }
+        Diag.log("Botão ✅ Terminei: leitura encerrada pelo usuário" + if (did) "" else " (nada pendente)")
+        UiBus.bump()
+    }
+
     private suspend fun complete(pd: Pending): Boolean {
         val f = repo.fieldMap(pd.slot)
         return when (pd.type) {
@@ -609,7 +634,7 @@ class FramePipeline private constructor(private val ctx: Context) {
     private suspend fun summary(pd: Pending, complete: Boolean): String? {
         val slot = pd.slot
         val f = repo.fieldMap(slot)
-        val tail = if (complete) "" else " Leitura INCOMPLETA: role até o fim para concluir."
+        val tail = if (complete) "" else " Leitura INCOMPLETA: role até o fim para concluir (ou toque na bolha → ✅ Terminei)."
         return when (pd.type) {
             ScreenType.RESULT -> {
                 val rd = pd.round ?: ResultCtx.round ?: f[K.ROUND_DONE]?.value?.toIntOrNull()
@@ -1199,6 +1224,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         mutex.withLock {
             ensureMachine(sessionId)
             Diag.lastShotAt = System.currentTimeMillis()
+            if (Diag.finishReq > lastFinish) { lastFinish = Diag.finishReq; runCatching { userFinish() } }
 
             val tiny = Bitmap.createScaledBitmap(bmp, FrameHash.W, FrameHash.H, true)
             val tpx = IntArray(FrameHash.W * FrameHash.H)

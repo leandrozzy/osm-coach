@@ -222,8 +222,9 @@ object League {
         for (i in raws.indices) {
             val r = raws[i]; val rank = ranks[i]?.takeIf { it in 1..40 } ?: continue
             // a linha do MEU clube vem destacada (amarelo) e o OCR perde o nome do clube: sobra só o apelido ("leandrozzy") como 1ª linha = é o meu clube
-            val nickOnly = r.statsY != null && r.name.yc - r.statsY >= 0.004f
             val mineNick = Txt.sim(Txt.key(r.name.text), Txt.key(MY_NICK)) >= 0.75
+            val bottomEdge = r.name.yc > 0.955f && r.nick == null
+            val nickOnly = r.statsY != null && r.name.yc - r.statsY >= 0.004f && !(bottomEdge && !mineNick && nickClub?.invoke(r.name.text.trim()) == null)
             val club = when {
                 mineNick && myTeam != null -> myTeam
                 // o OCR perdeu o nome mas o apelido bate com o treinador de um clube do cadastro (carrossel): o clube é esse

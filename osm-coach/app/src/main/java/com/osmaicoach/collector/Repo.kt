@@ -1331,9 +1331,9 @@ class Repo(private val ctx: Context) {
                 else Diag.setReadMsg(if (v != null && v.suspects.isEmpty()) 1 else 3, "OTHER_OSM", when {
                     v == null -> "● Classificação: poucas linhas lidas — role devagar pela tabela"
                     v.suspects.isNotEmpty() -> "⚠ Classificação: releia a linha de ${names(v.suspects)} (números ilegíveis) — pare a tabela nelas"
-                    lacking.isNotEmpty() -> "● Classificação: ${v.rows.size} de ${rg.size} clubes — role mais, faltam ${names(lacking)}"
+                    lacking.isNotEmpty() -> "● Classificação: ${v.rows.size} de ${rg.size} clubes — role mais, faltam ${names(lacking)} • ou toque ✅ Terminei"
                     v.missingRanks.isNotEmpty() -> "● Classificação: faltam as posições ${v.missingRanks.joinToString(", ")} — role mais"
-                    else -> "● Classificação: ${v.rows.size} clubes lidos — role até o fim"
+                    else -> "● Classificação: ${v.rows.size} clubes lidos — role até o fim • ou toque ✅ Terminei"
                 })
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este

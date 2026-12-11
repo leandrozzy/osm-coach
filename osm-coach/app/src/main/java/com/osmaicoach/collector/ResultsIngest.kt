@@ -295,10 +295,10 @@ object ResultsIngest {
             val done = (expected != null && total >= expected) || stopped
             val msg = when {
                 stopped -> "✓ $label: $total jogos lidos (a lista não cresceu mais)"
-                expected == null -> "● $label: $total jogos lidos — role até o fim da lista"
+                expected == null -> "● $label: $total jogos lidos — role até o fim da lista • ou toque ✅ Terminei"
                 done -> "✓ $label completa ($total de $expected jogos)"
                 missingClubs.isNotEmpty() -> "● $label: $total de $expected jogos — role mais: faltam ${missingClubs.take(4).joinToString(", ")}${if (missingClubs.size > 4) " e mais ${missingClubs.size - 4}" else ""}"
-                else -> "● $label: $total de $expected jogos — role mais para ver o resto"
+                else -> "● $label: $total de $expected jogos — role mais para ver o resto • ou toque ✅ Terminei"
             }
             Diag.setReadMsg(if (done) 2 else 1, "OTHER_OSM", msg)
         }

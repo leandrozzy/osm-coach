@@ -43,6 +43,8 @@ object Diag {
     fun setCarousel(done: Boolean, msg: String) { carouselMsg = msg; carouselAt = System.currentTimeMillis(); carouselDone = done; Overlay.remember(msg); log("Bolha: $msg") }
     fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis(); readMsg = null }
     fun setReadMsg(state: Int, type: String, msg: String) { setRead(state, type); readMsg = msg; Overlay.remember(msg); log("Bolha: $msg") }
+    /** Botão "✅ Terminei" da bolha: o usuário diz que a leitura da tela atual (lista rolada) chegou ao fim. */
+    @Volatile var finishReq = 0L
     @Volatile var currentType = "—"
     @Volatile var currentSlot = 0
     @Volatile var lastUpdateAt = 0L
