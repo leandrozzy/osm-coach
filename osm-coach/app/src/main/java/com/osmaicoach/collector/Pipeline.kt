@@ -1283,12 +1283,12 @@ class FramePipeline private constructor(private val ctx: Context) {
             }
 
             val forced = forcedOcr; forcedOcr = null
-            val a11y = a11yNodes?.let { A11yReader.toOcr(it, bmp.width, bmp.height) }?.takeIf { A11yReader.usable(it) }
+            val a11y = runCatching { a11yNodes?.let { A11yReader.toOcr(it, bmp.width, bmp.height) }?.takeIf { A11yReader.usable(it) } }.getOrNull()
             val useA11y = forced == null && a11y != null && A11yReader.mode(ctx) == "use"
             val ocr = if (useA11y) a11y!! else forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx).also { o ->
                 if (a11y != null && forced == null && now - lastA11yLogAt > 20000L) {
                     lastA11yLogAt = now
-                    Diag.log("Leitura por acessibilidade (só comparação): " + A11yReader.compare(o, a11y))
+                    runCatching { Diag.log("Leitura por acessibilidade (só comparação): " + A11yReader.compare(o, a11y)) }
                 }
             }   // 1.1: relê ampliado só os números que não fecham a conta; 1.4: ou o resultado da votação
             if (forced == null) { voteBase = ocr; voteBuf.clear(); voteDone = false }

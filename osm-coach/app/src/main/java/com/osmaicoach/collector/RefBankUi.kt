@@ -135,6 +135,6 @@ internal fun A11yReadBlock() {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(A11yReader.mode(ctx) == "use") }
     Title("Leitura pela acessibilidade")
-    Hint("O OSM entrega o texto exato de cada campo pela acessibilidade (sem trocar 5 por E, sem ler imagem de fundo, banner ou mensagem de outro app). Desligado: o app só COMPARA com o OCR e escreve no log o que divergiu. Ligado: usa o texto da acessibilidade quando a tela o entrega; senão volta ao OCR. Foto-sondas (cores, bolinhas) continuam pela imagem.")
-    SwitchRow("Usar o texto da acessibilidade no lugar do OCR", on) { on = it; Settings.put(ctx, A11yReader.MODE, if (it) "use" else "log") }
+    Hint("O OSM entrega o texto exato de cada campo pela acessibilidade (sem trocar 5 por E, sem ler imagem de fundo, banner ou mensagem de outro app). Desligado (padrão): lê só pelo OCR, como sempre. Ligado: usa o texto da acessibilidade quando a tela o entrega; senão volta ao OCR. Foto-sondas (cores, bolinhas) continuam pela imagem.")
+    SwitchRow("Usar o texto da acessibilidade no lugar do OCR", on) { on = it; Settings.put(ctx, A11yReader.MODE, if (it) "use" else "off") }
 }

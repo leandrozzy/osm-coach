@@ -130,7 +130,7 @@ class CaptureService : AccessibilityService() {
                     if (bmp != null) {
                         Overlay.shotClean = hid
                         // Texto exato do OSM pela acessibilidade, tirado logo após o screenshot (mesma tela).
-                        pipeline.a11yNodes = if (A11yReader.mode(applicationContext) == "off") null
+                        pipeline.a11yNodes = if (A11yReader.mode(applicationContext) != "use") null
                             else runCatching { A11yReader.snapshot(rootInActiveWindow, packageName) }.getOrNull()
                         try {
                             pipeline.onShot(sid, bmp)
@@ -141,6 +141,12 @@ class CaptureService : AccessibilityService() {
                     }
                 } catch (e: Exception) {
                     Diag.lastError = "Captura: " + (e.message ?: e.javaClass.simpleName)
+                    // o erro que aborta o quadro antes de a bolha ler (antes só ficava em lastError e ninguém via)
+                    val t0 = System.currentTimeMillis()
+                    if (t0 - lastCaptureErrLog > 30_000L) {
+                        lastCaptureErrLog = t0
+                        Diag.log("ERRO ao processar o quadro: ${e.javaClass.simpleName}: ${e.message?.take(100)} @ ${e.stackTrace.firstOrNull()?.let { it.fileName + ":" + it.lineNumber }}")
+                    }
                 }
                 delay(pipeline.nextDelayMs())
             }
@@ -542,6 +548,7 @@ class CaptureService : AccessibilityService() {
     }
 
     private var lastDonePop = 0L
+    private var lastCaptureErrLog = 0L
 
     /** Anel com um arco de 270° (o resto apagado): girando vira o indicador de "lendo". */
     private class ArcRing(private val color: Int, private val stroke: Float) : android.graphics.drawable.Drawable() {
