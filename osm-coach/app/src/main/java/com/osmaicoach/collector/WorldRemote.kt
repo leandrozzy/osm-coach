@@ -51,7 +51,7 @@ object WorldRemote {
     fun stats(ctx: Context): Result<Stats> = runCatching {
         val (code, body) = get(ctx, "/rest/v1/rpc/wf_stats", 15_000)
         if (code == -1) error("URL/chave não configuradas")
-        if (code !in 200..299 || body == null) error(when (code) { 401, 403 -> "chave recusada (use a chave anon)"; 404 -> "banco ainda sem as tabelas: rode supabase/schema.sql"; else -> "HTTP $code" })
+        if (code !in 200..299 || body == null) error(when (code) { 401, 403 -> "chave recusada (use a chave anon)"; 404 -> "banco ainda sem as tabelas: rode supabase/schema.sql"; 500, 502, 504 -> "HTTP $code: a função wf_stats do Supabase falhou (provável tempo esgotado ao contar linhas; rode de novo o trecho wf_stats de supabase/schema.sql). A leitura do app NÃO depende disso"; else -> "HTTP $code" })
         val o = JSONObject(body)
         Stats(o.optLong("countries"), o.optLong("competitions"), o.optLong("clubs"), o.optLong("players"),
             o.optJSONObject("last_run")?.let { r -> "${r.optString("source")} • ${r.optString("status")} • ${r.optLong("rows_changed")} alterados" }, o.optLong("images"))

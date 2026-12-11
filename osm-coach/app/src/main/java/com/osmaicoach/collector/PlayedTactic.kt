@@ -185,15 +185,23 @@ object PlayedTactic {
      * Devolve a mensagem para o usuário (sempre diz se gravou ou por que não).
      */
     suspend fun confirmSuggested(repo: Repo, slot: Int): String {
-        val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return "Não há tática sugerida neste slot: nada foi confirmado."
+        val pe = repo.dao.plan(slot, "tactic") ?: return "Não há tática sugerida neste slot: nada foi confirmado."
+        val plan = runCatching { JSONObject(pe.json) }.getOrNull() ?: return "Não há tática sugerida neste slot: nada foi confirmado."
         val f = repo.fieldMap(slot)
-        val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
-        val planRound = plan.optInt("forRound", -1).takeIf { it > 0 }
-        if (round != null && planRound != null && round != planRound) return "A tática sugerida é da rodada $planRound e o jogo atual é a $round: nada foi confirmado."
-        val rv = f[K.RIVAL_TEAM]?.value; val pr = plan.optString("rival")
-        if (rv != null && pr.isNotBlank() && pr != "?" && SlotMatcher.nameSim(Txt.key(rv), Txt.key(pr)) < 0.8) return "A tática sugerida é contra $pr e o rival atual é $rv: nada foi confirmado."
+        // MESMA partida (edição, rodada, rival e horário) conferida AGORA, imediatamente antes de gravar (auditoria 544–566)
+        val since = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optLong("since", 0L) }.getOrNull() } ?: 0L
+        if (since > 0L && pe.at < since) return "A tática sugerida é de uma edição anterior: nada foi confirmado."
+        val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull() ?: return "Não li a rodada do jogo atual: nada foi confirmado."
+        val planRound = plan.optInt("forRound", -1).takeIf { it > 0 } ?: return "A tática sugerida não diz a rodada: nada foi confirmado."
+        if (round != planRound) return "A tática sugerida é da rodada $planRound e o jogo atual é a $round: nada foi confirmado."
+        val rv = f[K.RIVAL_TEAM]?.value ?: return "Não li o rival do jogo atual: nada foi confirmado."
+        val pr = plan.optString("rival")
+        if (pr.isBlank() || pr == "?" || SlotMatcher.nameSim(Txt.key(rv), Txt.key(pr)) < 0.8) return "A tática sugerida é contra $pr e o rival atual é $rv: nada foi confirmado."
+        val at = f[K.MATCH_AT]?.value?.toLongOrNull(); val pat = plan.optLong("matchAt", 0L)
+        if (at != null && pat > 0 && kotlin.math.abs(at - pat) > 3 * 3600_000L) return "A tática sugerida é de outro horário de jogo: nada foi confirmado."
         val sug = suggestedFields(plan)
-        if (!sug.containsKey("formation")) return "A tática sugerida não tem formação: nada foi confirmado."
+        val missing = CORE.filter { !sug.containsKey(it) }
+        if (missing.isNotEmpty()) return "A tática sugerida não tem ${missing.joinToString { LABEL[it] ?: it }}: nada foi confirmado."
         record(repo, slot, sug, "manual")
         val fixed = runCatching { repairUnconfirmed(repo, slot) }.getOrDefault(0)
         runCatching { Diag.log("Tática jogada S$slot: você confirmou a sugerida inteira (${sug.size} campos)" + if (fixed > 0) "; $fixed jogo(s) já com resultado reavaliado(s)" else "") }

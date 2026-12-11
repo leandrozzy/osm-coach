@@ -212,14 +212,15 @@ class Repo(private val ctx: Context) {
         val f = fieldMap(slot)
         val xi = emptySet<String>()
         val bad = SlotRules.tips(r, playersOf(slot), xi, f[K.ROUND]?.value?.toIntOrNull(), f[K.ROUND_TOTAL]?.value?.toIntOrNull(), null, now, SlotRules.gather(this, slot, r, f, now))
-            .filter { it.title.startsWith("🚫") }
+            .filter { it.title.startsWith("🚫") && it.title.contains("TIRE DO TREINO AGORA") }   // SÓ jogador TREINANDO agora acima do limite toca alarme; "não coloque/não pode passar" são dicas preventivas (dentro do app/bolha)
         val old = dao.plan(slot, "rulealarm")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (bad.isEmpty()) { if (old != null) dao.deletePlan(slot, "rulealarm"); return }
         val sig = bad.joinToString("|") { it.title }
         if (old != null && old.optString("sig") == sig && now - old.optLong("at") < 20L * 60_000L) return
-        dao.putPlan(PlanEntity(slot, "rulealarm", JSONObject().put("sig", sig).put("at", now).toString(), now))
         val top = bad.first()
-        Notifier.ruleAlert(ctx, slot, top.title, bad.joinToString("\n") { it.title.removePrefix("🚫 REGRA DA LIGA — ") })
+        val sent = Notifier.ruleAlert(ctx, slot, top.title, bad.joinToString("\n") { it.title.removePrefix("🚫 REGRA DA LIGA — ") })
+        if (!sent) { Diag.log("S$slot: ALERTA de regra da liga NÃO enviado (notificações ou canal 'Regras da liga' bloqueados no Android): ${top.title.take(70)}"); return }   // não marca como enviado: tenta de novo na próxima leitura
+        dao.putPlan(PlanEntity(slot, "rulealarm", JSONObject().put("sig", sig).put("at", now).toString(), now))
         Diag.log("S$slot: ALERTA de regra da liga enviado: ${top.title.take(90)}")
     }
 
@@ -409,6 +410,15 @@ class Repo(private val ctx: Context) {
             if (type == "Batalha") r[K.RIVAL_HUMAN] = Reading("Sim", 0.9)
             changed += runCatching { detectSwitchFromHub(c, type, now) }.getOrDefault(0)
             changed += putFields(c.slot, r, "hub", now)
+            // time guardado SUJO (texto de outros cartões/número colado) e o título limpo da central o contém: conserta o time (nunca mexe em nome digitado à mão)
+            run {
+                val tm = dao.fieldsOf(c.slot).firstOrNull { it.fkey == K.TEAM } ?: return@run
+                val title = Txt.titleCase(c.team)
+                if (tm.source != "manual" && FieldMerge.teamClash(tm.fvalue, title) == 2) {
+                    dao.putField(FieldEntity(c.slot, K.TEAM, title, maxOf(0.8, tm.conf), now, "hub")); changed++
+                    Diag.log("S${c.slot}: time guardado sujo \"${tm.fvalue.take(50)}\" trocado pelo nome limpo da central (\"$title\")")
+                }
+            }
         }
         return changed
     }
@@ -700,7 +710,10 @@ class Repo(private val ctx: Context) {
         else if (ex.fields[K.RIVAL_HUMAN]?.value == "Não" && (nickSeen || ex.fields.containsKey(K.RIVAL_LOGIN_BONUS) || humanHints(slot))) {
             ex.fields - K.RIVAL_HUMAN
         } else ex.fields
-        val readings = readings0[K.MATCH_AT]?.let { r -> readings0 + (K.MATCH_AT to voteMatchAt(slot, r, now)) } ?: readings0
+        // captura ANTIGA (reprocesso) nunca troca o horário já conhecido do jogo (a contagem lida então não vale para agora)
+        val knownAt = dao.fieldsOf(slot).firstOrNull { it.fkey == K.MATCH_AT }?.fvalue?.toLongOrNull()
+        val readings1 = if (source == "reprocess" && knownAt != null) readings0 - K.MATCH_AT else readings0
+        val readings = readings1[K.MATCH_AT]?.let { r -> readings1 + (K.MATCH_AT to voteMatchAt(slot, r, now)) } ?: readings1
         var n = putTracked(slot, readings - K.MY_FORM - K.RIVAL_FORM, source, "PREGAME", now)
         runCatching { keepForms(slot, ex, now) }
         // Meu apelido não foi lido: o apelido sob o time que é o rival guardado ainda conta.

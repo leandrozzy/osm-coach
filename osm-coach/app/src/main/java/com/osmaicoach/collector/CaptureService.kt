@@ -565,11 +565,29 @@ class CaptureService : AccessibilityService() {
     }
 
     /** Recalcula o que fazer quando a tela/slot muda ou chega leitura nova; dica que sumiu = feito. */
+    private var swAt = 0L; private var swValid = 0; private var swOcr = 0; private var swParsed = 0; private var swUnassigned = 0
+    /** Etapas separadas no log (capturou → leu → extraiu → sem slot): a cada 60 s diz em qual etapa a leitura parou (auditoria 544–566). */
+    private fun stageWatch() {
+        val now = System.currentTimeMillis()
+        if (swAt == 0L) { swAt = now; return }
+        if (now - swAt < 60_000L) return
+        val valid = Diag.valid.get(); val ocr = Diag.ocr.get(); val parsed = Diag.parsed.get(); val un = Diag.unassigned.get()
+        val dv = valid - swValid; val dO = ocr - swOcr; val dP = parsed - swParsed; val dU = un - swUnassigned
+        swAt = now; swValid = valid; swOcr = ocr; swParsed = parsed; swUnassigned = un
+        if (dv > 0 || dO > 0) Diag.log("Etapas (60 s): capturou $dv quadro(s) • leu por OCR $dO • extraiu $dP • sem slot $dU" + when {
+            dv > 0 && dO == 0 -> " → PAROU antes do OCR (quadros iguais ou descartados)"
+            dO > 0 && dP == 0 -> " → leu mas não extraiu nada (tela sem leitor ou descartada)"
+            dP > 0 && dU >= dP -> " → extraiu mas nenhum slot foi provado (nada gravado)"
+            else -> ""
+        })
+    }
+
     private fun startHints() {
         if (hintJob != null) return
         hintJob = scope.launch {
             while (isActive) {
               try {
+                stageWatch()
                 val type = Diag.currentType
                 val slot = Diag.currentSlot
                 val key = "$type|$slot|${Diag.lastUpdateAt}"

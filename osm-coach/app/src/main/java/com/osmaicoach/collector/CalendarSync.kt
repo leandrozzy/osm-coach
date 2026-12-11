@@ -113,11 +113,29 @@ object CalendarSync {
         return id
     }
 
+    private fun tag(seq: String) = "[osmcoach:$seq]"
+
+    /** Ids de TODOS os eventos que já levam a marca deste aviso (sobrevive a perda das preferências/reinício: um aviso por partida e tipo). */
+    private fun taggedIds(ctx: Context, seq: String): List<Long> = runCatching {
+        val out = ArrayList<Long>()
+        ctx.contentResolver.query(CalendarContract.Events.CONTENT_URI, arrayOf(CalendarContract.Events._ID),
+            "${CalendarContract.Events.DESCRIPTION} LIKE ? AND ${CalendarContract.Events.DELETED} = 0", arrayOf("%" + tag(seq) + "%"), null)?.use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        out
+    }.getOrDefault(emptyList())
+
+    /** Apaga o que já existe deste aviso; false se ALGUM não pôde ser apagado (então não se cria outro: evitaria duplicata). */
+    private fun purgeTagged(ctx: Context, seq: String, extraId: Long?): Boolean {
+        val ids = (taggedIds(ctx, seq) + listOfNotNull(extraId)).distinct()
+        var ok = true
+        for (id in ids) if (!deleteEvent(ctx, id)) ok = false
+        return ok
+    }
+
     private fun eventText(ctx: Context, id: Long): Pair<String, String>? = runCatching {
         ctx.contentResolver.query(
             ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id),
             arrayOf(CalendarContract.Events.TITLE, CalendarContract.Events.DESCRIPTION), null, null, null
-        )?.use { c -> if (c.moveToFirst()) Pair(c.getString(0).orEmpty(), c.getString(1).orEmpty()) else null }
+        )?.use { c -> if (c.moveToFirst()) Pair(c.getString(0).orEmpty(), c.getString(1).orEmpty().replace(Regex("\\n?\\[osmcoach:[^\\]]*]"), "")) else null }
     }.getOrNull()
 
     private fun deleteEvent(ctx: Context, id: Long): Boolean =
@@ -136,9 +154,10 @@ object CalendarSync {
             val cal = if (p.publish.isNotEmpty()) calendarId(ctx) else null
             val tx = readTx(ctx)
             if (cal != null) for (it in p.publish) {
-                have[it.seq]?.let { old -> deleteEvent(ctx, old.second) }
+                // um aviso por partida e tipo: apaga o antigo (pelo id guardado E pela marca no texto); se não conseguiu apagar, NÃO cria outro
+                if (!purgeTagged(ctx, it.seq, have[it.seq]?.second)) { have[it.seq]?.let { old -> out[it.seq] = old }; continue }
                 val start = it.at + Push.LATE_MS
-                insertEvent(ctx, cal, it.title, it.text, start)?.let { id -> out[it.seq] = Pair(start, id); tx.put(it.seq, org.json.JSONArray().put(it.title).put(it.text)) }
+                insertEvent(ctx, cal, it.title, it.text + "\n" + tag(it.seq), start)?.let { id -> out[it.seq] = Pair(start, id); tx.put(it.seq, org.json.JSONArray().put(it.title).put(it.text)) }
             }
             for (k in tx.keys().asSequence().toList()) if (k !in out) tx.remove(k)
             writeTx(ctx, tx)

@@ -19,7 +19,9 @@ object MatchVote {
 
     /** Soma a leitura [at]; devolve a lista nova e o horário que vale (mais votado; empate = o guardado [cur], se for um dos empatados, senão a leitura mais recente). */
     fun add(old: List<Entry>, at: Long, cur: Long?, now: Long): Pair<List<Entry>, Long> {
-        val live = old.filter { now - it.ts < KEEP_MS && it.at > now }
+        var live = old.filter { now - it.ts < KEEP_MS && it.at > now }
+        // o horário JÁ guardado também é um voto: a 1ª leitura divergente (OCR perdeu um dígito) não o derruba sozinha (auditoria 544–566)
+        if (cur != null && cur > now && live.none { Math.abs(it.at - cur) <= TOL_MS }) live = live + Entry(cur, 1, now)
         val hit = live.firstOrNull { Math.abs(it.at - at) <= TOL_MS }
         val list = if (hit != null) live.map { if (it === hit) Entry(at, minOf(CAP, it.n + 1), now) else it } else live + Entry(at, 1, now)
         val top = list.maxOf { it.n }

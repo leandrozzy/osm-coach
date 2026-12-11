@@ -83,10 +83,14 @@ create or replace function wf_match_competitions(q text, lim int default 20) ret
   select * from wf_competitions where name_fold = q or name_fold % q order by (name_fold = q) desc, similarity(name_fold, q) desc limit least(lim, 40);
 $$;
 
+-- contagens ESTIMADAS (pg_class.reltuples) para tabelas grandes: count(*) em clubes/jogadores estourava o tempo e a função devolvia HTTP 500 (12/11). Rodar de novo no SQL Editor.
 create or replace function wf_stats() returns jsonb language sql stable as $$
   select jsonb_build_object(
     'countries', (select count(*) from wf_countries), 'competitions', (select count(*) from wf_competitions),
-    'clubs', (select count(*) from wf_clubs), 'players', (select count(*) from wf_players), 'images', (select count(*) from wf_images),
+    'clubs', (select greatest(reltuples, 0)::bigint from pg_class where oid = 'public.wf_clubs'::regclass),
+    'players', (select greatest(reltuples, 0)::bigint from pg_class where oid = 'public.wf_players'::regclass),
+    'images', (select greatest(reltuples, 0)::bigint from pg_class where oid = 'public.wf_images'::regclass),
+    'estimated', true,
     'last_run', (select to_jsonb(r) from (select source, finished_at, rows_read, rows_changed, status, message from wf_runs where finished_at is not null order by id desc limit 1) r));
 $$;
 

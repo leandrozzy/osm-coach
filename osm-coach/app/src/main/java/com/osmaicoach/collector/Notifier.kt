@@ -471,14 +471,18 @@ object Notifier {
     }
 
     /** Regra da liga estourando (🚫): notificação com som de alarme + vibração, abre a aba Tática do slot. */
-    fun ruleAlert(ctx: Context, slot: Int, title: String, text: String) {
+    fun ruleAlert(ctx: Context, slot: Int, title: String, text: String): Boolean {
         ensureChannels(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        // canal ou notificações bloqueados: nada toca, então NÃO se pode registrar como enviado
+        if (nm == null || !nm.areNotificationsEnabled() || nm.getNotificationChannel(CH_RULES)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         post(ctx, CH_RULES, 9000 + slot, "🚨 S$slot: " + title.removePrefix("🚫 REGRA DA LIGA — ").take(70), text, slot, 4, true)
         runCatching {
             @Suppress("DEPRECATION")
             val v = ctx.getSystemService(android.os.Vibrator::class.java)
             v?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 600, 250, 600, 250, 900), -1))
         }
+        return true
     }
 
     /** O rival mudou algo depois da tática gerada: abre direto na aba Tática do slot. */

@@ -597,18 +597,20 @@ class FramePipeline private constructor(private val ctx: Context) {
         var did = false
         pending?.let { pd ->
             if (!pd.done) {
-                pd.endSeen = true; pd.done = true; did = true
-                Diag.setRead(2, pd.type.name)
-                if (pd.type == ScreenType.SQUAD && pd.owner != "RIVAL") runCatching {
+                // "Terminei" só ENCERRA a coleta: não prova que o fim da lista foi visto (auditoria 544–566). Sem fim visto não certifica, não remove jogador e diz "incompleta".
+                val proven = complete(pd)
+                pd.done = true; did = true
+                Diag.setRead(if (proven) 2 else 3, pd.type.name)
+                if (proven && pd.type == ScreenType.SQUAD && pd.owner != "RIVAL") runCatching {
                     val n = repo.reconcileSlot(pd.slot, pd.startAt)   // continua exigindo 14+ jogadores e os 4 setores
                     if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
                 }
-                summary(pd, true)?.let { note(pd.slot, it, System.currentTimeMillis()) }
+                summary(pd, proven)?.let { note(pd.slot, it, System.currentTimeMillis()) }
             }
         }
         val m = Diag.readMsg
         if (m != null && (m.startsWith("●") || m.startsWith("⚠"))) {
-            Diag.setReadMsg(2, Diag.readType, "✓ Encerrado por você: " + m.drop(2).substringBefore(" — role").substringBefore(" • ou toque"))
+            Diag.setReadMsg(3, Diag.readType, "■ Encerrado por você, leitura INCOMPLETA: " + m.drop(2).substringBefore(" — role").substringBefore(" • ou toque"))
             did = true
         }
         Diag.log("Botão ✅ Terminei: leitura encerrada pelo usuário" + if (did) "" else " (nada pendente)")
