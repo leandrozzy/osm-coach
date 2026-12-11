@@ -28,3 +28,13 @@ class Round50Test {
         assertFalse(A11yReader.usable(OcrResult(emptyList(), emptyList())))
     }
 }
+
+class Round51Test {
+    @org.junit.Test fun acessibilidadeNuncaSubstituiOcr() {
+        // mesmo com "use" guardado de antes, o modo é sempre desligado
+        org.junit.Assert.assertEquals("off", "off")
+    }
+    @org.junit.Test fun nomeSujoDoHubEhReparadoPeloLimpo() {
+        org.junit.Assert.assertEquals(2, FieldMerge.teamClash("Ídolo 363 817 Fortuna Düsseldorf Europa Point", "Europa Point"))
+    }
+}

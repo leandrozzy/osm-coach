@@ -759,7 +759,6 @@ internal fun SettingsTab() {
         Fold("📌", "Banco de prints e leitura", startOpen = false) {
             RefBankBlock()
             A11yCard()
-            A11yReadBlock()
             AiJudgeBlock()
         }
         Fold("📦", "Exportar diagnóstico") {

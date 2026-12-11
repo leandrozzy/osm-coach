@@ -15,7 +15,9 @@ object A11yReader {
 
     class Node(val text: String, val l: Int, val t: Int, val r: Int, val b: Int)
 
-    fun mode(ctx: android.content.Context): String = Settings.get(ctx, MODE, "off").let { if (it == "use" || it == "log") it else "off" }
+    /** SEMPRE desligado: o modo "use" (12/11) juntava cartões lado a lado numa linha só e sujou nomes/clubes; o valor guardado é ignorado. */
+    @Suppress("UNUSED_PARAMETER")
+    fun mode(ctx: android.content.Context): String = "off"
 
     /** Percorre a janela do jogo (nunca o próprio app) e devolve os nós visíveis com texto. Chamar logo após o screenshot. */
     fun snapshot(root: AccessibilityNodeInfo?, ownPkg: String): List<Node>? {

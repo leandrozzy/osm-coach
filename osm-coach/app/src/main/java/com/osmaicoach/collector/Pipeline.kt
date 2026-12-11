@@ -1284,7 +1284,7 @@ class FramePipeline private constructor(private val ctx: Context) {
 
             val forced = forcedOcr; forcedOcr = null
             val a11y = runCatching { a11yNodes?.let { A11yReader.toOcr(it, bmp.width, bmp.height) }?.takeIf { A11yReader.usable(it) } }.getOrNull()
-            val useA11y = forced == null && a11y != null && A11yReader.mode(ctx) == "use"
+            val useA11y = false   // a acessibilidade NUNCA substitui o OCR (sujou nomes em 11/12)
             val ocr = if (useA11y) a11y!! else forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx).also { o ->
                 if (a11y != null && forced == null && now - lastA11yLogAt > 20000L) {
                     lastA11yLogAt = now
