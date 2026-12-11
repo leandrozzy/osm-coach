@@ -314,6 +314,8 @@ class Repo(private val ctx: Context) {
     private suspend fun applyHub(ex: Extraction, now: Long): Int {
         var changed = 0
         for (c in ex.hubCards) {
+            // texto de cartões vizinhos colado ("Ídolo 363 817 Fortuna Düsseldorf Europa Point"): leitura suspeita não grava nada nem arquiva (auditoria 544–566)
+            if (hubSuspect(c.slot, c.team)) { Diag.log("Central: título suspeito do S${c.slot} (\"${c.team.take(60)}\") parece mistura de cartões; nada gravado"); continue }
             var rows = dao.fieldsOf(c.slot).associateBy { it.fkey }
             // Reparo: o time guardado não tem nada a ver com o clube da central enquanto outro slot espera competição nova =
             // telas de uma batalha nova foram gravadas aqui por engano (S3 13/11 ficou com "Argentinos Juniors"): apaga o
@@ -441,9 +443,18 @@ class Repo(private val ctx: Context) {
     }
 
     /** Campo vindo da central: vale o que está na tela agora (troca mesmo com a mesma confiança). */
+    /** Título da central que contém o nome do time de OUTRO slot ou grupos de dígitos soltos (ex.: "363 817") = mistura de cartões. */
+    private suspend fun hubSuspect(slot: Int, title: String): Boolean {
+        val k = Txt.key(title)
+        if (k.length < 6) return false
+        if (Regex("\\d{2,}\\s+\\d{2,}").containsMatchIn(title)) return true
+        return (1..4).any { s -> s != slot && dao.fieldsOf(s).firstOrNull { it.fkey == K.TEAM }?.fvalue?.let { t -> Txt.key(t).let { tk -> tk.length >= 6 && k.contains(tk) && k != tk } } == true }
+    }
+
     private suspend fun hubPut(slot: Int, key: String, value: String, now: Long): Int {
         val old = dao.fieldsOf(slot).firstOrNull { it.fkey == key }
         if (old != null && old.fvalue == value) return 0
+        if (old != null && old.source != "manual" && (key == K.HUB_TITLE || key == K.TEAM) && FieldMerge.teamClash(old.fvalue, value) == 1) return 0
         dao.putField(FieldEntity(slot, key, value, 0.8, now, "hub"))
         return 1
     }

@@ -20,7 +20,8 @@ object AiJudge {
     private val tried = HashMap<String, Long>()
     val fixes = java.util.concurrent.atomic.AtomicInteger(0)
 
-    fun enabled(ctx: Context) = Settings.get(ctx, ON, "1") == "1"
+    /** Padrão DESLIGADO: manda imagem à IA, então só com opção explícita (auditoria 544–566). */
+    fun enabled(ctx: Context) = Settings.get(ctx, ON, "0") == "1"
     fun cap(ctx: Context) = Settings.get(ctx, CAP, DEFAULT_CAP.toString()).toIntOrNull()?.coerceIn(0, 200) ?: DEFAULT_CAP
     private fun dayKey() = "aijudge_n_" + java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
     fun usedToday(ctx: Context) = Settings.get(ctx, dayKey(), "0").toIntOrNull() ?: 0

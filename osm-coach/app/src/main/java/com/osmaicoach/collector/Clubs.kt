@@ -148,7 +148,10 @@ object Clubs {
         val closed = carouselActive(l, exp)
         // nome cortado ("VfB Stuttgart" do carrossel, sem o "II") de uma fonte só: é prefixo de outro clube, não clube novo. NÃO vale se o maior é o MEU time (Europa × Europa Point são dois clubes da liga: 11/12)
         val keys = l.map { it to Txt.key(it.name) }
-        l.removeAll { c -> val k = Txt.key(c.name); (c.src.size < 2 && keys.any { (o, ok) -> o !== c && ok.length > k.length && ok.startsWith(k) && "time" !in o.src }).also { if (it) gone.add(c.name + " (nome cortado)") } }
+        l.removeAll { c -> val k = Txt.key(c.name)
+            // clube CONFIRMADO (carrossel com 2+ leituras, ou confiável) ou com apelido DIFERENTE do maior são dois clubes (Europa × Europa Point), mesmo sem a origem "time" (auditoria 544–566)
+            val confirmed = c.votes.values.sum() >= 2 || "time" in c.src
+            (!confirmed && c.src.size < 2 && keys.any { (o, ok) -> o !== c && ok.length > k.length && ok.startsWith(k) && "time" !in o.src && !(c.nick != null && o.nick != null && Txt.sim(Txt.key(c.nick!!), Txt.key(o.nick!!)) < 0.85) }).also { if (it) gone.add(c.name + " (nome cortado)") } }
         val it = l.iterator()
         while (it.hasNext()) {
             val c = it.next()

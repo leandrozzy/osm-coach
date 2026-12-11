@@ -19,9 +19,9 @@ class Round43Test {
             rows[i].forEachIndexed { k, n -> ls += L("$n", 0.70f + k * 0.034f, y) }
             ls += L(goals[i], 0.97f, y) }
         val got = League.readStandings(Fx.ocr(*ls.toTypedArray()))!!
-        val b = got.first { it.club.startsWith("Bruno") }
-        assertEquals(listOf(0, 0, 4, 0), listOf(b.v, b.e, b.d, b.pts))
-        assertEquals(3, got.size)
+        // auditoria 544–566: pontos NUNCA são inventados pelos gols; a linha contraditória é descartada (a tabela fica incompleta)
+        assertTrue(got.none { it.club.startsWith("Bruno") })
+        assertEquals(2, got.size)
     }
 
     // rolagem viva herda o contexto; sem cabeçalho recente não herda

@@ -221,7 +221,7 @@ object LeagueResults {
      * Repara o que já está gravado, só com regras do futebol (nada é apagado se não houver prova):
      * (1) todos os jogos de uma rodada/fase começam juntos: rodada com confronto A JOGAR não tem placar, e vice-versa; vale o mais recente;
      * (2) rodada da liga/fase da copa acima do que comporta: sai o que também está (mesmo confronto e placar) em outra seção;
-     * (3) mesmo confronto e placar na liga e na copa: fica onde foi lido muito mais vezes. Devolve quantos jogos saíram.
+     * Devolve quantos jogos saíram.
      */
     fun reconcile(lres: JSONObject?, lfix: JSONObject?, comp: String, clubs: Int?): Int {
         var n = 0
@@ -235,23 +235,7 @@ object LeagueResults {
                 }
             }
         }
-        val league = sections(lres, comp); val cup = sections(lres, ck)
-        fun sig(e: JSONObject) = Txt.key(e.optString("h")) + "|" + Txt.key(e.optString("a")) + "|" + e.optInt("gh") + "-" + e.optInt("ga")
-        val leagueCap = clubs?.div(2)
-        for (cs in cup) {
-            val cap = cupCap(cs.round, clubs)
-            val over = cap != null && cs.obj.length() > cap   // medido ANTES de remover (senão para no meio)
-            for ((k, e) in entries(cs.obj)) {
-                val twin = league.firstNotNullOfOrNull { ls -> entries(ls.obj).firstOrNull { sig(it.second) == sig(e) }?.let { Pair(ls, it) } } ?: continue
-                val (ls, lk) = twin
-                val overL = leagueCap != null && ls.obj.length() > leagueCap
-                val nc = e.optInt("n", 1); val nl = lk.second.optInt("n", 1)
-                when {
-                    over && !overL && nc < 2 -> { cs.obj.remove(k); n++ }   // jogo confirmado 2+ vezes nunca é apagado só por coincidir com o da outra competição
-                    overL && !over && nl < 2 -> { ls.obj.remove(lk.first); n++ }
-                }
-            }
-        }
+        // (a regra "mesmo confronto e placar na liga e na copa" foi REMOVIDA: coincidência de placar não prova identidade; o excesso é barrado na gravação por `fitRound`)
         return n
     }
 

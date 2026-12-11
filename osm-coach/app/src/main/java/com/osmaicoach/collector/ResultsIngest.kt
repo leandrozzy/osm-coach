@@ -194,7 +194,6 @@ object ResultsIngest {
             else if (round == null && session.stage > 0 && session.fresh(slot, now, eidNow)) { stage = session.stage; session.at = now }
         }
         val explicit = p.round != null || p.stage != null   // sem cabeçalho a seção é só herdada: não remove nem move NENHUM placar já confirmado
-        runCatching { cleanStored(repo, slot, f, now) }
         val canon = knownClubs(repo, slot, f)
         // copa e jogos a jogar: só clubes conhecidos (os clubes não mudam na temporada); liga: só troca pelo nome conhecido
         val regL = registry(repo, slot, f)
@@ -205,15 +204,6 @@ object ResultsIngest {
         val games0 = games00
         val pend = p.pending.mapNotNull { cleanPair(it, canon, closed) }
         if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
-        // repara o que já estava gravado (rodada com jogo a jogar não tem placar; liga x copa com o mesmo confronto e placar)
-        run {
-            val lr = plan(repo, slot, "lres2"); val lx = plan(repo, slot, "lfix")
-            val rem = LeagueResults.reconcile(lr, lx, comp, exp)
-            if (rem > 0) {
-                repo.dao.putPlan(PlanEntity(slot, "lres2", lr.toString(), now)); repo.dao.putPlan(PlanEntity(slot, "lfix", lx.toString(), now))
-                Diag.log("Resultados S$slot: $rem jogo(s) gravado(s) na rodada/fase errada removido(s) (regra: todos os jogos de uma rodada começam juntos; liga x copa)")
-            }
-        }
         // página SEM cabeçalho (rolada): a seção é a do contexto; mas se o que ela mostra já está gravado em OUTRA seção, é dessa (liga x copa nunca se misturam)
         if (p.round == null && p.stage == null && (games0.isNotEmpty() || pend.isNotEmpty())) {
             val loc = LeagueResults.locate(plan(repo, slot, "lres2"), plan(repo, slot, "lfix"), comp, games0, pend)
@@ -229,6 +219,19 @@ object ResultsIngest {
         val key = if (stage != null) "copa|$comp" else comp
         val rr = stage ?: round
         if (rr == null) { Diag.log("Resultados da liga S$slot: ${p.games.size + p.pending.size} jogos sem cabeçalho de jornada/fase (sem continuidade), nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: sem o cabeçalho da jornada — role do topo"); return }
+        // LIMPEZA E REPARO só com a seção PROVADA por cabeçalho (auditoria 544–566): página rolada/ambígua nunca altera o que já está gravado
+        if (explicit) {
+            runCatching { cleanStored(repo, slot, f, now) }
+            // repara o que já estava gravado (rodada com jogo a jogar não tem placar; liga x copa com o mesmo confronto e placar)
+            run {
+                val lr = plan(repo, slot, "lres2"); val lx = plan(repo, slot, "lfix")
+                val rem = LeagueResults.reconcile(lr, lx, comp, exp)
+                if (rem > 0) {
+                    repo.dao.putPlan(PlanEntity(slot, "lres2", lr.toString(), now)); repo.dao.putPlan(PlanEntity(slot, "lfix", lx.toString(), now))
+                    Diag.log("Resultados S$slot: $rem jogo(s) gravado(s) na rodada/fase errada removido(s) (regra: todos os jogos de uma rodada começam juntos; liga x copa)")
+                }
+            }
+        }
         var added = 0
         // regra do futebol: um clube joga UMA vez por rodada/fase e a rodada comporta clubes/2 jogos (fase da copa: 8/4/2/1); jogo que quebra isso (clube repetido com outro adversário, rodada cheia) é descartado com o motivo
         val capNow = if (stage != null) LeagueResults.cupCap(stage, exp) else exp?.div(2)

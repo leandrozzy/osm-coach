@@ -20,6 +20,8 @@ object PlayedTactic {
 
     /** Campos comparados, na ordem da tabela da aba Tática (sem "lados" nem "bolas paradas"). */
     val FIELDS = listOf("formation", "playStyle", "pressure", "mentality", "tempo", "marking", "offside", "tackle", "advAttack", "advMid", "advDef")
+    /** Campos que a sugestão precisa TER (e o jogo confirmar) para valer "seguiu": formação, estilo de jogo e os 3 controles (auditoria 544–566: só a formação não basta). */
+    val CORE = listOf("formation", "playStyle", "pressure", "mentality", "tempo")
     val LABEL = mapOf(
         "formation" to "Formação", "playStyle" to "Estilo de jogo", "pressure" to "Pressão", "mentality" to "Estilo", "tempo" to "Temporização",
         "marking" to "Marcação", "offside" to "Impedimento", "tackle" to "Desarme", "advAttack" to "Avançados", "advMid" to "Médios", "advDef" to "Defesas"
@@ -277,7 +279,7 @@ object PlayedTactic {
         val usage = when {
             diffs.isNotEmpty() -> ALTEROU
             // crédito integral só com a formação sugerida E lida neste jogo (sugestão parcial nunca vira "seguiu")
-            want.containsKey("formation") && unknown.isEmpty() -> SEGUIU
+            CORE.all { want.containsKey(it) } && unknown.isEmpty() -> SEGUIU
             else -> NAO
         }
         return Verdict(usage, diffs, unknown, want.size)

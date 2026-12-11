@@ -49,8 +49,8 @@ class Round48Test {
             ls += L("${9 + i}", 0.02f, y); ls += L(names[i], 0.12f, y)
             data[i].forEachIndexed { k, n -> ls += L("$n", 0.74f + k * 0.034f, y) }
             ls += L(goals[i], 0.97f, y) }
-        val r = League.readStandings(Fx.ocr(*ls.toTypedArray()))!!.first { it.club.contains("Bruno") }
-        assertEquals(listOf(4, 0, 0, 4, 0), listOf(r.j, r.v, r.e, r.d, r.pts))
+        // 100ª+ rodada: sem prova a linha não é inventada (gols 2–11 cabem em outras combinações)
+        assertTrue(League.readStandings(Fx.ocr(*ls.toTypedArray()))!!.none { it.club.contains("Bruno") })
     }
 }
 
