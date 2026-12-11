@@ -939,6 +939,12 @@ object Parsers {
             if (ln.yc < 0.2f && ln.xc in 0.4f..0.6f) {
                 val m = RX_JORNADA.find(Txt.norm(ln.text))
                 if (m != null) round = m.groupValues[1].toIntOrNull()
+                else {
+                    // "Jornada E" (5 lido como E, diagnóstico 11/12): só um caractere solto no lugar do número, trocado por parecido
+                    val l = Regex("^(?:jornada|ronda|rodada)\\s*([a-z])$").find(Txt.norm(ln.text).trim())
+                    val dg = l?.let { mapOf('s' to 5, 'e' to 5, 'b' to 6, 'g' to 9, 'z' to 2, 'o' to 0, 'l' to 1, 'i' to 1)[it.groupValues[1][0]] }
+                    if (dg != null && dg > 0) round = dg
+                }
             }
         }
         // jogo de COPA: o cabeçalho traz a fase ("Oitavos-de-final") no lugar de "Jornada N" (vídeo 26/11: o placar 2-3 nunca era lido)

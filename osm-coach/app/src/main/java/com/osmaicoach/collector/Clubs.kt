@@ -146,9 +146,9 @@ object Clubs {
         // nomes antigos com numeral sujo ("Stuttgart I|", "Hoffenheim l") são regravados limpos
         for (c in l) { val n = clean(c.name); if (n != c.name) { if (c.name !in c.aliases && c.aliases.size < 8) c.aliases.add(c.name); c.name = n } }
         val closed = carouselActive(l, exp)
-        // nome cortado ("VfB Stuttgart" do carrossel, sem o "II") de uma fonte só: é prefixo de outro clube, não clube novo
+        // nome cortado ("VfB Stuttgart" do carrossel, sem o "II") de uma fonte só: é prefixo de outro clube, não clube novo. NÃO vale se o maior é o MEU time (Europa × Europa Point são dois clubes da liga: 11/12)
         val keys = l.map { it to Txt.key(it.name) }
-        l.removeAll { c -> val k = Txt.key(c.name); (c.src.size < 2 && keys.any { (o, ok) -> o !== c && ok.length > k.length && ok.startsWith(k) }).also { if (it) gone.add(c.name + " (nome cortado)") } }
+        l.removeAll { c -> val k = Txt.key(c.name); (c.src.size < 2 && keys.any { (o, ok) -> o !== c && ok.length > k.length && ok.startsWith(k) && "time" !in o.src }).also { if (it) gone.add(c.name + " (nome cortado)") } }
         val it = l.iterator()
         while (it.hasNext()) {
             val c = it.next()

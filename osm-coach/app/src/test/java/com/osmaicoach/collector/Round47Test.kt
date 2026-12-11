@@ -53,3 +53,19 @@ class Round48Test {
         assertEquals(listOf(4, 0, 0, 4, 0), listOf(r.j, r.v, r.e, r.d, r.pts))
     }
 }
+
+class Round49Test {
+    @Test fun jornadaWithLetterInsteadOfDigitStillReadsScore() {
+        val o = Fx.ocr(Fx.line("Jornada E", 0.5f, 0.13f), Fx.line("1-1", 0.5f, 0.26f), Fx.line("Europa Point", 0.89f, 0.24f), Fx.line("Lions Gibraltar", 0.11f, 0.24f),
+            Fx.line("Rever", 0.5f, 0.39f), Fx.line("Primeira parte", 0.5f, 0.79f))
+        val x = Parsers.matchResult(o)
+        assertEquals(5, x.matchReport!!.round); assertEquals(1, x.matchReport!!.scoreHome); assertEquals(1, x.matchReport!!.scoreAway)
+    }
+    @Test fun clubWhoseNameIsPrefixOfMyClubIsNotTruncated() {
+        val a = Clubs.Club("c1", "Europa Point", mutableListOf(), 5, true, mutableSetOf("time"), 0L)
+        val b = Clubs.Club("c2", "Europa", mutableListOf(), 1, true, mutableSetOf("carrossel"), 0L)
+        val l = mutableListOf(a, b)
+        Clubs.prune(l)
+        assertTrue(l.any { it.name == "Europa" })
+    }
+}
