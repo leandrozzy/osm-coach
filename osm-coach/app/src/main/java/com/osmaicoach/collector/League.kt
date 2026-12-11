@@ -240,7 +240,18 @@ object League {
             }.takeIf { it.length >= 3 } ?: continue
             val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
             if (st == null) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números lidos: ${r.ints}, posição $rank)") }; continue }
-            val (j, v, e, d, pts) = st
+            var (j, v, e, d, pts) = st
+            // última linha cortada no rodapé: o OCR põe o 4 de "4 jogos" em E em vez de D ("0V 4E 0D" com 2×11 gols). Sem vitória/derrota e gols que só fecham trocando E↔D, a linha é 0V 0E 4D (Pts 0): conserta em vez de descartar
+            run {
+                val gf0 = r.gl?.groupValues?.get(1)?.toIntOrNull(); val ga0 = r.gl?.groupValues?.get(2)?.toIntOrNull()
+                if (gf0 != null && ga0 != null && gf0 < ga0 && d == 0 && v == 0 && e == j && j in 1..80) {
+                    runCatching { Diag.log("Classificação: linha de '$club' corrigida pelos gols ($gf0×$ga0): ${v}V ${e}E ${d}D → ${v}V 0E ${e}D") }
+                    d = e; e = 0; pts = 0
+                } else if (gf0 != null && ga0 != null && gf0 > ga0 && v == 0 && d == 0 && e == j && j in 1..80) {
+                    runCatching { Diag.log("Classificação: linha de '$club' corrigida pelos gols ($gf0×$ga0): ${v}V ${e}E ${d}D → ${e}V 0E 0D") }
+                    v = e; e = 0; pts = 3 * v
+                }
+            }
             if (!(allZero && r.ints.all { it == 0 }) && !plausible(j, v, e, d, pts)) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números fora do possível: J$j V$v E$e D$d Pts$pts — quadro de transição?)") }; continue }
             // gols que contradizem V/E/D (sem derrota não se sofre mais gols que se marca; sem vitória não se marca mais): a última linha, cortada no rodapé, vinha com E/D trocados ("0V 4E 0D" com 2×11 gols)
             val gfN = r.gl?.groupValues?.get(1)?.toIntOrNull(); val gaN = r.gl?.groupValues?.get(2)?.toIntOrNull()

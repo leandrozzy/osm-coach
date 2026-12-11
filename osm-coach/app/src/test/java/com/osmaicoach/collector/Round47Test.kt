@@ -36,3 +36,20 @@ class Round47bTest {
         assertTrue(League.readStandings(Fx.ocr(*ls.toTypedArray()))!!.any { it.club.contains("Bruno") })
     }
 }
+
+class Round48Test {
+    private fun L(t: String, x: Float, y: Float) = Fx.line(t, x, y)
+    /** OCR da última linha cortada: J4 V0 E4 D0 Pts4 com gols 2-11 (E/D trocados). Vira 0V 0E 4D Pts0 em vez de ser descartada. */
+    @Test fun bottomRowSwappedEDRepairedByGoals() {
+        val ls = ArrayList<OcrLine>()
+        ls += L("Classificação", 0.04f, 0.14f); ls += L("Lista de treinadores", 0.12f, 0.13f)
+        val data = listOf(listOf(4, 3, 0, 1, 9), listOf(4, 1, 1, 2, 4), listOf(4, 0, 4, 0, 4))
+        val goals = listOf("9-3", "5-6", "2-11"); val names = listOf("FC Hound Dogs", "Lynx", "Bruno's Magpies")
+        for (i in data.indices) { val y = 0.975f - 0.1f * (2 - i)
+            ls += L("${9 + i}", 0.02f, y); ls += L(names[i], 0.12f, y)
+            data[i].forEachIndexed { k, n -> ls += L("$n", 0.74f + k * 0.034f, y) }
+            ls += L(goals[i], 0.97f, y) }
+        val r = League.readStandings(Fx.ocr(*ls.toTypedArray()))!!.first { it.club.contains("Bruno") }
+        assertEquals(listOf(4, 0, 0, 4, 0), listOf(r.j, r.v, r.e, r.d, r.pts))
+    }
+}
