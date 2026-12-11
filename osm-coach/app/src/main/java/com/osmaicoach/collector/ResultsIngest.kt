@@ -176,7 +176,10 @@ object ResultsIngest {
     }
 
     private suspend fun league(repo: Repo, slot: Int, f: Map<String, StoredField>, ocr: OcrResult, now: Long, p: LeagueResults.Parsed?) {
-        if (!hasResultsBar(ocr)) return   // não é a lista de Resultados: nada lido, nada gravado, nenhuma mensagem
+        // Página ROLADA perde a barra "Casa/Fora" (e o cabeçalho): continua sendo Resultados se há cabeçalho de jornada/fase ou a rolagem está viva (mesmo slot, ≤40 s, cabeçalho ≤90 s).
+        // Sem barra, sem cabeçalho e sem sessão viva (tela de campo/tática/elenco): nada lido, nada gravado, nenhuma mensagem.
+        val bar = hasResultsBar(ocr)
+        if (!bar && p?.round == null && p?.stage == null && !session.fresh(slot, now, SeasonGate.peekEdition(repo, slot))) return
         if (p == null) { if (looksLikeResults(ocr)) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: não consegui ler os confrontos (role devagar)"); return }
         val comp = LeagueResults.compKey(f)
         if (comp == null) { Diag.log("Resultados da liga S$slot: competição desconhecida, nada salvo"); Diag.setReadMsg(3, "OTHER_OSM", "⚠ Resultados: competição do slot não lida"); return }

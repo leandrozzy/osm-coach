@@ -224,6 +224,11 @@ object League {
             if (st == null) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números lidos: ${r.ints}, posição $rank)") }; continue }
             val (j, v, e, d, pts) = st
             if (!(allZero && r.ints.all { it == 0 }) && !plausible(j, v, e, d, pts)) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números fora do possível: J$j V$v E$e D$d Pts$pts — quadro de transição?)") }; continue }
+            // gols que contradizem V/E/D (sem derrota não se sofre mais gols que se marca; sem vitória não se marca mais): a última linha, cortada no rodapé, vinha com E/D trocados ("0V 4E 0D" com 2×11 gols)
+            val gfN = r.gl?.groupValues?.get(1)?.toIntOrNull(); val gaN = r.gl?.groupValues?.get(2)?.toIntOrNull()
+            if (!(allZero && r.ints.all { it == 0 }) && gfN != null && gaN != null && ((gfN > gaN && v == 0) || (gfN < gaN && d == 0))) {
+                runCatching { Diag.log("Classificação: linha de '$club' descartada (gols $gfN×$gaN não combinam com ${v}V ${e}E ${d}D — releia a tabela parada)") }; continue
+            }
             out.add(Row(club, r.nick?.text?.trim()?.takeIf { it.length >= 3 }, rank, j, v, e, d, pts, r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
         }
         if (orphans.size == 1 && missing.isNotEmpty()) {

@@ -91,9 +91,10 @@ object EngineReport {
     private const val FOLDER = "OSM Coach Motor"
 
     fun folder(ctx: Context): android.net.Uri? = Settings.get(ctx, TREE, "").takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }
+        ?: DiagExport.folder(ctx)   // sem pasta própria: a mesma do diagnóstico normal
 
     fun setFolder(ctx: Context, tree: android.net.Uri?) {
-        val old = folder(ctx)
+        val old = Settings.get(ctx, TREE, "").takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) }   // só a própria (nunca solta a permissão da pasta do diagnóstico)
         val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         if (old != null && old != tree) runCatching { ctx.contentResolver.releasePersistableUriPermission(old, rw) }
         if (tree != null) ctx.contentResolver.takePersistableUriPermission(tree, rw)

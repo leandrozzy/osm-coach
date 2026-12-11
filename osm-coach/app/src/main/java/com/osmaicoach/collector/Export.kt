@@ -23,7 +23,7 @@ import org.json.JSONObject
 object DiagExport {
     data class Result(
         val zipName: String, val zipUri: Uri?, val jsonName: String, val jsonUri: Uri?, val fallback: File?,
-        val images: Int, val bytes: Long, val where: String = "Download/OSM Coach"
+        val images: Int, val bytes: Long, val where: String = "Download/OSM Coach", val engineName: String? = null, val engineUri: Uri? = null
     )
 
     // ---------------------------------------------------------------- pasta escolhida pelo usuário
@@ -292,6 +292,9 @@ object DiagExport {
         val jsonName = "osm-coach-diagnostico-$stamp.json"
         val (jsonUri, _) = save(ctx, jsonName, "application/json") { it.write(root.toString(1).toByteArray(Charsets.UTF_8)) }
         val (zipUri, where) = save(ctx, zip.name, "application/zip") { out -> zip.inputStream().use { it.copyTo(out) } }
+        // diagnóstico do motor de táticas: sai junto, na MESMA pasta
+        val engineName = "diagnostico-motor-$stamp.txt"
+        val engineUri = runCatching { EngineReport.load(ctx) }.getOrNull()?.let { t -> save(ctx, engineName, "text/plain") { it.write(t.toByteArray(Charsets.UTF_8)) }.first }
         val bytes = zip.length()
         // salvo na pasta Download: a cópia do cache não é mais necessária
         val fallback = if (zipUri == null) zip else {
@@ -299,7 +302,7 @@ object DiagExport {
             null
         }
         Diag.log("Diagnóstico exportado: ${zip.name} (${bytes / 1024} KB, $images imagens)" + if (zipUri == null) " — só no cache" else "")
-        return Result(zip.name, zipUri, jsonName, jsonUri, fallback, images, bytes, where)
+        return Result(zip.name, zipUri, jsonName, jsonUri, fallback, images, bytes, where, engineName.takeIf { engineUri != null }, engineUri)
     }
 
     /** Abre o "Compartilhar" do Android com o arquivo já salvo. */
@@ -317,7 +320,8 @@ object DiagExport {
         val size = if (r.bytes >= 1024 * 1024) "%.1f MB".format(r.bytes / 1048576.0) else "${r.bytes / 1024} KB"
         return if (r.zipUri != null) {
             "Salvo no celular em ${r.where}:\n• ${r.zipName} ($size, ${r.images} imagens)" +
-                (if (r.jsonUri != null) "\n• ${r.jsonName} (só o texto)" else "")
+                (if (r.jsonUri != null) "\n• ${r.jsonName} (só o texto)" else "") +
+                (if (r.engineName != null) "\n• ${r.engineName} (motor de táticas)" else "")
         } else "Não consegui salvar no celular; o arquivo ficou no app ($size). Use Compartilhar para enviar."
     }
 }
