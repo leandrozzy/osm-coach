@@ -67,7 +67,7 @@ object StatusText {
             ?: return listOf("Ainda não rodou. Abra o OSM (em qualquer tela com texto) e toque UMA vez na bolha; volte aqui.")
         val out = arrayListOf("Resultado: ${j.optString("verdict")}", "Nós lidos: ${j.optInt("nodes")} • com texto: ${j.optInt("withText")} • com id: ${j.optInt("withViewId")} • pacote: ${j.optString("package")}")
         val s = j.optJSONArray("sample")
-        if (s != null && s.length() > 0) out.add("Amostra: " + (0 until minOf(6, s.length())).joinToString(" | ") { s.getJSONObject(it).optString("t") })
+        if (s != null && s.length() > 0) out.add("Textos expostos (${s.length()} primeiros): " + (0 until s.length()).joinToString(" | ") { s.getJSONObject(it).optString("t") })
         return out
     }
 }
@@ -75,8 +75,14 @@ object StatusText {
 @Composable
 internal fun ExpTestCard(slot: Int) {
     val ctx = LocalContext.current
-    val lines = rememberLoaded<List<String>>(emptyList(), UiBus.version, "exptest$slot") { StatusText.expTest(Repo(ctx).dao.plan(slot, "exptest")?.json) }
-    Fold("🧪", "Teste controlado entre duas táticas", if (lines.firstOrNull()?.startsWith("Nenhum") == true) "nenhum ainda" else "${lines.size} recente(s)") {
+    val lines = rememberLoaded<List<String>>(emptyList(), UiBus.version, "exptest$slot") {
+        val r = Repo(ctx); val f = r.fieldMap(slot)
+        val comp = f[K.COMP_TYPE]?.value; val hum = f[K.RIVAL_HUMAN]?.value
+        val now = "Jogo atual: vs ${f[K.RIVAL_TEAM]?.value ?: "rival não lido"} • tipo: ${comp ?: "não lido"} • rival humano: ${hum ?: "não lido"}" +
+            (if (comp == "Copa" || comp == "Batalha") " → o teste NÃO se aplica a este jogo ($comp é decisivo)." else if (hum != "Sim") " → o teste só vale contra rival humano (leia o Pré-jogo para o app identificar)." else " → este jogo pode ter teste se as duas melhores táticas empatarem.")
+        listOf(now) + StatusText.expTest(r.dao.plan(slot, "exptest")?.json)
+    }
+    Fold("🧪", "Teste controlado entre duas táticas", if (lines.getOrNull(1)?.startsWith("Nenhum") == true) "nenhum ainda" else "${lines.size - 1} recente(s)") {
         Hint("Contra rival humano, quando as duas melhores táticas empatam no simulador, o app sugere a menos usada para ganhar dado real. Não vale para Copa, Batalha, jogo decisivo nem tática da lista EVITE.", "como funciona")
         for (l in lines) Text("• $l", fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
     }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -84,7 +86,12 @@ internal fun RefBankBlock() {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     val th = remember(r.id) { RefBank.thumb(ctx, r.id) }
-                    if (th != null) androidx.compose.foundation.Image(th.asImageBitmap(), "print guardado", Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                    var big by remember(r.id) { mutableStateOf(false) }
+                    if (th != null) {
+                        TextButton(onClick = { big = !big }) { Text(if (big) "🔍 Voltar ao tamanho da tela" else "🔍 Ampliar o print (arraste para os lados)", fontSize = 12.sp) }
+                        if (big) androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { androidx.compose.foundation.Image(th.asImageBitmap(), "print guardado", Modifier.width(1500.dp)) }
+                        else androidx.compose.foundation.Image(th.asImageBitmap(), "print guardado", Modifier.fillMaxWidth().padding(bottom = 6.dp))
+                    }
                     Text("O app entendeu esta tela como: ${RefBank.label(r.type)}. Se não é, toque no tipo certo (os valores são lidos de novo):", fontSize = 12.sp)
                     Row(Modifier.fillMaxWidth()) {
                         for (k in RefBank.KINDS) TextButton(onClick = { scope.launch { val ok = withContext(Dispatchers.IO) { RefBank.retype(ctx, r.id, k) }; refs = RefBank.list(ctx); editing = null; if (ok) Toast.makeText(ctx, "Tipo trocado: ${RefBank.label(k)}. Abra Corrigir de novo.", Toast.LENGTH_LONG).show() } }, enabled = k != r.type) { Text(RefBank.label(k).substringBefore(' '), fontSize = 11.sp) }

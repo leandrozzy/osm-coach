@@ -76,7 +76,7 @@ object OcrZoom {
 
     /** Linhas da Classificação (yc do nome) cuja conta não fecha. */
     fun weakRows(o: OcrResult): List<Float> {
-        val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
+        val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.985f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>()
         for (ln in cand) { val h = heads.lastOrNull(); if (h == null || ln.yc - h.yc > 0.062f) heads.add(ln) }
         return heads.map { it.yc }.filter { y -> val r = rowInts(o.tokens, y); !rowConfirmed(r) || League.goalsContradict(r, League.goalsAt(o.tokens, y)) }

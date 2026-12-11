@@ -13,7 +13,7 @@ import org.json.JSONObject
 object A11yProbe {
     const val KEY = "a11y_probe"
     const val MAX_NODES = 4000
-    const val SAMPLE = 30
+    const val SAMPLE = 150
 
     class Result(val pkg: String?, val total: Int, val withText: Int, val withId: Int, val sample: List<JSONObject>, val truncated: Boolean) {
         fun verdict(): String = when {

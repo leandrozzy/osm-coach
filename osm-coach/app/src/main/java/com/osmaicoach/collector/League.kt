@@ -164,11 +164,17 @@ object League {
 
     fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList(), badge: ((Float) -> Boolean?)? = null): List<Row>? {
         // só linhas INTEIRAS: a primeira/última do scroll aparecem cortadas na borda (prints de 25/11: a 8ª linha de cada rolagem) e o OCR lê um pedaço das letras ("Cantoe", "Dartini Tirar")
-        val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
+        val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.985f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>(); val nicks = HashMap<OcrLine, OcrLine>()
         for (ln in cand) {
             val h = heads.lastOrNull()
             if (h != null && ln.yc - h.yc <= 0.062f) { if (!nicks.containsKey(h)) nicks[h] = ln } else heads.add(ln)
+        }
+        // 11ª/última linha colada na borda de baixo (y > 0,955; o apelido já saiu da tela): só vale com os 5 números e os gols lidos (prints de 11/12)
+        if (heads.isNotEmpty() && heads.last().yc > 0.955f) {
+            val w = o.tokens.filter { abs(it.yc - heads.last().yc) <= 0.045f }
+            val n5 = w.filter { it.xc > 0.72f && it.xc < 0.94f }.mapNotNull { intOf(it.text) }.size
+            if (n5 < 5 || w.none { it.xc > 0.90f && RX_GOALS.matches(it.text.trim()) }) heads.removeAt(heads.size - 1)
         }
         if (heads.isEmpty()) return null
         val raws = heads.map { h ->
