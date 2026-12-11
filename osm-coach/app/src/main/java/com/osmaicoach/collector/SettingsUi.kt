@@ -844,7 +844,7 @@ internal fun SettingsTab() {
             }
             // envio automático dos 2 diagnósticos para um repositório PRIVADO do GitHub (sobrescreve sempre os mesmos 2 arquivos)
             Title("Enviar diagnósticos ao GitHub")
-            Hint("Manda sozinho (a cada ~3 h, com internet) o diagnóstico completo (diagnostico.json) e o do motor (diagnostico-motor.txt) para um repositório PRIVADO seu, sempre sobrescrevendo os 2 arquivos (o histórico do git guarda as versões antigas). Crie um repositório PRIVADO e um token com permissão só de Contents (leitura e escrita) nele. NÃO use repositório público: o diagnóstico tem seus dados.", "como configurar")
+            Hint("Manda sozinho (a cada ~3 h, com internet) o diagnóstico completo (diagnostico.json), o do motor (diagnostico-motor.txt) e o .zip com tudo (diagnostico.zip, com as telas mais recentes até ~20 MB) para um repositório PRIVADO seu, sempre sobrescrevendo os 3 arquivos (o histórico do git guarda as versões antigas). Crie um repositório PRIVADO e um token com permissão só de Contents (leitura e escrita) nele. NÃO use repositório público: o diagnóstico tem seus dados.", "como configurar")
             var gOn by remember { mutableStateOf(Settings.get(ctx, DiagGit.ON, "0") == "1") }
             var gRepo by remember { mutableStateOf(Settings.get(ctx, DiagGit.REPO, "")) }
             var gTok by remember { mutableStateOf(Settings.get(ctx, DiagGit.TOKEN, "")) }

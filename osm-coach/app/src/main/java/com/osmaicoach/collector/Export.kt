@@ -226,10 +226,10 @@ object DiagExport {
     private fun imageName(s: ScreenEntity): String = "imagens/${s.at}_${s.type}_S${s.slotId}.jpg"
 
     /** Monta o .zip no cache do app. */
-    private suspend fun buildZip(ctx: Context, root: JSONObject, stamp: String): Pair<File, Int> {
+    internal suspend fun buildZip(ctx: Context, root: JSONObject, stamp: String, budget: Long = IMAGE_BUDGET, extra: Map<String, ByteArray> = emptyMap(), outName: String? = null): Pair<File, Int> {
         val dir = File(ctx.cacheDir, "diag").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val zip = File(dir, "osm-coach-diagnostico-$stamp.zip")
+        val zip = File(dir, outName ?: "osm-coach-diagnostico-$stamp.zip")
         var images = 0
         ZipOutputStream(zip.outputStream().buffered()).use { z ->
             z.putNextEntry(ZipEntry("diagnostico.json"))
@@ -243,13 +243,14 @@ object DiagExport {
             var used = 0L
             for (s in Repo(ctx).dao.allScreens(4000)) {
                 val f = s.imagePath?.let { File(it) }?.takeIf { it.exists() } ?: continue
-                if (used + f.length() > IMAGE_BUDGET) break
+                if (used + f.length() > budget) break
                 z.putNextEntry(ZipEntry(imageName(s)))
                 f.inputStream().use { it.copyTo(z) }
                 z.closeEntry()
                 used += f.length()
                 images++
             }
+            for ((n, b) in extra) { z.putNextEntry(ZipEntry(n)); z.write(b); z.closeEntry() }
             z.putNextEntry(ZipEntry("LEIA-ME.txt"))
             z.write(
                 ("Diagnóstico do OSM Coach gerado em $stamp.\n" +

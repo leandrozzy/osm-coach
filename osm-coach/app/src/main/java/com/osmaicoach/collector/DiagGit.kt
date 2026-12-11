@@ -28,6 +28,8 @@ object DiagGit {
     const val STATUS = "diaggit_status"
     const val FILE_JSON = "diagnostico.json"
     const val FILE_TXT = "diagnostico-motor.txt"
+    const val FILE_ZIP = "diagnostico.zip"
+    private const val ZIP_IMAGES = 20L * 1024 * 1024   // a API do GitHub aceita arquivo grande, mas o envio pela rede do celular precisa ser leve
 
     fun enabled(ctx: Context) = Settings.get(ctx, ON, "0") == "1" && ready(ctx)
     fun ready(ctx: Context) = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(Settings.get(ctx, REPO, "")) && Settings.get(ctx, TOKEN, "").length >= 20
@@ -62,10 +64,9 @@ object DiagGit {
         if (!ready(ctx)) return "Falta o repositório (dono/nome) e o token."
         val repo = Settings.get(ctx, REPO, ""); val token = Settings.get(ctx, TOKEN, "")
         val last = runCatching { JSONObject(Settings.get(ctx, LAST, "{}")) }.getOrDefault(JSONObject())
-        val files = listOf(
-            FILE_JSON to DiagExport.buildJson(ctx).toString(1).toByteArray(Charsets.UTF_8),
-            FILE_TXT to EngineReport.load(ctx).toByteArray(Charsets.UTF_8)
-        )
+        val rootJson = DiagExport.buildJson(ctx)
+        val txt = EngineReport.load(ctx).toByteArray(Charsets.UTF_8)
+        val files = listOf(FILE_JSON to rootJson.toString(1).toByteArray(Charsets.UTF_8), FILE_TXT to txt)
         val sent = ArrayList<String>(); val same = ArrayList<String>()
         for ((name, data) in files) {
             // o carimbo de hora do diagnóstico muda sempre: compara sem a 1ª chave "at"
@@ -74,6 +75,15 @@ object DiagGit {
             val err = put(repo, token, name, data)
             if (err != null) return ("Não enviou $name: $err").also { Settings.put(ctx, STATUS, it) }
             last.put(name, h); sent.add(name)
+        }
+        // o .zip (JSON + texto do motor + registro + as telas mais recentes) vai sempre que algum dos dois mudou, ou no envio forçado
+        if (sent.isNotEmpty() || force) {
+            val zf = runCatching { DiagExport.buildZip(ctx, rootJson, "git", ZIP_IMAGES, mapOf("diagnostico-motor.txt" to txt), "diagnostico.zip") }.getOrNull()
+            if (zf != null) {
+                val err = put(repo, token, FILE_ZIP, zf.first.readBytes()); zf.first.delete()
+                if (err != null) { Settings.put(ctx, LAST, last.toString()); return ("Enviou o JSON e o texto, mas não o zip: $err").also { Settings.put(ctx, STATUS, it) } }
+                sent.add(FILE_ZIP)
+            }
         }
         Settings.put(ctx, LAST, last.toString())
         val fmt = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date())
