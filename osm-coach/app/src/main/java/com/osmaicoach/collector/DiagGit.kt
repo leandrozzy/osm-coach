@@ -1,0 +1,101 @@
+package com.osmaicoach.collector
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.CoroutineWorker
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+/**
+ * Envio automático dos DOIS diagnósticos (JSON completo e texto do motor) para um repositório PRIVADO do GitHub, sempre sobrescrevendo os mesmos 2 arquivos
+ * (`diagnostico.json`, `diagnostico-motor.txt`). Opt-in em Ajustes; repositório e token (permissão só de Contents nesse repositório) ficam no aparelho (`settings`),
+ * nunca no código. O token é mascarado no diagnóstico (chave termina em `_token`). Só envia se o conteúdo mudou desde o último envio. O histórico do git guarda as versões antigas.
+ */
+object DiagGit {
+    const val ON = "diaggit_on"
+    const val REPO = "diaggit_repo"          // dono/repositório
+    const val TOKEN = "diaggit_token"
+    private const val LAST = "diaggit_last"  // JSON {file: hash}
+    const val STATUS = "diaggit_status"
+    const val FILE_JSON = "diagnostico.json"
+    const val FILE_TXT = "diagnostico-motor.txt"
+
+    fun enabled(ctx: Context) = Settings.get(ctx, ON, "0") == "1" && ready(ctx)
+    fun ready(ctx: Context) = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(Settings.get(ctx, REPO, "")) && Settings.get(ctx, TOKEN, "").length >= 20
+
+    private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-1").digest(b).joinToString("") { "%02x".format(it) }
+
+    private fun call(method: String, url: String, token: String, body: String? = null): Pair<Int, String> {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method; c.connectTimeout = 20_000; c.readTimeout = 120_000
+        c.setRequestProperty("Authorization", "Bearer $token"); c.setRequestProperty("Accept", "application/vnd.github+json")
+        c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); c.setRequestProperty("User-Agent", "osm-coach-app")
+        if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(body.toByteArray()) } }
+        val code = c.responseCode
+        val txt = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return Pair(code, txt)
+    }
+
+    /** Cria/atualiza UM arquivo (precisa do sha do existente para sobrescrever). Devolve null se ok ou o motivo. */
+    private fun put(repo: String, token: String, path: String, data: ByteArray): String? {
+        val base = "https://api.github.com/repos/$repo/contents/$path"
+        val (gc, gb) = call("GET", base, token)
+        if (gc == 401 || gc == 403) return "sem permissão (confira o token: precisa de Contents • Read and write neste repositório)"
+        if (gc == 404 && gb.contains("Not Found") && !gb.contains("path")) { /* arquivo novo ou repositório inexistente: o PUT diz */ }
+        val sha = if (gc == 200) runCatching { JSONObject(gb).optString("sha") }.getOrNull()?.takeIf { it.isNotBlank() } else null
+        val body = JSONObject().put("message", "diagnóstico $path").put("content", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP)).also { if (sha != null) it.put("sha", sha) }
+        val (pc, pb) = call("PUT", base, token, body.toString())
+        return when (pc) { 200, 201 -> null; 404 -> "repositório não encontrado (ou o token não enxerga ele)"; 401, 403 -> "sem permissão (token)"; 409, 422 -> "conflito ao gravar ($pc): tente de novo"; else -> "HTTP $pc ${pb.take(120)}" }
+    }
+
+    /** Envia os dois arquivos. [force] ignora a checagem de "nada mudou". Devolve a mensagem de resultado (também guardada em STATUS). */
+    suspend fun run(ctx: Context, force: Boolean = false): String {
+        if (!ready(ctx)) return "Falta o repositório (dono/nome) e o token."
+        val repo = Settings.get(ctx, REPO, ""); val token = Settings.get(ctx, TOKEN, "")
+        val last = runCatching { JSONObject(Settings.get(ctx, LAST, "{}")) }.getOrDefault(JSONObject())
+        val files = listOf(
+            FILE_JSON to DiagExport.buildJson(ctx).toString(1).toByteArray(Charsets.UTF_8),
+            FILE_TXT to EngineReport.load(ctx).toByteArray(Charsets.UTF_8)
+        )
+        val sent = ArrayList<String>(); val same = ArrayList<String>()
+        for ((name, data) in files) {
+            // o carimbo de hora do diagnóstico muda sempre: compara sem a 1ª chave "at"
+            val h = sha(if (name == FILE_JSON) data.toString(Charsets.UTF_8).replaceFirst(Regex("\"at\"\\s*:\\s*\\d+"), "").toByteArray() else data)
+            if (!force && last.optString(name) == h) { same.add(name); continue }
+            val err = put(repo, token, name, data)
+            if (err != null) return ("Não enviou $name: $err").also { Settings.put(ctx, STATUS, it) }
+            last.put(name, h); sent.add(name)
+        }
+        Settings.put(ctx, LAST, last.toString())
+        val fmt = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date())
+        val msg = if (sent.isEmpty()) "Nada mudou desde o último envio ($fmt)" else "Enviado $fmt: ${sent.joinToString()}"
+        Settings.put(ctx, STATUS, msg); Diag.log("Diagnóstico no GitHub: $msg")
+        return msg
+    }
+
+    fun schedule(ctx: Context) = runCatching {
+        val wm = WorkManager.getInstance(ctx.applicationContext)
+        if (!enabled(ctx)) { wm.cancelUniqueWork("diag_git"); return@runCatching }
+        val req = PeriodicWorkRequestBuilder<DiagGitWork>(3, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES).build()
+        wm.enqueueUniquePeriodicWork("diag_git", ExistingPeriodicWorkPolicy.UPDATE, req)
+    }
+}
+
+class DiagGitWork(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+    override suspend fun doWork(): Result = runCatching {
+        if (!DiagGit.enabled(applicationContext)) return Result.success()
+        val m = DiagGit.run(applicationContext)
+        if (m.startsWith("Não enviou") && (m.contains("HTTP 5") || m.contains("conflito"))) Result.retry() else Result.success()
+    }.getOrElse { Result.retry() }
+}

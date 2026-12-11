@@ -842,6 +842,24 @@ internal fun SettingsTab() {
                 Text(engineText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 OutlinedButton(onClick = { EngineReport.share(ctx, engineText) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("📤 Enviar este diagnóstico") }
             }
+            // envio automático dos 2 diagnósticos para um repositório PRIVADO do GitHub (sobrescreve sempre os mesmos 2 arquivos)
+            Title("Enviar diagnósticos ao GitHub")
+            Hint("Manda sozinho (a cada ~3 h, com internet) o diagnóstico completo (diagnostico.json) e o do motor (diagnostico-motor.txt) para um repositório PRIVADO seu, sempre sobrescrevendo os 2 arquivos (o histórico do git guarda as versões antigas). Crie um repositório PRIVADO e um token com permissão só de Contents (leitura e escrita) nele. NÃO use repositório público: o diagnóstico tem seus dados.", "como configurar")
+            var gOn by remember { mutableStateOf(Settings.get(ctx, DiagGit.ON, "0") == "1") }
+            var gRepo by remember { mutableStateOf(Settings.get(ctx, DiagGit.REPO, "")) }
+            var gTok by remember { mutableStateOf(Settings.get(ctx, DiagGit.TOKEN, "")) }
+            var gMsg by remember { mutableStateOf(Settings.get(ctx, DiagGit.STATUS, "")) }
+            OutlinedTextField(gRepo, { gRepo = it }, label = { Text("Repositório privado (dono/nome)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            OutlinedTextField(gTok, { gTok = it }, label = { Text("Token do GitHub") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            SwitchRow("Enviar automaticamente", gOn) { gOn = it; Settings.put(ctx, DiagGit.REPO, gRepo); Settings.put(ctx, DiagGit.TOKEN, gTok); Settings.put(ctx, DiagGit.ON, if (it) "1" else "0"); DiagGit.schedule(ctx) }
+            OutlinedButton(
+                onClick = {
+                    Settings.put(ctx, DiagGit.REPO, gRepo); Settings.put(ctx, DiagGit.TOKEN, gTok); gMsg = "Enviando…"
+                    exportScope.launch { gMsg = withContext(Dispatchers.IO) { runCatching { DiagGit.run(ctx, force = true) }.getOrElse { "Não enviou: " + (it.message ?: it.javaClass.simpleName) } }; DiagGit.schedule(ctx) }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) { Text("⬆ Enviar agora") }
+            if (gMsg.isNotBlank()) Text(gMsg, fontSize = 13.sp, color = if (gMsg.startsWith("Enviado") || gMsg.startsWith("Nada mudou")) C.OK else C.WARN)
             // desfazer perda de dados: volta elenco, calendário, campos e planos de um diagnóstico salvo
             var restoreRoot by remember { mutableStateOf<JSONObject?>(null) }
             var restoreMsg by remember { mutableStateOf("") }

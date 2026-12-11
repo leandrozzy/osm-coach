@@ -301,6 +301,7 @@ object DiagExport {
             zip.delete()
             null
         }
+        if (DiagGit.enabled(ctx)) runCatching { DiagGit.run(ctx) }   // exportou à mão: manda também ao GitHub (mesmos 2 arquivos, sobrescrevendo)
         Diag.log("Diagnóstico exportado: ${zip.name} (${bytes / 1024} KB, $images imagens)" + if (zipUri == null) " — só no cache" else "")
         return Result(zip.name, zipUri, jsonName, jsonUri, fallback, images, bytes, where, engineName.takeIf { engineUri != null }, engineUri)
     }
