@@ -128,3 +128,13 @@ internal fun AiJudgeBlock() {
     OutlinedTextField(cap, { v -> cap = v.filter { it.isDigit() }.take(3); Settings.put(ctx, AiJudge.CAP, cap.ifBlank { "0" }) }, label = { Text("Máximo de chamadas por dia") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
     Text("Hoje: ${AiJudge.usedToday(ctx)} chamada(s) • correções feitas pela IA desde que o app abriu: ${AiJudge.fixes.get()}", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
 }
+
+/** Ajustes → Dados: leitura pela acessibilidade do OSM (texto exato) em vez do OCR. */
+@Composable
+internal fun A11yReadBlock() {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(A11yReader.mode(ctx) == "use") }
+    Title("Leitura pela acessibilidade")
+    Hint("O OSM entrega o texto exato de cada campo pela acessibilidade (sem trocar 5 por E, sem ler imagem de fundo, banner ou mensagem de outro app). Desligado: o app só COMPARA com o OCR e escreve no log o que divergiu. Ligado: usa o texto da acessibilidade quando a tela o entrega; senão volta ao OCR. Foto-sondas (cores, bolinhas) continuam pela imagem.")
+    SwitchRow("Usar o texto da acessibilidade no lugar do OCR", on) { on = it; Settings.put(ctx, A11yReader.MODE, if (it) "use" else "log") }
+}

@@ -129,6 +129,9 @@ class CaptureService : AccessibilityService() {
                     }
                     if (bmp != null) {
                         Overlay.shotClean = hid
+                        // Texto exato do OSM pela acessibilidade, tirado logo após o screenshot (mesma tela).
+                        pipeline.a11yNodes = if (A11yReader.mode(applicationContext) == "off") null
+                            else runCatching { A11yReader.snapshot(rootInActiveWindow, packageName) }.getOrNull()
                         try {
                             pipeline.onShot(sid, bmp)
                         } finally {

@@ -1220,6 +1220,9 @@ class FramePipeline private constructor(private val ctx: Context) {
         } catch (e: Exception) { Diag.lastError = "Escudo do Pré-jogo: " + (e.message ?: "erro") }
     }
 
+    @Volatile var a11yNodes: List<A11yReader.Node>? = null
+    private var lastA11yLogAt = 0L
+
     suspend fun onShot(sessionId: String, bmp: Bitmap) {
         mutex.withLock {
             ensureMachine(sessionId)
@@ -1280,7 +1283,14 @@ class FramePipeline private constructor(private val ctx: Context) {
             }
 
             val forced = forcedOcr; forcedOcr = null
-            val ocr = forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx)   // 1.1: relê ampliado só os números que não fecham a conta; 1.4: ou o resultado da votação
+            val a11y = a11yNodes?.let { A11yReader.toOcr(it, bmp.width, bmp.height) }?.takeIf { A11yReader.usable(it) }
+            val useA11y = forced == null && a11y != null && A11yReader.mode(ctx) == "use"
+            val ocr = if (useA11y) a11y!! else forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx).also { o ->
+                if (a11y != null && forced == null && now - lastA11yLogAt > 20000L) {
+                    lastA11yLogAt = now
+                    Diag.log("Leitura por acessibilidade (só comparação): " + A11yReader.compare(o, a11y))
+                }
+            }   // 1.1: relê ampliado só os números que não fecham a conta; 1.4: ou o resultado da votação
             if (forced == null) { voteBase = ocr; voteBuf.clear(); voteDone = false }
             lastProcessedAt = now
             Diag.ocr.incrementAndGet()
