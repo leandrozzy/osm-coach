@@ -562,6 +562,7 @@ class CaptureService : AccessibilityService() {
         if (hintJob != null) return
         hintJob = scope.launch {
             while (isActive) {
+              try {
                 val type = Diag.currentType
                 val slot = Diag.currentSlot
                 val key = "$type|$slot|${Diag.lastUpdateAt}"
@@ -591,6 +592,13 @@ class CaptureService : AccessibilityService() {
                     if (cardView?.visibility == View.VISIBLE && (h.startsWith("Regras") || h.startsWith("Tática")) && slot > 0 && cardSlot > 0 && slot != cardSlot) { cardView?.visibility = View.GONE; cardSlot = 0 }
                     updateRing()
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (e: Throwable) {
+                // um erro numa dica/cartão não pode parar o laço: era ele que atualiza o anel e a mensagem da bolha
+                Diag.log("Bolha: erro ao atualizar (${e.javaClass.simpleName}: ${e.message?.take(80)}); segue")
+                runCatching { withContext(Dispatchers.Main) { updateRing() } }
+              }
                 delay(1500L)
             }
         }
