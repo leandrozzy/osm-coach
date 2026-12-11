@@ -133,6 +133,13 @@ object DiagExport {
                 .put("usedToday", AiClient.usedToday(ctx)).put("blocks", AiClient.blockDump(ctx)).put("stage", AiStatus.stage)
         )
         root.put("settings", settingsDump(ctx))
+        runCatching {
+            val all = ArrayList<SlotCharts.Game>()
+            val bySlot = JSONObject()
+            for (sl in 1..4) { val g = SlotCharts.load(repo, sl).second.filter { it.result != null }; all += g; bySlot.put("S$sl", EngineReport.oppJson(g)) }
+            root.put("tacticsByOpponent", JSONObject().put("all", EngineReport.oppJson(all)).put("bySlot", bySlot)
+                .put("note", "rival humano × CPU; confirmed = jogos com a tática jogada confirmada; rival não identificado fica fora"))
+        }
         val prefs = JSONObject()
         for (p in PREFS) prefs.put(p, prefsDump(ctx, p))
         root.put("prefs", prefs)

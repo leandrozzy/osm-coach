@@ -860,6 +860,8 @@ internal fun SettingsTab() {
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("⬆ Enviar agora") }
             if (gMsg.isNotBlank()) Text(gMsg, fontSize = 13.sp, color = if (gMsg.startsWith("Enviado") || gMsg.startsWith("Nada mudou")) C.OK else C.WARN)
+            RefBankBlock()
+            AiJudgeBlock()
             // desfazer perda de dados: volta elenco, calendário, campos e planos de um diagnóstico salvo
             var restoreRoot by remember { mutableStateOf<JSONObject?>(null) }
             var restoreMsg by remember { mutableStateOf("") }

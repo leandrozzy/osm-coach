@@ -863,6 +863,22 @@ object Director {
     const val ENDED_MSG = "Competição encerrada: não há próximo jogo para gerar tática. Quando a nova temporada/batalha começar, " +
         "abra o pré-jogo no OSM e o app recomeça. As telas finais (classificação, valor do elenco, mensagens da diretoria) entram no aprendizado."
 
+    /** Diferença máxima (pontos esperados) entre as duas melhores para o teste controlado valer. */
+    const val EXPLORE_GAP = 0.04
+
+    /** Registra o teste (plano `exptest`, últimos 40): qual foi sugerida, contra quem e por quê; o resultado entra no aprendizado como qualquer jogo confirmado. */
+    private suspend fun recordExploration(repo: Repo, slot: Int, round: Int?, rival: String?, top: Cand, alt: Cand, usedTop: Int, usedAlt: Int, now: Long) {
+        val arr = repo.dao.plan(slot, "exptest")?.json?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: org.json.JSONArray()
+        // um registro por jogo (regerar a tática não duplica)
+        for (i in 0 until arr.length()) { val o = arr.optJSONObject(i) ?: continue; if (o.optInt("round", -1) == (round ?: -1) && o.optString("rival") == (rival ?: "")) return }
+        arr.put(JSONObject().put("at", now).put("round", round ?: -1).put("rival", rival ?: "")
+            .put("a", "${top.tactic.formation} • ${top.tactic.playStyle}").put("b", "${alt.tactic.formation} • ${alt.tactic.playStyle}")
+            .put("gap", Math.round((top.points - alt.points) * 1000) / 1000.0).put("usedA", usedTop).put("usedB", usedAlt).put("chosen", "b")
+            .put("why", "diferença ≤ $EXPLORE_GAP pts esperados, nenhuma na lista EVITE, rival humano, jogo não decisivo; a menos usada foi testada"))
+        val keep = org.json.JSONArray(); for (i in maxOf(0, arr.length() - 40) until arr.length()) keep.put(arr.get(i))
+        repo.dao.putPlan(PlanEntity(slot, "exptest", keep.toString(), now))
+    }
+
     suspend fun generateTacticLocal(repo: Repo, slot: Int): Outcome {
         resolveTacticLogs(repo, slot)
         repo.syncRound(slot)
@@ -896,14 +912,19 @@ object Director {
         // Exploração: com duas opções praticamente empatadas, testa a menos usada (assim o app aprende qual é melhor).
         fun used(c: Cand): Int = hist.count { Formations.base(it.formation) == Formations.base(c.tactic.formation) && it.playStyle == c.tactic.playStyle }
         val alt = top?.let { t -> cands.firstOrNull { it.tactic.formation != t.tactic.formation || it.tactic.playStyle != t.tactic.playStyle } }
-        val explore = top != null && alt != null && top.points - alt.points < 0.02 && used(alt) < used(top) && hist.size >= 3
+        // 2.3 (exploração CONTROLADA): só contra humano, nunca em jogo decisivo (Copa/Batalha) nem com opção na lista EVITE; diferença ≤ EXPLORE_GAP pts esperados.
+        val decisive = f[K.COMP_TYPE]?.value in setOf("Copa", "Batalha")
+        val gapOk = top != null && alt != null && top.points - alt.points <= EXPLORE_GAP
+        val noAvoid = top != null && alt != null && listOf(top, alt).none { HumanPrior.avoidsFormation(prior, it.tactic.formation) || HumanPrior.avoidsStyle(prior, it.tactic.playStyle) }
+        val explore = top != null && alt != null && inp.rivalHuman == true && !decisive && gapOk && noAvoid && used(alt) < used(top) && hist.size >= 2
         val best = if (explore) alt else top
+        if (explore && top != null && alt != null) runCatching { recordExploration(repo, slot, round, rival, top, alt, used(top), used(alt), now) }
         val provenDraft = proven(hist, rules.tactic)
         val margin = if (provenDraft != null) PROVEN_MARGIN else 0.03
         val res = if (best != null && draftPts != null && best.points > draftPts + margin) {
             val why = ArrayList<String>()
             if (explore && top != null) {
-                why.add("Testando ${best.tactic.formation} • ${best.tactic.playStyle}: empata com ${top.tactic.formation} • ${top.tactic.playStyle} na simulação e foi menos usada — o resultado ensina qual é melhor.")
+                why.add("🧪 Teste entre ${top.tactic.formation} • ${top.tactic.playStyle} (${used(top)} jogo(s)) e ${best.tactic.formation} • ${best.tactic.playStyle} (${used(best)} jogo(s)): diferença de ${"%.2f".format(top.points - best.points)} pts esperados, menos que $EXPLORE_GAP. Joguei a menos usada para o app aprender qual é melhor; nunca em Copa/Batalha nem com opção na lista EVITE.")
             }
             why.add(
                 "Simulação: ${best.tactic.formation} • ${best.tactic.playStyle} rende ${"%.2f".format(best.points)} pontos esperados " +

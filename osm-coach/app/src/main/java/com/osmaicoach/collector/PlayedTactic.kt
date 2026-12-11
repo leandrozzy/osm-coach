@@ -178,6 +178,27 @@ object PlayedTactic {
     }
 
     /**
+     * Confirmação em 1 toque ("Joguei a sugerida inteira"): grava como MANUAL todos os campos da tática sugerida (plano `tactic` deste jogo).
+     * Só vale se o plano é DESTE jogo (rodada e rival iguais aos lidos); senão não grava nada. Depois reavalia jogos já com resultado.
+     * Devolve a mensagem para o usuário (sempre diz se gravou ou por que não).
+     */
+    suspend fun confirmSuggested(repo: Repo, slot: Int): String {
+        val plan = repo.dao.plan(slot, "tactic")?.json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return "Não há tática sugerida neste slot: nada foi confirmado."
+        val f = repo.fieldMap(slot)
+        val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
+        val planRound = plan.optInt("forRound", -1).takeIf { it > 0 }
+        if (round != null && planRound != null && round != planRound) return "A tática sugerida é da rodada $planRound e o jogo atual é a $round: nada foi confirmado."
+        val rv = f[K.RIVAL_TEAM]?.value; val pr = plan.optString("rival")
+        if (rv != null && pr.isNotBlank() && pr != "?" && SlotMatcher.nameSim(Txt.key(rv), Txt.key(pr)) < 0.8) return "A tática sugerida é contra $pr e o rival atual é $rv: nada foi confirmado."
+        val sug = suggestedFields(plan)
+        if (!sug.containsKey("formation")) return "A tática sugerida não tem formação: nada foi confirmado."
+        record(repo, slot, sug, "manual")
+        val fixed = runCatching { repairUnconfirmed(repo, slot) }.getOrDefault(0)
+        runCatching { Diag.log("Tática jogada S$slot: você confirmou a sugerida inteira (${sug.size} campos)" + if (fixed > 0) "; $fixed jogo(s) já com resultado reavaliado(s)" else "") }
+        return "✅ Confirmado: você jogou a tática sugerida inteira (${sug.size} campos)."
+    }
+
+    /**
      * Reavalia os logs da edição atual que ficaram "não confirmado"/parcial porque a leitura da tela de Tática foi gravada com o nome da competição sujo (id diferente).
      * Só MELHORA: o log só muda se agora a partida é achada e o veredito fica melhor (seguiu, ou alterou com todos os campos lidos). Idempotente; devolve quantos mudaram.
      */

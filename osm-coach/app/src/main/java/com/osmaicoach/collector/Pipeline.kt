@@ -117,6 +117,12 @@ class FramePipeline private constructor(private val ctx: Context) {
     private var reportCtx: ReportCtx? = null
 
     private var lastType: ScreenType? = null
+    // 1.4: votação entre quadros parados
+    private var voteBase: OcrResult? = null
+    private val voteBuf = ArrayList<OcrResult>()
+    private var voteDone = false
+    private var voteAt = 0L
+    private var forcedOcr: OcrResult? = null
     private var lastCheck = ""
     private var lastCheckAt = 0L
 
@@ -1208,12 +1214,28 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Pré-jogo alterna sozinho força <-> bônus nos círculos (mudança pequena na imagem): relê a cada 3 s.
             val need = if (lastType == ScreenType.PREGAME && nowGate - lastProcessedAt >= 3000L) 1
             else if (nowGate - lastProcessedAt < 2500L) 60 else 24
-            if (dist < need) {
+            if (dist < need && forcedOcr == null) {
+                // 1.4: tela PARADA com números que decidem algo: lê mais 2 quadros e decide cada número por maioria
+                val vb = voteBase
+                if (vb != null && !voteDone && lastType in FrameVote.TYPES && dist <= 3 && nowGate - voteAt >= 700L && (lastType != ScreenType.OTHER_OSM || League.isStandingsScreen(vb))) {
+                    voteAt = nowGate
+                    voteBuf.add(OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx))
+                    if (voteBuf.size >= FrameVote.EXTRA) {
+                        voteDone = true
+                        val m = FrameVote.merge(listOf(vb) + voteBuf)
+                        if (m.changed + m.dropped > 0) {
+                            Diag.log("Votação entre quadros parados: ${m.changed} número(s) decidido(s) por maioria, ${m.dropped} sem maioria (ficam não lidos)")
+                            forcedOcr = m.ocr
+                        }
+                    }
+                    if (forcedOcr == null) return
+                } else {
                 if (!dupCounted) {
                     Diag.dedup.incrementAndGet()
                     dupCounted = true
                 }
                 return
+                }
             }
             dupCounted = false
 
@@ -1231,7 +1253,9 @@ class FramePipeline private constructor(private val ctx: Context) {
                 return
             }
 
-            val ocr = OcrEngine.read(bmp)
+            val forced = forcedOcr; forcedOcr = null
+            val ocr = forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx)   // 1.1: relê ampliado só os números que não fecham a conta; 1.4: ou o resultado da votação
+            if (forced == null) { voteBase = ocr; voteBuf.clear(); voteDone = false }
             lastProcessedAt = now
             Diag.ocr.incrementAndGet()
             runCatching { BattleCrops.fromScreen(ctx, ocr, bmp) }   // cabeçalho da batalha: escudo do adversário
@@ -1248,6 +1272,10 @@ class FramePipeline private constructor(private val ctx: Context) {
             val type = ScreenClassifier.classify(ocr, topBar)
             Diag.currentType = type.name
             lastType = type
+            // 1.3: pedido "guardar print de referência" (Ajustes ou bolha): o primeiro quadro com campos medidos é salvo na resolução original
+            if (RefBank.armed.get() && forced == null) runCatching {
+                RefBank.capture(ctx, bmp, ocr, type)?.let { RefBank.armed.set(false); Diag.setReadMsg(2, type.name, "📌 Print de referência guardado (${it.type})") }
+            }
             if (type != ScreenType.NOISE && type != ScreenType.NON_OSM) {
                 // texto lido com a posição de cada linha: é o que permite conferir depois o que o app viu
                 // (telas do fim do jogo, plantel inteiro, pré-jogo com os bônus)

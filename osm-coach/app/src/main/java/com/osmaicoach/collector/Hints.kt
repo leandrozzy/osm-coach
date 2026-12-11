@@ -34,6 +34,15 @@ object Hints {
 
     fun asHint(t: Playbook.Tip): Hint = Hint(t.icon, t.title, t.why, t.icon in ACTION_ICONS && !(t.icon == "🤝" && t.priority < 88))
 
+    suspend fun valueRates(repo: Repo): Map<String, Pair<Double, Int>> = runCatching {
+        val ages = HashMap<String, Int?>()
+        val hists = (1..4).mapNotNull { sl ->
+            repo.playersOf(sl).forEach { ages[it.nameKey] = it.age }
+            repo.dao.plan(sl, "phist")?.json?.let { JSONObject(it) }
+        }
+        TrainValue.rates(hists, ages)
+    }.getOrDefault(emptyMap())
+
     suspend fun trainRates(repo: Repo): Map<String, Pair<Double, Int>> = runCatching {
         val ages = HashMap<String, Int?>()
         val hists = (1..4).mapNotNull { sl ->
@@ -111,7 +120,7 @@ object Hints {
                 stadiumStatus = f[K.MY_STAD_STATUS]?.value.orEmpty().split(" • ").mapNotNull { p -> val k = p.indexOf(": "); if (k <= 0) null else Pair(p.substring(0, k), p.substring(k + 2)) }.toMap(), injured = inj, suspended = susp, yellow = yellow, spec = spec, needs = needs, spendBc = spendBc,
                 ceiling = repo.dao.plan(slot, "ceiling")?.json?.let { JSONObject(it).optDouble("r", Playbook.MAX_PRICE) } ?: Playbook.MAX_PRICE,
                 paid = SellPrices.learnedRatio(Ledger.parse(repo.dao.plan(slot, "ledger")?.json), repo.dao.plan(slot, "phist")?.json?.let { JSONObject(it) } ?: JSONObject()),
-                trainRates = rates,
+                trainRates = rates, valueRates = valueRates(repo),
                 sponsorDeals = sponsor?.first.orEmpty(),
                 sponsorReadAt = sponsor?.second,
                 nations = nations,
@@ -139,7 +148,9 @@ object Hints {
         val relTip = runCatching {
             Relegation.analyze(League.table(repo.dao.plan(slot, "league")?.json?.let { JSONObject(it) }, "st"), f[K.TEAM]?.value, kv(f, K.ROUND_TOTAL)?.toIntOrNull())?.let { listOf(Relegation.tip(it)) }
         }.getOrNull().orEmpty()
-        baseOk + ruleTips + relTip + todoTips(repo.dao.plan(slot, "todolist")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, now, repo.dao.plan(slot, "tacmounted")?.at ?: 0L, repo.dao.plan(slot, "sponsor")?.at ?: 0L, repo.dao.plan(slot, "lineup")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optBoolean("full") }?.optLong("at") ?: 0L) + leagueTips(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, f, repo.playersOf(slot).count { it.owner == "MY" }, now)
+        val finalTip = runCatching { FinalCheck.state(repo, slot, now)?.let { listOf(FinalCheck.hint(it)) } }.getOrNull().orEmpty()
+        val resaleTip = runCatching { Resale.tips(repo, slot, f, events, used, now) }.getOrNull().orEmpty()
+        baseOk + finalTip + resaleTip + ruleTips + relTip + todoTips(repo.dao.plan(slot, "todolist")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, now, repo.dao.plan(slot, "tacmounted")?.at ?: 0L, repo.dao.plan(slot, "sponsor")?.at ?: 0L, repo.dao.plan(slot, "lineup")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optBoolean("full") }?.optLong("at") ?: 0L) + leagueTips(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, f, repo.playersOf(slot).count { it.owner == "MY" }, now)
     }.getOrDefault(emptyList())
 
     /** O que a aba "Lista de Afazeres" do OSM pediu na última leitura (vale 24 h): 11 inicial incompleto e patrocinador à espera. */

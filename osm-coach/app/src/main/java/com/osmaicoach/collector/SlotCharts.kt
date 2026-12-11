@@ -199,6 +199,16 @@ object SlotBi {
         val p = g.filter { it.result != null && it.tactic != null }
         return Pair(rows(p.filter { it.applied }.groupBy { it.tactic!! }, true), rows(p.filter { !it.applied }.groupBy { it.tactic!! }, false))
     }
+    /** Desempenho de cada tática (formação • estilo) separado por rival HUMANO × CPU; `conf` = jogos com a tática jogada confirmada. Rival não identificado fica fora. */
+    class OppRow(val tactic: String, val human: Boolean, val n: Int, val w: Int, val e: Int, val d: Int, val conf: Int) {
+        val ppg get() = if (n == 0) 0.0 else (3.0 * w + e) / n
+    }
+    fun tacticsByOpponent(g: List<SlotCharts.Game>): List<OppRow> {
+        val p = g.filter { it.result != null && it.tactic != null && it.human != null }
+        return p.groupBy { Pair(it.tactic!!, it.human == true) }.map { (k, l) ->
+            OppRow(k.first, k.second, l.size, l.count { it.result == "V" }, l.count { it.result == "E" }, l.count { it.result == "D" }, l.count { it.applied })
+        }.sortedWith(compareByDescending<OppRow> { it.human }.thenByDescending { it.n })
+    }
     fun homeAway(g: List<SlotCharts.Game>): List<Row> {
         val p = g.filter { it.result != null && it.home != null }
         return rows(p.groupBy { if (it.home == true) "Em casa" else "Fora" }, true)

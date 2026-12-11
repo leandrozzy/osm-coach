@@ -741,6 +741,7 @@ class CaptureService : AccessibilityService() {
             }
         }
         dragOrTap(bubble, snap = true) {
+            runCatching { A11yProbe.run(this, rootInActiveWindow) }   // melhoria 1.2: só registra se o OSM expõe texto pela acessibilidade
             if (card.visibility == View.VISIBLE) {
                 card.visibility = View.GONE
                 box.post { markBounds(box) }

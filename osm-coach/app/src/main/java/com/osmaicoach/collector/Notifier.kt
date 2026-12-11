@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /** Navegação pedida por uma notificação: abre o slot na aba certa. */
@@ -374,12 +375,13 @@ object Notifier {
             runCatching { CalendarSync.cancel(ctx, "g${slot}_pre") }
             val mins = if (nextAt != null) ((nextAt - now) / MIN).coerceAtLeast(0L).toString() else "~20"
             val (sw, chk) = try { repo.rivalSwitches(slot) } catch (e: Exception) { Pair(0, 0) }
+            runCatching { FinalCheck.state(repo, slot, now) }   // guarda a leitura do rival agora para comparar com o Relatório
             val extra = if (sw > 0) " ⚠ Este usuário já trocou a tática na última hora ($sw de $chk): releia a análise dele AGORA e gere de novo." else ""
             post(
                 ctx, CH_GAME, slot * 10 + 1, "⚽ Faltam $mins min: $head",
                 (if (f[K.RIVAL_HUMAN]?.value == "Sim") "Rival HUMANO: abra a Análise do rival agora (ele pode ter trocado a tática), gere a tática de novo se mudou e monte no OSM antes do jogo."
                 else "Abra o OSM e passe pelo Pré-jogo e pela análise do rival para o app reler os dados (rival humano pode mudar a tática) e revisar a tática.") + extra,
-                slot, 4, true
+                slot, 4, true, confirmTactic = f[K.RIVAL_HUMAN]?.value == "Sim" && repo.dao.plan(slot, "tactic") != null
             )
         } else if (kind == "tactic") {
             if (!enabled(ctx, "tactic") || tacticReady(repo, slot, f)) return
@@ -394,9 +396,38 @@ object Notifier {
             post(
                 ctx, CH_GAME, slot * 10 + 3, "📊 Registre o resultado: $head",
                 "O jogo já deve ter terminado. Abra a análise do jogo no OSM (o app lê sozinho) ou registre o placar na aba Resultado para a IA aprender.",
-                slot, 5, true
+                slot, 5, true, confirmTactic = f[K.RIVAL_HUMAN]?.value == "Sim" && repo.dao.plan(slot, "tactic") != null
             )
         }
+    }
+
+    /**
+     * 3.2: evento "Loucura de transferências" ativo (calendário da comunidade, kind TRANSFER): 1 aviso por dia com o que vender em cada slot e o preço a pedir
+     * (excesso do MarketEngine + revendas compradas). Só marca o dia depois de postar; tenta de novo a cada 30 min se ainda não havia nada para listar.
+     */
+    suspend fun transferEvent(ctx: Context) {
+        if (!enabled(ctx, "director") || !canPost(ctx)) return
+        val now = System.currentTimeMillis()
+        val p = prefs(ctx)
+        if (now - p.getLong("xfer_try", 0L) < 30 * MIN) return
+        val repo = Repo(ctx)
+        val ev = OsmEvents.active(OsmEvents.parse(repo.dao.plan(0, "events")?.json), now).firstOrNull { it.kind == OsmEvents.Kind.TRANSFER } ?: return
+        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(now))
+        if (p.getString("xfer_day", "") == day) return
+        p.edit().putLong("xfer_try", now).apply()
+        ensureChannels(ctx)
+        var posted = 0
+        for (slot in 1..4) {
+            val f = repo.fieldMap(slot)
+            val st = f[K.SLOT_STATE]?.value
+            if ((st != null && st != "ativo") || f[K.TEAM] == null) continue
+            val lines = runCatching { Resale.transferLines(repo, slot) }.getOrDefault(emptyList())
+            if (lines.isEmpty()) continue
+            post(ctx, CH_GAME, 9100 + slot, "💰 ${ev.name}: venda no S$slot (${f[K.TEAM]?.value})",
+                Resale.transferText(lines) + "\nA CPU paga o máximo hoje: liste até 6 e reponha quando vender. Nunca use venda instantânea (gasta Boss Coins).", slot, 6, false)
+            posted++
+        }
+        if (posted > 0) { p.edit().putString("xfer_day", day).apply(); logFire(ctx, "evento de transferências: $posted aviso(s) enviado(s)") }
     }
 
     /** Resumo do diretor ao fim da leitura: só avisa se houver novidade desde o último aviso. */
@@ -465,7 +496,7 @@ object Notifier {
         post(ctx, CH_TIMER, 7000 + (seq.hashCode() and 0xFFF), title, text, slot, if (seq.startsWith("g")) 4 else 5, true)
     }
 
-    private fun post(ctx: Context, channel: String, id: Int, title: String, text: String, slot: Int, tab: Int, withOsm: Boolean) {
+    private fun post(ctx: Context, channel: String, id: Int, title: String, text: String, slot: Int, tab: Int, withOsm: Boolean, confirmTactic: Boolean = false) {
         if (!canPost(ctx)) { logFire(ctx, "bloqueado: sem permissão de notificação"); return }
         val nmg = ctx.getSystemService(NotificationManager::class.java)
         if (!nmg.areNotificationsEnabled()) { logFire(ctx, "bloqueado: notificações do app desligadas no Android"); return }
@@ -487,6 +518,16 @@ object Notifier {
                 val opi = PendingIntent.getActivity(ctx, id + 5000, osm, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 b.addAction(Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_notify), "Abrir OSM", opi).build())
             }
+        }
+        if (confirmTactic) {
+            // 1 toque: "Joguei a sugerida inteira" confirma sem abrir o app; "Mudei algo" abre a tabela Campo|Sugerida|Jogada (aba Tática = 3)
+            val yes = Intent(ctx, NotifyReceiver::class.java).putExtra("kind", "confirm").putExtra("slot", slot).putExtra("nid", id)
+            val ypi = PendingIntent.getBroadcast(ctx, id + 6000, yes, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_notify), "Joguei a sugerida inteira", ypi).build())
+            val no = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("slot", slot).putExtra("tab", 4).putExtra("confirmTactic", true)
+            val npi = PendingIntent.getActivity(ctx, id + 7000, no, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_notify), "Mudei algo", npi).build())
         }
         try {
             ctx.getSystemService(NotificationManager::class.java).notify(id, b.build())
@@ -511,6 +552,13 @@ class NotifyReceiver : BroadcastReceiver() {
                     EventsRefresh.ifStale(app)
                     Notifier.reschedule(app)
                     Notifier.directorSummary(app)
+                    Notifier.transferEvent(app)
+                } else if (kind == "confirm") {
+                    val msg = PlayedTactic.confirmSuggested(Repo(app), slot)
+                    UiBus.bump()
+                    val nid = intent.getIntExtra("nid", 0)
+                    runCatching { app.getSystemService(android.app.NotificationManager::class.java).cancel(nid) }
+                    withContext(Dispatchers.Main) { android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show() }
                 } else if (kind == "timer") {
                     Notifier.fireTimer(app, slot, intent.getStringExtra("key") ?: "")
                     Notifier.reschedule(app)

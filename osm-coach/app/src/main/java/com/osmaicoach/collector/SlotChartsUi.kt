@@ -211,6 +211,16 @@ internal fun SlotChartsTab(slot: Int, onOpenResult: (SlotCharts.Game) -> Unit) {
     val cv = SlotCharts.coverage(g)
     Text("Base dos gráficos: ${cv.total} jogos com resultado • ${cv.withScore} com placar • ${cv.withStats} com remates • ${cv.withApplied} com tática jogada confirmada.", color = C.MUTED, fontSize = 11.5.sp, modifier = Modifier.padding(top = 8.dp))
 
+    // contra humanos: quantos jogos têm a tática jogada confirmada (é o que o aprendizado consegue usar)
+    run {
+        val hum = g.filter { it.result != null && it.human == true }
+        if (hum.isNotEmpty()) {
+            val ok = hum.count { it.applied }
+            Text("Contra humanos: $ok de ${hum.size} jogos com a tática jogada confirmada" + if (ok < hum.size) " — confirme com 1 toque no aviso do jogo (\"Joguei a sugerida inteira\") para o aprendizado usar mais jogos." else ".",
+                color = if (ok * 2 >= hum.size) C.OK else C.WARN, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+
     // por último: o que decide a próxima partida (os gráficos vêm primeiro)
     DecisionPanel(g, mode, onOpenResult)
 }

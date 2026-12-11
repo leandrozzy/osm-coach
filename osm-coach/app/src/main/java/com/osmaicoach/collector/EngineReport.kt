@@ -19,7 +19,7 @@ object EngineReport {
         note?.let { out.append("  ").append(it).append("\n") }
     }
 
-    fun build(games: List<SlotCharts.Game>, lessons: List<String> = emptyList(), now: Long = System.currentTimeMillis(), learn: Pair<Int, Map<String, Int>>? = null, decisive: List<String> = emptyList()): String {
+    fun build(games: List<SlotCharts.Game>, lessons: List<String> = emptyList(), now: Long = System.currentTimeMillis(), learn: Pair<Int, Map<String, Int>>? = null, decisive: List<String> = emptyList(), tests: List<String> = emptyList()): String {
         val out = StringBuilder()
         val played = games.filter { it.result != null }
         out.append("DIAGNÓSTICO DO MOTOR — OSM AI Coach\n")
@@ -32,6 +32,7 @@ object EngineReport {
         for (m in played.map { it.mode }.distinct()) { val kk = SlotBi.kpi(played.filter { it.mode == m }); out.append("• $m: ${kk.w}V ${kk.e}E ${kk.d}D (${f2(kk.ppg)} pts/jogo, ${kk.n} jogos)\n") }
         val hb = SlotBi.humanBot(played)
         section(out, "HUMANO × CPU", hb)
+        out.append(oppSection(played))
         section(out, "CASA × FORA", SlotBi.homeAway(played))
         val (conf, sug) = SlotBi.tactics(played)
         section(out, "TÁTICAS JOGADAS (confirmadas na tela Tática)", conf, "Só aqui a tática é fato lido. n<3 não conclui nada.")
@@ -55,10 +56,31 @@ object EngineReport {
             if (ex.isNotEmpty()) out.append("• Ficam de fora (${ex.values.sum()}): " + ex.entries.sortedByDescending { it.value }.joinToString("; ") { "${it.key}: ${it.value}" } + "\n")
             out.append("• Os de fora continuam no total de resultados acima (descritivo), mas não influenciam formação, estilo nem slider.\n")
         }
+        if (tests.isNotEmpty()) { out.append("\nTESTE CONTROLADO ENTRE DUAS TÁTICAS (empate técnico na simulação, só contra humano)\n"); tests.forEach { out.append("• ").append(it).append("\n") } }
         if (decisive.isNotEmpty()) { out.append("\nJOGO DECISIVO (pedidos à IA; só registro, NÃO pesa na tática até haver resultado confirmado)\n"); decisive.forEach { out.append("• ").append(it).append("\n") } }
         if (lessons.isNotEmpty()) { out.append("\nO QUE A IA APRENDEU (lições dos últimos jogos)\n"); lessons.forEach { out.append("• ").append(it).append("\n") } }
         out.append("\nLIMITES: amostra pequena; correlação não é causa; Liga, Copa e Batalha nunca são somadas na análise do motor.\n")
         return out.toString()
+    }
+
+    /** Cada tática (formação • estilo) separada por rival humano × CPU: jogos, pts/jogo e quantos com a tática jogada confirmada. */
+    fun oppSection(played: List<SlotCharts.Game>): String {
+        val rows = SlotBi.tacticsByOpponent(played)
+        if (rows.isEmpty()) return ""
+        val o = StringBuilder("\nTÁTICA × RIVAL HUMANO / CPU (jogos, pts/jogo, com tática jogada confirmada)\n")
+        for (h in listOf(true, false)) {
+            val l = rows.filter { it.human == h }; if (l.isEmpty()) continue
+            o.append(if (h) "Contra HUMANO (${l.sumOf { it.n }} jogos, ${l.sumOf { it.conf }} confirmados)\n" else "Contra CPU (${l.sumOf { it.n }} jogos, ${l.sumOf { it.conf }} confirmados)\n")
+            for (r in l) o.append("• ${r.tactic}: ${r.n} jogo${if (r.n != 1) "s" else ""}, ${f2(r.ppg)} pts/jogo (${r.w}V ${r.e}E ${r.d}D), ${r.conf} confirmado${if (r.conf != 1) "s" else ""}${if (r.n < 3) " — poucos jogos" else ""}\n")
+        }
+        o.append("  Rival não identificado (humano ou CPU) fica fora. Confirmado = tática jogada lida inteira neste jogo.\n")
+        return o.toString()
+    }
+
+    fun oppJson(played: List<SlotCharts.Game>): org.json.JSONArray {
+        val a = org.json.JSONArray()
+        for (r in SlotBi.tacticsByOpponent(played)) a.put(JSONObject().put("tactic", r.tactic).put("rival", if (r.human) "humano" else "cpu").put("games", r.n).put("w", r.w).put("e", r.e).put("d", r.d).put("ptsPerGame", Math.round(r.ppg * 100) / 100.0).put("confirmed", r.conf))
+        return a
     }
 
     suspend fun load(ctx: Context): String {
@@ -76,6 +98,11 @@ object EngineReport {
         }
         val dec = ArrayList<String>()
         for (s in 1..4) runCatching { Decisive.history(repo.dao.plan(s, "decisive")?.json).forEach { dec.add("S$s $it") } }
+        val tests = ArrayList<String>()
+        for (s in 1..4) runCatching {
+            val a = org.json.JSONArray(repo.dao.plan(s, "exptest")?.json ?: "[]")
+            for (i in 0 until a.length()) a.optJSONObject(i)?.let { o -> tests.add("S$s J${o.optInt("round")} vs ${o.optString("rival")}: ${o.optString("a")} (já jogada ${o.optInt("usedA")}×) × ${o.optString("b")} (${o.optInt("usedB")}×) — diferença ${o.optDouble("gap")} pts; sugerida: ${o.optString("b")}") }
+        }
         var ok = 0; val ex = java.util.TreeMap<String, Int>()
         for (s in 1..4) runCatching { for (p in repo.dao.tacticLogs(s)) {
             val j = runCatching { JSONObject(p.json) }.getOrNull() ?: continue
@@ -83,7 +110,7 @@ object EngineReport {
             if (j.isNull("result")) continue   // jogo ainda sem resultado não é "excluído": não entrou na conta
             val r = PlayedTactic.excludedReason(j); if (r == null) ok++ else ex[r] = (ex[r] ?: 0) + 1
         } }
-        return build(games, lessons, learn = Pair(ok, ex), decisive = dec)
+        return build(games, lessons, learn = Pair(ok, ex), decisive = dec, tests = tests)
     }
 
     // ---- pasta PRÓPRIA (separada da do diagnóstico completo)
