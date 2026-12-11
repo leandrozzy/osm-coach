@@ -80,9 +80,12 @@ internal fun ExpTestCard(slot: Int) {
         val comp = f[K.COMP_TYPE]?.value; val hum = f[K.RIVAL_HUMAN]?.value
         val now = "Jogo atual: vs ${f[K.RIVAL_TEAM]?.value ?: "rival não lido"} • tipo: ${comp ?: "não lido"} • rival humano: ${hum ?: "não lido"}" +
             (if (comp == "Copa" || comp == "Batalha") " → o teste NÃO se aplica a este jogo ($comp é decisivo)." else if (hum != "Sim") " → o teste só vale contra rival humano (leia o Pré-jogo para o app identificar)." else " → este jogo pode ter teste se as duas melhores táticas empatarem.")
-        listOf(now) + StatusText.expTest(r.dao.plan(slot, "exptest")?.json)
+        val w = r.dao.plan(slot, "expwhy")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val last = w?.let { "Última geração de tática (J${it.optInt("round")} vs ${it.optString("rival")}): " + (if (it.optBoolean("explore")) it.optString("why") else "sem teste — " + it.optString("why").ifBlank { "motivo não registrado" }) }
+            ?: "Nenhuma tática foi gerada desde esta versão: gere a tática (⚡) e volte aqui para ver por que houve ou não teste."
+        listOf(now, last) + StatusText.expTest(r.dao.plan(slot, "exptest")?.json)
     }
-    Fold("🧪", "Teste controlado entre duas táticas", if (lines.getOrNull(1)?.startsWith("Nenhum") == true) "nenhum ainda" else "${lines.size - 1} recente(s)") {
+    Fold("🧪", "Teste controlado entre duas táticas", if (lines.getOrNull(2)?.startsWith("Nenhum") == true) "nenhum ainda" else "${lines.size - 2} recente(s)") {
         Hint("Contra rival humano, quando as duas melhores táticas empatam no simulador, o app sugere a menos usada para ganhar dado real. Não vale para Copa, Batalha, jogo decisivo nem tática da lista EVITE.", "como funciona")
         for (l in lines) Text("• $l", fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
     }

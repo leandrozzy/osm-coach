@@ -277,7 +277,7 @@ internal fun NextGameHero(slots: List<SlotSummary>, selected: Int?, onOpen: (Int
         }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             val mine: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { Crest(s.slot, 84.dp, s.title); Text(s.title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) } }
-            val riv: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { RivalShield(s.rival, 84.dp, s.slot); Text(s.rival ?: "rival não lido", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp), color = if (s.rival != null) C.TEXT else C.WARN) } }
+            val riv: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { RivalShield(s.rival, 84.dp, s.slot); Text(s.rival ?: "rival não lido", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp), color = if (s.rival != null) C.TEXT else C.WARN); s.rivalNick?.let { Text("👤 $it", fontSize = 12.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
             if (mineLeft) mine(Modifier.weight(1f)) else riv(Modifier.weight(1f))
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("FALTAM", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = C.MUTED, letterSpacing = 1.5.sp)
@@ -337,12 +337,13 @@ internal fun Modifier.dsHero(tint: Color = C.PRIMARY): Modifier {
 internal fun DuelBanner(slot: Int, d: SlotData) {
     val my = known(d.fields, K.TEAM)
     val rival = known(d.fields, K.RIVAL_TEAM)
+    val nick = rivalNickOf(d.fields)
     val at = known(d.fields, K.MATCH_AT)?.toLongOrNull()
     val mineLeft = known(d.fields, K.HOME) != "Fora"
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).dsHero(C.PRIMARY).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val mine: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { Crest(slot, 58.dp, my); Text(my ?: "Meu time", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp)) } }
-            val riv: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { RivalShield(rival, 58.dp, slot); Text(rival ?: "rival não lido", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp), color = if (rival != null) C.TEXT else C.WARN) } }
+            val riv: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally) { RivalShield(rival, 58.dp, slot); Text(rival ?: "rival não lido", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp), color = if (rival != null) C.TEXT else C.WARN); nick?.let { Text("👤 $it", fontSize = 11.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
             if (mineLeft) mine(Modifier.weight(1f)) else riv(Modifier.weight(1f))
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (at != null && at > System.currentTimeMillis()) {

@@ -40,14 +40,15 @@ import java.util.Locale
 internal fun RefBankBlock() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var refs by remember { mutableStateOf(RefBank.list(ctx)) }
+    val bus = UiBus.version
+    var refs by remember(bus) { mutableStateOf(RefBank.list(ctx)) }
     var armed by remember { mutableStateOf(RefBank.armed.get()) }
     var editing by remember { mutableStateOf<RefBank.Ref?>(null) }
     var result by remember { mutableStateOf(RefBank.lastRun(ctx)?.let { RefBank.summaryText(it, null) } ?: "") }
     var busy by remember { mutableStateOf(false) }
     val fmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     Title("Banco de prints de referência (acerto do OCR)")
-    Hint("Guarde prints de Classificação, painel de Tática e Resultado, confirme os valores certos uma vez e use \"Testar leitura\": o app relê todos com o OCR atual e mostra o % de acerto por tela e por campo (e a diferença para o último teste). Os prints ficam só no aparelho.", "como usar")
+    Hint("Mais fácil: toque na bolha do OSM e em \"📌 Print\" (guarda a tela que está aberta, qualquer uma). Ou guarde prints de Classificação, painel de Tática e Resultado, confirme os valores certos uma vez e use \"Testar leitura\": o app relê todos com o OCR atual e mostra o % de acerto por tela e por campo (e a diferença para o último teste). Os prints ficam só no aparelho.", "como usar")
     OutlinedButton(
         onClick = { armed = !armed; RefBank.armed.set(armed); if (armed) Toast.makeText(ctx, "Abra no OSM a Classificação, o painel de Tática ou o Resultado: o próximo print com números será guardado.", Toast.LENGTH_LONG).show() },
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp)

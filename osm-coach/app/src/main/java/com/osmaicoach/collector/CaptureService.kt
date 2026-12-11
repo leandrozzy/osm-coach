@@ -220,6 +220,25 @@ class CaptureService : AccessibilityService() {
 
     @Volatile private var cardSlot = 0
 
+    /** Print de referência na hora (tela qualquer): esconde o cartão, tira o print, lê e guarda em Ajustes → Dados → Banco de prints. */
+    private fun onPrintTap() {
+        scope.launch {
+            kotlinx.coroutines.delay(450)
+            val bmp = takeShot()
+            if (bmp == null) { withContext(Dispatchers.Main) { Toast.makeText(applicationContext, "Não consegui tirar o print agora.", Toast.LENGTH_LONG).show() }; return@launch }
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val ocr = OcrEngine.read(bmp)
+                    val type = runCatching { ScreenType.valueOf(Diag.currentType) }.getOrDefault(ScreenType.OTHER_OSM)
+                    val r = RefBank.capture(applicationContext, bmp, ocr, type, manual = true)
+                    if (r != null) "📌 Print guardado (${RefBank.label(r.type)}, ${r.read.size} campo(s)). Veja em Ajustes → Dados → Banco de prints." else "Não guardou o print."
+                } catch (e: Exception) { "Falhou: " + (e.message ?: e.javaClass.simpleName) } finally { bmp.recycle() }
+            }
+            UiBus.bump()
+            withContext(Dispatchers.Main) { Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private fun onRulesTap() {
         scope.launch {
             val slot = TacticDecision.slotNow() ?: pickedSlot
@@ -632,11 +651,12 @@ class CaptureService : AccessibilityService() {
         val tactic = chip("📋 Tática", 0xFF1C2938.toInt(), dp)
         val rules = chip("📜 Regras", 0xFFB45309.toInt(), dp).apply { visibility = View.GONE; setTypeface(typeface, android.graphics.Typeface.BOLD) }
         rulesBtn = rules
+        val printBtn = chip("📌 Print", 0xFF1C2938.toInt(), dp)
         val statusPill = chip("● Capturando", 0xF239BDF8.toInt(), dp).apply { setTextColor(0xFF0B111B.toInt()); setTypeface(typeface, android.graphics.Typeface.BOLD); visibility = View.GONE }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             fun lp() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = (6 * dp).toInt() }
-            addView(toggle, lp()); addView(tactic, lp()); addView(rules, lp()); addView(end, lp())
+            addView(toggle, lp()); addView(tactic, lp()); addView(printBtn, lp()); addView(rules, lp()); addView(end, lp())
         }
         val scroll = android.widget.ScrollView(this).apply { addView(list) }
         val card = LinearLayout(this).apply {
@@ -755,6 +775,7 @@ class CaptureService : AccessibilityService() {
         dragOrTap(toggle, snap = false) { onToggleTap() }
         dragOrTap(tactic, snap = false) { onTacticTap() }
         dragOrTap(rules, snap = false) { onRulesTap() }
+        dragOrTap(printBtn, snap = false) { card.visibility = View.GONE; box.post { markBounds(box) }; onPrintTap() }
         dragOrTap(notice, snap = false) { notice.visibility = View.GONE }
         box.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> markBounds(v) }
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> markBounds(box) }

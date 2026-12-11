@@ -1323,6 +1323,10 @@ suspend fun rivalChangesOf(repo: Repo, slot: Int): List<RivalWatch.Change> {
     return RivalWatch.fromJson(runCatching { JSONObject(c.json) }.getOrNull())
 }
 
+/** Apelido do treinador adversário (só se o rival é humano e o apelido é plausível). */
+internal fun rivalNickOf(f: Map<String, StoredField>): String? =
+    f[K.RIVAL_NICK]?.value?.takeIf { FieldMerge.known(it) && Evidence.plausibleNick(it) && f[K.RIVAL_HUMAN]?.value != "Não" }?.trim()
+
 data class SlotSummary(
     val slot: Int,
     val title: String,
@@ -1382,7 +1386,8 @@ data class SlotSummary(
     val autoAt: Long? = null,
     /** Força do meu time e do rival (círculos do pré-jogo). */
     val myStr: Int? = null,
-    val rivalStr: Int? = null
+    val rivalStr: Int? = null,
+    val rivalNick: String? = null
 )
 
 data class TodayData(val active: Boolean = false, val slots: List<SlotSummary> = emptyList(), val work: List<SlotWork> = emptyList(), val needs: List<Fresh.Need> = emptyList(), val accuracy: Accuracy.Summary? = null, val results: Results.Summary? = null)
@@ -1682,6 +1687,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 competition = known(f, K.COMPETITION), compType = known(f, K.COMP_TYPE),
                 roundDone = known(f, K.ROUND_DONE), roundTotal = known(f, K.ROUND_TOTAL),
                 rival = known(f, K.RIVAL_TEAM), human = known(f, K.RIVAL_HUMAN),
+                rivalNick = rivalNickOf(f),
                 pct = c.percent, updated = f.values.maxOfOrNull { it.updatedAt } ?: 0L,
                 ended = Hints.competitionOver(repo, slot, f, now),
                 missing = gameMissing.size,
@@ -2346,6 +2352,7 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
             Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) { RivalShield(s.rival, 48.dp, s.slot); Box(Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)) { StrengthBadge(s.rivalStr, 26.dp) } }
                 Text(s.rival ?: "rival não lido", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp), color = if (s.rival != null) Color.White else C.WARN)
+                s.rivalNick?.let { Text("👤 $it", fontSize = 11.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
         // escudos NA MESMA LINHA: as colunas dos times alinham pelo topo (a do seu time é mais alta por causa da etiqueta VOCÊ); o centro (VS/contagem) fica centralizado

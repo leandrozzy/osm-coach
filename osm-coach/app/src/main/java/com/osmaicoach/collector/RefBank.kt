@@ -94,8 +94,8 @@ object RefBank {
     fun png(ctx: Context, id: String) = File(dir(ctx), "$id.png")
 
     /** Guarda o print (PNG na resolução original) com os valores lidos agora. Devolve null se a tela não tem campos medidos. */
-    fun capture(ctx: Context, bmp: Bitmap, ocr: OcrResult, type: ScreenType, now: Long = System.currentTimeMillis()): Ref? {
-        val kind = kindOf(ocr, type) ?: return null
+    fun capture(ctx: Context, bmp: Bitmap, ocr: OcrResult, type: ScreenType, now: Long = System.currentTimeMillis(), manual: Boolean = false): Ref? {
+        val kind = kindOf(ocr, type) ?: (if (manual) "outro" else return null)
         val vals = values(kind, ocr)
         val id = "$kind-$now"
         File(dir(ctx), "$id.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -111,8 +111,8 @@ object RefBank {
         write(ctx, Ref(r.id, r.type, r.at, r.w, r.h, r.read, truth.filterValues { it.isNotBlank() }, r.note))
     }
 
-    fun label(kind: String) = when (kind) { "classificacao" -> "Classificação"; "tatica" -> "Painel de Tática"; "resultado" -> "Resultado"; else -> kind }
-    val KINDS = listOf("classificacao", "tatica", "resultado")
+    fun label(kind: String) = when (kind) { "classificacao" -> "Classificação"; "tatica" -> "Painel de Tática"; "resultado" -> "Resultado"; "outro" -> "Outra tela (escolha o tipo)"; else -> kind }
+    val KINDS = listOf("classificacao", "tatica", "resultado", "outro")
 
     /** Troca o tipo do print (o app pode ter classificado errado) e relê os valores com esse tipo; a verdade antiga é descartada. */
     suspend fun retype(ctx: Context, id: String, kind: String): Boolean {

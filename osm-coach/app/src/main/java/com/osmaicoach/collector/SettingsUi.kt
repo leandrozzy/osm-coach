@@ -756,6 +756,11 @@ internal fun SettingsTab() {
                 }
             }
         }
+        Fold("📌", "Banco de prints e leitura", startOpen = false) {
+            RefBankBlock()
+            A11yCard()
+            AiJudgeBlock()
+        }
         Fold("📦", "Exportar diagnóstico") {
             Hint(
                 "Gera um arquivo com TUDO o que o app tem (campos, elenco, calendário, análises do fim do jogo, táticas, telas lidas, " +
@@ -860,9 +865,6 @@ internal fun SettingsTab() {
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("⬆ Enviar agora") }
             if (gMsg.isNotBlank()) Text(gMsg, fontSize = 13.sp, color = if (gMsg.startsWith("Enviado") || gMsg.startsWith("Nada mudou")) C.OK else C.WARN)
-            RefBankBlock()
-            A11yCard()
-            AiJudgeBlock()
             // desfazer perda de dados: volta elenco, calendário, campos e planos de um diagnóstico salvo
             var restoreRoot by remember { mutableStateOf<JSONObject?>(null) }
             var restoreMsg by remember { mutableStateOf("") }

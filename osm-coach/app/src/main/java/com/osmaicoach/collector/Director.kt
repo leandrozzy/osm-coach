@@ -917,6 +917,19 @@ object Director {
         val gapOk = top != null && alt != null && top.points - alt.points <= EXPLORE_GAP
         val noAvoid = top != null && alt != null && listOf(top, alt).none { HumanPrior.avoidsFormation(prior, it.tactic.formation) || HumanPrior.avoidsStyle(prior, it.tactic.playStyle) }
         val explore = top != null && alt != null && inp.rivalHuman == true && !decisive && gapOk && noAvoid && used(alt) < used(top) && hist.size >= 2
+        // por que houve (ou não) teste nesta geração: mostrado no card "Teste controlado" (plano expwhy)
+        runCatching {
+            val why = if (explore) "TESTE aplicado: ${alt?.tactic?.formation} • ${alt?.tactic?.playStyle}" else listOfNotNull(
+                if (top == null || alt == null) "só uma opção de tática (sem alternativa para comparar)" else null,
+                if (inp.rivalHuman != true) "rival não identificado como humano (${inp.rivalHuman})" else null,
+                if (decisive) "jogo de ${f[K.COMP_TYPE]?.value} (decisivo)" else null,
+                if (top != null && alt != null && !gapOk) "diferença entre as 2 melhores = ${"%.2f".format(top.points - alt.points)} pts (> $EXPLORE_GAP)" else null,
+                if (top != null && alt != null && !noAvoid) "uma das duas está na lista EVITE" else null,
+                if (top != null && alt != null && used(alt) >= used(top)) "a alternativa já foi jogada ${used(alt)}× (a principal ${used(top)}×): nada a testar" else null,
+                if (hist.size < 2) "só ${hist.size} jogo(s) no histórico (precisa de 2)" else null
+            ).joinToString("; ")
+            repo.dao.putPlan(PlanEntity(slot, "expwhy", JSONObject().put("at", now).put("round", round ?: -1).put("rival", rival ?: "").put("explore", explore).put("why", why).toString(), now))
+        }
         val best = if (explore) alt else top
         if (explore && top != null && alt != null) runCatching { recordExploration(repo, slot, round, rival, top, alt, used(top), used(alt), now) }
         val provenDraft = proven(hist, rules.tactic)
