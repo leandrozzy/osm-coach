@@ -79,7 +79,7 @@ object OcrZoom {
         val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>()
         for (ln in cand) { val h = heads.lastOrNull(); if (h == null || ln.yc - h.yc > 0.062f) heads.add(ln) }
-        return heads.map { it.yc }.filter { y -> !rowConfirmed(rowInts(o.tokens, y)) }
+        return heads.map { it.yc }.filter { y -> val r = rowInts(o.tokens, y); !rowConfirmed(r) || League.goalsContradict(r, League.goalsAt(o.tokens, y)) }
     }
 
     private fun log(msg: String) { runCatching { Diag.log("Releitura ampliada: $msg") } }
@@ -104,7 +104,10 @@ object OcrZoom {
             val old = rowInts(cur.tokens, y)
             val z = readRegion(bmp, floatArrayOf(0.70f, (y - 0.04f).coerceAtLeast(0f), 0.99f, (y + 0.04f).coerceAtMost(1f))) ?: continue
             val new = rowInts(z.tokens, y)
-            if (!acceptRow(old, new)) {
+            val oldBad = League.goalsContradict(old, League.goalsAt(cur.tokens, y))
+            val newGoals = League.goalsAt(z.tokens, y) ?: League.goalsAt(cur.tokens, y)
+            val ok = if (oldBad) rowConfirmed(new) && new != old && !League.goalsContradict(new, newGoals) else acceptRow(old, new)
+            if (!ok) {
                 // 1.5: a releitura ampliada também não fecha → a IA com imagem julga SÓ este recorte (só se passar nas mesmas contas e não contradisser o lido)
                 if (ctx != null && aiCalls < 2 && old.isNotEmpty()) {
                     aiCalls++

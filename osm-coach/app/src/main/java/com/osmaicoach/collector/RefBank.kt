@@ -111,6 +111,28 @@ object RefBank {
         write(ctx, Ref(r.id, r.type, r.at, r.w, r.h, r.read, truth.filterValues { it.isNotBlank() }, r.note))
     }
 
+    fun label(kind: String) = when (kind) { "classificacao" -> "Classificação"; "tatica" -> "Painel de Tática"; "resultado" -> "Resultado"; else -> kind }
+    val KINDS = listOf("classificacao", "tatica", "resultado")
+
+    /** Troca o tipo do print (o app pode ter classificado errado) e relê os valores com esse tipo; a verdade antiga é descartada. */
+    suspend fun retype(ctx: Context, id: String, kind: String): Boolean {
+        val r = list(ctx).firstOrNull { it.id == id } ?: return false
+        val bmp = BitmapFactory.decodeFile(png(ctx, id).absolutePath) ?: return false
+        return try {
+            val ocr = OcrZoom.refine(bmp, OcrEngine.read(bmp))
+            write(ctx, Ref(r.id, kind, r.at, r.w, r.h, values(kind, ocr), null, r.note))
+            Diag.log("Print de referência $id: tipo trocado para $kind"); true
+        } finally { bmp.recycle() }
+    }
+
+    /** Miniatura do print para conferir no diálogo (largura máx. 1000 px). */
+    fun thumb(ctx: Context, id: String): Bitmap? = runCatching {
+        val f = png(ctx, id).absolutePath
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(f, o)
+        val ss = (o.outWidth / 1000).coerceAtLeast(1)
+        BitmapFactory.decodeFile(f, BitmapFactory.Options().apply { inSampleSize = ss })
+    }.getOrNull()
+
     fun delete(ctx: Context, id: String) { File(dir(ctx), "$id.json").delete(); png(ctx, id).delete() }
 
     // ---- teste

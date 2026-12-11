@@ -3733,6 +3733,7 @@ internal fun StepHeader(n: Int, icon: String, title: String, badge: String? = nu
 internal fun SlotDirector(slot: Int, d: SlotData) {
     val ctx = LocalContext.current
     d.progress?.let { EvolutionPanel(it, known(d.fields, K.TEAM) ?: known(d.fields, K.HUB_TITLE), slot) }
+    ResaleCard(slot)
     val plan = d.marketPlan
     if (plan == null) {
         EmptyState("👕", "Leia o seu elenco primeiro", "No jogo: Plantel do SEU time, role a lista até o fim. Aí o diretor monta treinos, vendas e compras.")

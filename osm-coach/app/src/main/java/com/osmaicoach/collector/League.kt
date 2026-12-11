@@ -46,6 +46,15 @@ object League {
 
     private fun intOf(s: String): Int? = s.trim().takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }?.toIntOrNull()
 
+    /** Gols "pró-contra" lidos na altura [y] (coluna da direita), ou null. */
+    fun goalsAt(tokens: List<OcrToken>, y: Float): Pair<Int, Int>? =
+        tokens.filter { Math.abs(it.yc - y) <= 0.045f && it.xc > 0.90f }.firstNotNullOfOrNull { RX_GOALS.find(it.text.trim()) }?.let { m ->
+            val a = m.groupValues[1].toIntOrNull(); val b = m.groupValues[2].toIntOrNull(); if (a != null && b != null) Pair(a, b) else null }
+
+    /** Gols que contradizem V/E/D (sem vitória não se marca mais que se sofre; sem derrota o contrário). */
+    fun goalsContradict(ints: List<Int>, g: Pair<Int, Int>?): Boolean =
+        g != null && ints.size >= 4 && ((g.first > g.second && ints[1] == 0) || (g.first < g.second && ints[3] == 0))
+
     private val RX_GOALS = Regex("^(\\d{1,3})\\s*[-–—]\\s*(\\d{1,3})$")
 
     /** Linhas da tela (rolagem parcial): cada uma começa pelo número da posição à esquerda. */
