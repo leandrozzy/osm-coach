@@ -1646,6 +1646,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
     val maintain = now - TodayCache.maintainedAt > 20000L || Diag.lastUpdateAt > TodayCache.maintainedAt
     if (maintain) TodayCache.maintainedAt = now
     for (slot in 1..4) try {
+        if (maintain) runCatching { PlayedTactic.repairUnconfirmed(repo, slot) }
         if (maintain) runCatching { MatchIdentity.migrate(repo, slot) }   // identidade estável das partidas (idempotente)
         if (maintain) try {
             repo.relinkResults(slot)

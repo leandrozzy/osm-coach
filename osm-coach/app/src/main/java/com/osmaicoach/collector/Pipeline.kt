@@ -1413,7 +1413,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             // o Calendário mostra o escudo de cada rival: guarda uma vez por clube (só grava o que ainda não tem)
             if (type == ScreenType.CALENDAR) { saveCalendarCrests(bmp, ex.matches); saveStripCrests(bmp, ex.crests) }
             runCatching { Parsers.bossCoins(ocr)?.let { Coins.saveBalance(repo, it, now) } }
-            runCatching { repo.smartReads(asg.slot, type, ocr, now) }
+            runCatching { repo.smartReads(asg.slot, type, ocr, now, img) }
             // Fim da competição / diretoria: não é tela de adversário. Vai para o aprendizado do slot (reconhecido pela
             // navegação ou pelo nome do meu time na classificação) e "a época acabou" encerra a competição do slot.
             if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {

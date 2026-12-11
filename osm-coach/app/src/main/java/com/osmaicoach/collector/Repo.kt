@@ -1286,7 +1286,7 @@ class Repo(private val ctx: Context) {
     // ------------------------------------------------------------------ leituras extras (eventos, teto de venda, patrocínio)
 
     /** Coisas que valem em qualquer tela: teto de venda da liga (tela de preço) e patrocínio (tela de patrocinadores). */
-    suspend fun smartReads(slot: Int?, type: ScreenType, ocr: OcrResult, now: Long) {
+    suspend fun smartReads(slot: Int?, type: ScreenType, ocr: OcrResult, now: Long, img: PixelProbe.Img? = null) {
         if (slot == null) return
         SellPrices.fromScreen(ocr)?.let { r ->
             // vale o maior teto já visto (o controle de preço começa no máximo)
@@ -1301,7 +1301,10 @@ class Repo(private val ctx: Context) {
             val st = dao.plan(slot, "league")?.json?.let { runCatching { League.table(org.json.JSONObject(it), "st") }.getOrNull() } ?: emptyList()
             if (rg.size >= Clubs.ACTIVE_MIN) rg.map { it.name }.filter { n -> st.none { Clubs.same(it.club, n) } } else emptyList()
         } ?: emptyList()
-        League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub, missingNow)?.let { (kind, rows) ->
+        // coluna "Grupo": o selo UZM diz quem é treinador membro (só ele conta na zona de rebaixamento); precisa achar o cabeçalho "Grupo" para saber a coluna
+        val grupoX = ocr.lines.firstOrNull { it.yc < 0.45f && it.xc in 0.55f..0.90f && Txt.norm(it.text).trim() == "grupo" }?.xc
+        val badge: ((Float) -> Boolean?)? = if (img != null && grupoX != null) { y -> PixelProbe.groupBadge(img, grupoX, y) } else null
+        League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub, missingNow, badge)?.let { (kind, rows) ->
             val old = dao.plan(slot, "league")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
             var rows = rows
             if (kind == "st") runCatching {

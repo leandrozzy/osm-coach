@@ -12,7 +12,9 @@ object League {
     data class Row(
         val club: String, val nick: String?, val rank: Int?,
         val j: Int? = null, val v: Int? = null, val e: Int? = null, val d: Int? = null, val pts: Int? = null, val gf: Int? = null, val ga: Int? = null,
-        val value: Double? = null, val players: Int? = null, val avg: Double? = null, val at: Long? = null
+        val value: Double? = null, val players: Int? = null, val avg: Double? = null, val at: Long? = null,
+        /** Selo "UZM" na coluna Grupo (treinador membro da liga UZM); null = não lido (leitura sem imagem). Clube sem selo = bot/treinador de fora. */
+        val uzm: Boolean? = null
     )
 
     fun isStandings(fullText: String): Boolean {
@@ -47,11 +49,11 @@ object League {
     private val RX_GOALS = Regex("^(\\d{1,3})\\s*[-–—]\\s*(\\d{1,3})$")
 
     /** Linhas da tela (rolagem parcial): cada uma começa pelo número da posição à esquerda. */
-    fun read(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList()): Pair<String, List<Row>>? {
+    fun read(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList(), badge: ((Float) -> Boolean?)? = null): Pair<String, List<Row>>? {
         val standings = isStandingsScreen(o)
         val values = !standings && isValues(o.fullText)
         if (!standings && !values) return null
-        if (standings) return readStandings(o, myTeam, nickClub, missing)?.let { Pair("st", it) }
+        if (standings) return readStandings(o, myTeam, nickClub, missing, badge)?.let { Pair("st", it) }
         val ranks = o.tokens.filter { it.xc < 0.06f && it.yc > 0.25f && (intOf(it.text) ?: 0) in 1..40 }.sortedBy { it.yc }
         val out = ArrayList<Row>()
         for (r in ranks) {
@@ -151,7 +153,7 @@ object League {
         return null
     }
 
-    fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList()): List<Row>? {
+    fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList(), badge: ((Float) -> Boolean?)? = null): List<Row>? {
         // só linhas INTEIRAS: a primeira/última do scroll aparecem cortadas na borda (prints de 25/11: a 8ª linha de cada rolagem) e o OCR lê um pedaço das letras ("Cantoe", "Dartini Tirar")
         val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.955f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
         val heads = ArrayList<OcrLine>(); val nicks = HashMap<OcrLine, OcrLine>()
@@ -229,17 +231,25 @@ object League {
             if (!(allZero && r.ints.all { it == 0 }) && gfN != null && gaN != null && ((gfN > gaN && v == 0) || (gfN < gaN && d == 0))) {
                 runCatching { Diag.log("Classificação: linha de '$club' descartada (gols $gfN×$gaN não combinam com ${v}V ${e}E ${d}D — releia a tabela parada)") }; continue
             }
-            out.add(Row(club, r.nick?.text?.trim()?.takeIf { it.length >= 3 }, rank, j, v, e, d, pts, r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
+            out.add(Row(club, r.nick?.text?.trim()?.takeIf { it.length >= 3 }, rank, j, v, e, d, pts, r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull(), uzm = rowBadge(r, badge)))
         }
         if (orphans.size == 1 && missing.isNotEmpty()) {
             val left = missing.filter { m -> out.none { Txt.key(it.club) == Txt.key(m) } }
             if (left.size == 1) {
                 val (r, rank, st) = orphans[0]
                 runCatching { Diag.log("Classificação: linha só com o apelido '${r.name.text.trim()}' (posição $rank) = ${left[0]} (único clube do cadastro que falta)") }
-                out.add(Row(left[0], r.name.text.trim().takeIf { it.length >= 3 }, rank, st[0], st[1], st[2], st[3], st[4], r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull()))
+                out.add(Row(left[0], r.name.text.trim().takeIf { it.length >= 3 }, rank, st[0], st[1], st[2], st[3], st[4], r.gl?.groupValues?.get(1)?.toIntOrNull(), r.gl?.groupValues?.get(2)?.toIntOrNull(), uzm = rowBadge(r, badge)))
             }
         }
         return out.ifEmpty { null }
+    }
+
+    /** Selo do grupo na altura do centro da linha (clube em cima, apelido embaixo): a linha do apelido sozinha fica ~0,018 abaixo do centro. */
+    private fun rowBadge(r: RawRow, badge: ((Float) -> Boolean?)?): Boolean? {
+        if (badge == null) return null
+        val nickOnly = r.statsY != null && r.name.yc - r.statsY >= 0.004f
+        val y = if (nickOnly) r.name.yc - 0.018f else if (r.nick != null) (r.name.yc + r.nick.yc) / 2f else r.name.yc + 0.018f
+        return badge(y)
     }
 
     fun key(club: String): String = Txt.key(club)
@@ -248,14 +258,15 @@ object League {
         .also { o ->
             r.j?.let { o.put("j", it) }; r.v?.let { o.put("v", it) }; r.e?.let { o.put("e", it) }; r.d?.let { o.put("d", it) }
             r.pts?.let { o.put("pts", it) }; r.gf?.let { o.put("gf", it) }; r.ga?.let { o.put("ga", it) }
-            r.value?.let { o.put("value", it) }; r.players?.let { o.put("players", it) }; r.avg?.let { o.put("avg", it) }
+            r.value?.let { o.put("value", it) }; r.players?.let { o.put("players", it) }; r.avg?.let { o.put("avg", it) }; r.uzm?.let { o.put("uzm", it) }
         }
 
     fun fromJson(o: JSONObject): Row = Row(
         o.optString("club"), o.optString("nick").takeIf { it.isNotBlank() && it != "null" }, if (o.isNull("rank")) null else o.optInt("rank"),
         o.optInt("j", -1).takeIf { it >= 0 }, o.optInt("v", -1).takeIf { it >= 0 }, o.optInt("e", -1).takeIf { it >= 0 }, o.optInt("d", -1).takeIf { it >= 0 },
         o.optInt("pts", -1).takeIf { it >= 0 }, o.optInt("gf", -1).takeIf { it >= 0 }, o.optInt("ga", -1).takeIf { it >= 0 },
-        o.optDouble("value", Double.NaN).takeIf { !it.isNaN() }, o.optInt("players", -1).takeIf { it >= 0 }, o.optDouble("avg", Double.NaN).takeIf { !it.isNaN() }, o.optLong("at", 0L).takeIf { it > 0L }
+        o.optDouble("value", Double.NaN).takeIf { !it.isNaN() }, o.optInt("players", -1).takeIf { it >= 0 }, o.optDouble("avg", Double.NaN).takeIf { !it.isNaN() }, o.optLong("at", 0L).takeIf { it > 0L },
+        if (o.has("uzm")) o.optBoolean("uzm") else null
     )
 
     /** Junta as linhas lidas ao que já estava guardado (a leitura nova de um clube substitui a velha). */
@@ -273,7 +284,7 @@ object League {
             if (bad) runCatching { Diag.log("Classificação: leitura de '${r.club}' descartada (J${r.j}/Pts${r.pts} menor que o já lido J${o?.optInt("j")}/Pts${o?.optInt("pts")})") }
             !bad
         }
-        for (r in rows) m.put(key(r.club), toJson(r).put("at", now))
+        for (r in rows) m.put(key(r.club), toJson(r).also { o -> if (r.uzm == null) m.optJSONObject(key(r.club))?.let { old -> if (old.has("uzm")) o.put("uzm", old.optBoolean("uzm")) } }.put("at", now))
         j.put(kind, m).put(kind + "At", now)
         if (kind == "st") snapshotPass(j, m, rows, prevAt, now)
         return j

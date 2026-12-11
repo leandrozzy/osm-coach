@@ -170,7 +170,52 @@ object PlayedTactic {
             if (rec != null) return carryFrom(rec, id, round, otherRecords(repo, slot))
         }
         val id = matchId(slot, comp.orEmpty() + tags.first(), f[K.ROUND_TOTAL]?.value, round, rival)
-        return carryFrom(null, id, round, otherRecords(repo, slot))
+        // A leitura foi gravada quando o nome da competição estava sujo pelo OCR ("Brasileirãão", vazio) e o id (que leva o nome) não bate mais:
+        // acha a MESMA partida pelo slot + rodada + rival + tipo (Liga/Copa/Batalha), na edição atual
+        val others = otherRecords(repo, slot)
+        for (tag in tags) fuzzyRecord(others, slot, round, rival, tag, comp.orEmpty())?.let { return carryFrom(it, id, round, others) }
+        return carryFrom(null, id, round, others)
+    }
+
+    /**
+     * Reavalia os logs da edição atual que ficaram "não confirmado"/parcial porque a leitura da tela de Tática foi gravada com o nome da competição sujo (id diferente).
+     * Só MELHORA: o log só muda se agora a partida é achada e o veredito fica melhor (seguiu, ou alterou com todos os campos lidos). Idempotente; devolve quantos mudaram.
+     */
+    suspend fun repairUnconfirmed(repo: Repo, slot: Int): Int {
+        var n = 0
+        for (p in repo.dao.tacticLogs(slot)) {
+            if (!p.kind.startsWith("tlog_R")) continue
+            val t = runCatching { JSONObject(p.json) }.getOrNull() ?: continue
+            if (t.isNull("result") || !t.has("usage") || fullyConfirmed(t)) continue
+            val round = t.optInt("round", -1).takeIf { it > 0 } ?: continue
+            val played = forLog(repo, slot, round, t.optString("rival").ifBlank { null }, t.optString("mtype").ifBlank { null }) ?: continue
+            val copy = JSONObject(t.toString())
+            val v = applyToLog(copy, played, emptyMap())
+            if (v.usage == NAO || !v.fullApplied) continue
+            repo.dao.putPlan(PlanEntity(slot, p.kind, copy.toString(), p.at)); n++
+        }
+        if (n > 0) runCatching { Diag.log("Tática jogada S$slot: $n jogo(s) reavaliado(s) com a leitura da tela de Tática achada pelo rival/rodada (nome da competição lido sujo)") }
+        return n
+    }
+
+    private fun collapse(s: String) = Txt.key(s).replace(Regex("(.)\\1+"), "$1")
+
+    /** Registro da MESMA partida gravado com outro nome de competição (OCR): mesmo slot, rodada, rival e tipo. Vários = o mais parecido na competição, depois o com mais campos. */
+    internal fun fuzzyRecord(others: List<JSONObject>, slot: Int, round: Int, rival: String?, tag: String, comp: String): JSONObject? {
+        val rk = Txt.key(rival ?: "").take(40)
+        if (rk.isBlank()) return null
+        val want = collapse(comp)
+        val tk = Txt.key(tag)
+        val cands = others.filter { r ->
+            val parts = r.optString("id").split("|")
+            if (parts.size < 5 || parts[0] != slot.toString() || parts[3] != round.toString() || parts[4] != rk) return@filter false
+            val isTag = tk.isNotEmpty() && parts[1].endsWith(tk)
+            val otherTag = listOf("copa", "batalha").any { t -> parts[1].endsWith(t) } && !isTag
+            if (tk.isNotEmpty()) isTag else !otherTag
+        }
+        if (cands.isEmpty()) return null
+        return cands.maxWithOrNull(compareBy<JSONObject> { if (collapse(it.optString("id").split("|")[1]) == want + tk) 1 else 0 }
+            .thenBy { it.optJSONObject("fields")?.length() ?: 0 })
     }
 
     /** Atalho para testes de integração (chamada bloqueante de [forLog]). */
