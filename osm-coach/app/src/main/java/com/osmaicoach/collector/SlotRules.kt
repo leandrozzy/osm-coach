@@ -151,6 +151,27 @@ object SlotRules {
             .let { l -> l.firstOrNull() }?.key?.takeIf { it.length == 9 }
     }
 
+    /** ISO do país da liga: maioria dos jogadores do grupo da bandeira `lf`; sem bandeira, pelo nome da liga (só nomes inequívocos). */
+    fun leagueIso(comp: String?, lf: String?, keys: List<String>, nat: JSONObject?, isos: JSONObject?): String? {
+        if (isos != null && lf != null && nat != null) {
+            val top = keys.filter { nat.optString(it).let { sg -> sg.isNotEmpty() && sameFlag(sg, lf) } }.mapNotNull { isos.optString(it).takeIf { v -> v.isNotEmpty() }?.let { v -> FlagIdent.canon(v) } }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            if (top != null) return top
+        }
+        val c = Txt.key(comp ?: return null)
+        return when {
+            c.startsWith("brasileir") -> "br"
+            c.startsWith("bundesliga") || c.startsWith("alemanha") -> "de"
+            c.startsWith("premierleague") || c.startsWith("inglaterra") -> "gb-eng"
+            c.startsWith("laliga") || c.startsWith("espanha") -> "es"
+            c.startsWith("serie") || c.startsWith("italia") -> "it"
+            c.startsWith("ligue") || c.startsWith("franca") -> "fr"
+            c.startsWith("argentin") -> "ar"
+            c.startsWith("portugal") -> "pt"
+            else -> null
+        }
+    }
+
     suspend fun setLeagueFlag(repo: Repo, slot: Int, sig: String?, now: Long) =
         repo.dao.putPlan(PlanEntity(slot, "leagueflag", if (sig == null) "{}" else JSONObject().put("sig", sig).toString(), now))
 
@@ -182,13 +203,17 @@ object SlotRules {
         val groups = flagGroups(repo, slot)
         if (r.natCount != null) {
             val lf = leagueFlag(repo, slot)
-            if (lf != null) {
+            val isos = repo.dao.plan(slot, "natiso4")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val nat = repo.dao.plan(slot, "nations")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            // país da liga em ISO: pelo grupo da bandeira escolhida (maioria dos jogadores dele) ou, sem bandeira escolhida, pelo nome da liga ("Brasileirão" → br)
+            val lfIso = leagueIso(f[K.COMPETITION]?.value ?: f[K.HUB_TITLE]?.value, lf, mine.map { it.nameKey }, nat, isos)
+            if (lf != null || lfIso != null) {
                 val apps = appearances(repo, slot)
-                val nat = repo.dao.plan(slot, "nations")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-                natives = mine.filter { nat?.optString(it.nameKey)?.let { s -> s.isNotEmpty() && sameFlag(s, lf) } == true }
-                    .map { it.name to (apps[it.nameKey] ?: 0) }.sortedByDescending { it.second }
+                // jogador da nacionalidade = mesmo grupo de bandeira OU mesmo país (a miniatura da bandeira varia de um jogador para outro: 3×3 diferente, mesmo país)
+                val isNative = { nk: String -> (lf != null && nat?.optString(nk)?.let { sg -> sg.isNotEmpty() && sameFlag(sg, lf) } == true) ||
+                    (lfIso != null && isos?.optString(nk)?.let { FlagIdent.canon(it) == lfIso } == true) }
                 val card = CardGames.load(repo, slot)
-                nativeInfo = mine.filter { nat?.optString(it.nameKey)?.let { s -> s.isNotEmpty() && sameFlag(s, lf) } == true }.map { pl ->
+                nativeInfo = mine.filter { isNative(it.nameKey) }.map { pl ->
                     val c = card[pl.nameKey]; val a = apps[pl.nameKey] ?: 0
                     NativeP(pl.name, if (c != null) maxOf(c, a) else a.takeIf { it > 0 }, c != null)
                 }

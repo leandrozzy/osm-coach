@@ -100,6 +100,9 @@ object LeagueResults {
      * Confrontos SEM placar da lista de resultados (jogo ainda por fazer: no lugar do placar o OSM mostra o árbitro e o termômetro): nome da casa à esquerda e do
      * visitante à direita na MESMA altura, sem número no meio. A linha do apelido do treinador (logo abaixo do nome) não conta como confronto.
      */
+    /** Apelidos de treinador (Txt.key) dos clubes do cadastro do slot em leitura; ResultsIngest preenche antes de ler a tela. */
+    @Volatile var nickHint: Set<String> = emptySet()
+
     fun pendingPairs(o: OcrResult, played: List<Game>): List<Pair<String, String>> {
         val scoreYs = o.lines.filter { it.xc in 0.30f..0.70f && RX_SCORE.find(it.text.trim()) != null }.map { it.yc }
         // tela de cartões da copa (placar com os nomes embaixo, "VS" nos jogos a definir): não é lista de confrontos
@@ -113,7 +116,24 @@ object LeagueResults {
             if (scoreYs.any { abs(it - l.yc) <= 0.03f }) return@mapNotNull null
             P(l.yc, l.text.trim(), r.text.trim())
         }
-        val rows = pairs.filter { p -> pairs.none { q -> p.yc - q.yc in 0.01f..0.045f } }
+        // OCR que perdeu o NOME de um lado (nome longo sobre o brasão, ex. "EC Cruzeiro Belo Horizonte") e leu só o apelido do treinador logo abaixo: o apelido CONHECIDO
+        // (cadastro do slot) fica ~0,04 abaixo do nome do outro lado e nunca pareava (±0,02). Só vale com apelido conhecido, sem par e ABAIXO do outro nome (≤0,055).
+        val usedL = pairs.map { it.h }.toSet(); val usedR = pairs.map { it.a }.toSet()
+        val hint = nickHint
+        val extra = ArrayList<P>()
+        if (hint.isNotEmpty()) {
+            val fl = left.filter { it.text.trim() !in usedL }; val fr = right.filter { it.text.trim() !in usedR }
+            for (l in fl) if (Txt.key(l.text) in hint) {
+                val r = fr.filter { it.yc < l.yc && l.yc - it.yc <= 0.055f && Txt.key(it.text) !in hint }.minByOrNull { l.yc - it.yc } ?: continue
+                if (scoreYs.none { abs(it - r.yc) <= 0.03f }) extra.add(P(r.yc, l.text.trim(), r.text.trim()))
+            }
+            for (r in fr) if (Txt.key(r.text) in hint) {
+                val l = fl.filter { it.yc < r.yc && r.yc - it.yc <= 0.055f && Txt.key(it.text) !in hint }.minByOrNull { r.yc - it.yc } ?: continue
+                if (scoreYs.none { abs(it - l.yc) <= 0.03f }) extra.add(P(l.yc, l.text.trim(), r.text.trim()))
+            }
+        }
+        val all = pairs + extra
+        val rows = all.filter { p -> all.none { q -> p.yc - q.yc in 0.01f..0.045f } }
         return rows.map { Pair(it.h, it.a) }.filter { (h, a) -> !same(h, a) && played.none { g -> same(g.home, h) && same(g.away, a) } }
             .distinctBy { Txt.key(it.first) + "|" + Txt.key(it.second) }
     }

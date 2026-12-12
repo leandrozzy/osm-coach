@@ -41,6 +41,7 @@ object ResultsIngest {
             }
             if (!isBattleSlot) {
                 // lista com cabeçalho de copa ("Oitavos-de-final"…) é a MESMA lista da liga: lê primeiro por ela (o leitor de cartões olharia a linha de baixo)
+                LeagueResults.nickHint = runCatching { nickList(registry(repo, slot, f)).map { it.first }.toSet() }.getOrDefault(emptySet())
                 val secs = LeagueResults.sections(ocr)
                 val cup = if (secs.any { it.stage != null }) null else LeagueResults.parseCup(ocr)
                 if (cup != null) cupStore(repo, slot, f, cup, now)
