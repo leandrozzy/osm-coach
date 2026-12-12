@@ -44,3 +44,12 @@ class Round54Test {
         assertEquals("br", SlotRules.leagueIso("Copa X", "WGGWYBWGG", listOf("a", "b", "c"), nat, iso))
     }
 }
+
+class Round54bTest {
+    @Test fun clubNameInsideBubbleMessageIsNotBubbleText() {
+        Overlay.remember("● Jornada 30: 9 de 10 jogos — role mais: faltam Flamengo, EC Cruzeiro Belo Horizonte")
+        assertFalse(Overlay.own("EC Cruzeiro Belo Horizonte"))
+        assertFalse(Overlay.own("Flamengo"))
+        assertTrue(Overlay.own("Jornada 30: 9 de 10 jogos — role mais: faltam Flamengo, EC Cruzeiro Belo Horizonte"))
+    }
+}
