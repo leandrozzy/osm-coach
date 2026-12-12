@@ -669,6 +669,12 @@ class Repo(private val ctx: Context) {
         if (oldRound != null && newRound != null && oldRound != newRound && !ex.fields.containsKey(K.RIVAL_SECRET)) {
             dao.deleteField(slot, K.RIVAL_SECRET)
         }
+        // Cadeado no círculo do rival (treino secreto): força e bônus dele ficam ESCONDIDOS; número guardado de leitura anterior (ex.: 74) não vale mais
+        if (ex.fields[K.RIVAL_SECRET]?.value == "Sim" && !ex.fields.containsKey(K.RIVAL_STRENGTH)) {
+            val had = dao.fieldsOf(slot).any { it.fkey == K.RIVAL_STRENGTH }
+            dao.deleteField(slot, K.RIVAL_STRENGTH); dao.deleteField(slot, K.RIVAL_LOGIN_BONUS)
+            if (had) Diag.log("S$slot: cadeado no círculo do rival (treino secreto): força guardada do rival descartada (escondida no OSM)")
+        }
         val newRival = ex.fields[K.RIVAL_TEAM]
         // 0,7 = mesma confiança com que o nome novo entra (leitura pela IA): rival trocado sempre limpa o anterior
         if (newRival != null && newRival.conf >= 0.7) {
@@ -2662,7 +2668,10 @@ class Repo(private val ctx: Context) {
             // Na 1ª passada só sai quem estava À VENDA, tem nome de lixo ou foi lido ≤3 vezes (fantasma).
             val gone = notSeen.filter { p ->
                 val n = missNew.optInt(p.nameKey, 0)
-                n >= 2 || (n >= 1 && (p.forSale == true || reads0.optInt(p.nameKey, 0) <= 3))
+                // 1ª passada só tira quem estava à venda, tem nome de lixo ou é fantasma PROVÁVEL (lido poucas vezes E há na passada outro jogador com nome parecido,
+                // mesma posição). "lgor Jesus" (Igor, I lido como l) tinha 2 leituras e saía na 1ª passada só por não aparecer: o atacante real sumia do elenco.
+                val twin = seenNow.any { o -> o.nameKey != p.nameKey && o.cat == p.cat && Txt.sim(o.nameKey, p.nameKey) >= 0.5 }
+                n >= 2 || (n >= 1 && (p.forSale == true || looksGarbled(p.name) || (reads0.optInt(p.nameKey, 0) <= 3 && twin)))
             }
             if (gone.isEmpty() || gone.size > 20) return 0
             val ledger = Ledger.parse(dao.plan(slot, "ledger")?.json)

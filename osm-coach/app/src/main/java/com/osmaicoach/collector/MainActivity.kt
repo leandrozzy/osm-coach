@@ -2228,7 +2228,7 @@ internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int)
                     Text(t.title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(t.sub, fontSize = 13.sp, color = C.MUTED, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     data.slots.firstOrNull { it.slot == t.slot }?.let { sm ->
-                        Text(listOfNotNull(sm.title.takeIf { sm.known }, sm.rival?.let { "vs $it" }, sm.competition).joinToString(" • "), fontSize = 12.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(sm.title.takeIf { sm.known }, sm.rival?.let { "vs $it" + (sm.rivalNick?.let { n -> " (👤 $n)" } ?: "") }, sm.competition).joinToString(" • "), fontSize = 12.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -3156,6 +3156,8 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                 }
                 if (idle == null) Text("vs " + (known(data.fields, K.RIVAL_TEAM) ?: "adversário não lido") + (known(data.fields, K.ROUND)?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }?.let { " • rodada $it" } ?: ""),
                     color = C.TEXT, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // treinador adversário (só rival humano com apelido lido): aparece no cabeçalho de TODAS as abas do slot
+                if (idle == null) rivalNickOf(data.fields)?.let { Text("👤 $it", color = C.MUTED, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             if (idle == null) data.completeness?.let { c ->
                 Column(Modifier.padding(end = 8.dp), horizontalAlignment = Alignment.End) {
@@ -4078,6 +4080,7 @@ internal fun RulesProgressCard(slot: Int) {
     if (checks.isNullOrEmpty()) return
     val ok = checks.count { it.st == SlotRules.St.OK }
     val bad = checks.count { it.st == SlotRules.St.BAD }
+    val warn = checks.count { it.st == SlotRules.St.WARN }
     val frac = ok.toFloat() / checks.size
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(24.dp))
         .background(Brush.verticalGradient(listOf((if (bad == 0) C.OK else C.GOLD).copy(alpha = 0.16f), DS.SURFACE)))
@@ -4087,7 +4090,7 @@ internal fun RulesProgressCard(slot: Int) {
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("Regras da liga", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                Text(if (bad == 0) "Tudo em dia" else "$bad para cumprir", color = if (bad == 0) C.OK else C.GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (bad == 0 && warn == 0) "Tudo em dia" else if (bad == 0) "$warn em atenção (nada vencido)" else "$bad para cumprir", color = if (bad == 0 && warn == 0) C.OK else C.GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             Text("$ok/${checks.size}", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = if (bad == 0) C.OK else C.GOLD)
         }
@@ -4095,9 +4098,9 @@ internal fun RulesProgressCard(slot: Int) {
             Box(Modifier.fillMaxWidth(frac.coerceIn(0.02f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(if (bad == 0) C.OK else C.GOLD))
         }
         for (c in checks) {
-            val col = when (c.st) { SlotRules.St.OK -> C.OK; SlotRules.St.BAD -> C.BAD; SlotRules.St.UNKNOWN -> C.MUTED }
+            val col = when (c.st) { SlotRules.St.OK -> C.OK; SlotRules.St.WARN -> C.GOLD; SlotRules.St.BAD -> C.BAD; SlotRules.St.UNKNOWN -> C.MUTED }
             Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.04f)).padding(12.dp)) {
-                Text((when (c.st) { SlotRules.St.OK -> "✅ "; SlotRules.St.BAD -> "❌ "; SlotRules.St.UNKNOWN -> "❔ " }) + c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (c.st == SlotRules.St.BAD) C.BAD else Color.White)
+                Text((when (c.st) { SlotRules.St.OK -> "✅ "; SlotRules.St.WARN -> "⚠️ "; SlotRules.St.BAD -> "❌ "; SlotRules.St.UNKNOWN -> "❔ " }) + c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (c.st == SlotRules.St.BAD) C.BAD else Color.White)
                 c.detail?.split("\n")?.forEach { d ->
                     Text(d, fontSize = 12.5.sp, color = when { d.startsWith("✅") -> C.OK; d.startsWith("❌") || d.startsWith("👉") -> C.GOLD; else -> col }, modifier = Modifier.padding(top = 2.dp))
                 }

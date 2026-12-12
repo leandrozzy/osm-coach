@@ -132,19 +132,22 @@ object ResultsIngest {
     }
 
     /** Troca o nome lido pelo nome conhecido; com a lista de clubes completa (≥8), descarta o que não é clube dela (ex.: "Casa", "35/45 PONTOS"). */
-    internal fun clean(g: LeagueResults.Game, canon: List<String>, strict: Boolean = false): LeagueResults.Game? {
+    /** apelido do treinador (chave) → nome do clube, só dos que o cadastro conhece. */
+    internal fun nickList(reg: List<Clubs.Club>): List<Pair<String, String>> = reg.filter { (it.nick ?: "").length >= 5 }.map { Txt.key(it.nick ?: "") to it.name }
+
+    internal fun clean(g: LeagueResults.Game, canon: List<String>, strict: Boolean = false, nicks: List<Pair<String, String>> = emptyList()): LeagueResults.Game? {
         if (LeagueResults.junkName(g.home) || LeagueResults.junkName(g.away)) return null
         if (canon.size < 8 && !strict) return g
-        val h = LeagueResults.knownClub(g.home, canon)
-        val a = LeagueResults.knownClub(g.away, canon)
+        val h = LeagueResults.knownClub(g.home, canon, nicks)
+        val a = LeagueResults.knownClub(g.away, canon, nicks)
         // lista fechada: os dois clubes precisam ser conhecidos; senão basta UM conhecido e o outro com cara de nome (banner "5ANNEsAR" vem sem nenhum conhecido)
         if (strict) { if (h == null || a == null) return null }
         else if ((h == null && a == null) || (h == null && Clubs.junkLike(g.home)) || (a == null && Clubs.junkLike(g.away))) return null
         val hh = h ?: g.home; val aa = a ?: g.away
         return if (hh == aa) null else g.copy(home = hh, away = aa)
     }
-    internal fun cleanPair(p: Pair<String, String>, canon: List<String>, strict: Boolean = false): Pair<String, String>? =
-        clean(LeagueResults.Game(p.first, p.second, 0, 0), canon, strict)?.let { Pair(it.home, it.away) }
+    internal fun cleanPair(p: Pair<String, String>, canon: List<String>, strict: Boolean = false, nicks: List<Pair<String, String>> = emptyList()): Pair<String, String>? =
+        clean(LeagueResults.Game(p.first, p.second, 0, 0), canon, strict, nicks)?.let { Pair(it.home, it.away) }
 
     /** Copa: guardada à parte (chave "copa|…", "jornada" = fase 1..5), nunca misturada com as rodadas da liga. */
     private suspend fun cupStore(repo: Repo, slot: Int, f: Map<String, StoredField>, cup: LeagueResults.CupParsed, now: Long) {
@@ -152,7 +155,8 @@ object ResultsIngest {
         val canon = knownClubs(repo, slot, f)
         var root = plan(repo, slot, "lres2"); var added = 0; var kept = 0
         for ((phase, games) in cup.games.groupBy({ it.first }, { it.second })) {
-            val ok = games.mapNotNull { clean(it, canon, registry(repo, slot, f).let { rg1 -> Clubs.carouselActive(rg1, Clubs.expected(f, rg1)) }) }; kept += ok.size
+            val rgC = registry(repo, slot, f)
+            val ok = games.mapNotNull { clean(it, canon, Clubs.carouselActive(rgC, Clubs.expected(f, rgC)), nickList(rgC)) }; kept += ok.size
             if (ok.isEmpty()) continue
             val (j, n) = LeagueResults.store(root, "copa|$comp", phase, ok, canon, now); root = j; added += n
         }
@@ -199,10 +203,10 @@ object ResultsIngest {
         val regL = registry(repo, slot, f)
         val exp = Clubs.expected(f, regL)
         val closed = Clubs.carouselActive(regL, exp)   // lista oficial do carrossel completa: Resultados só aceita clube dela (liga também)
-        val games00 = if (stage != null || closed || p.round == null) p.games.mapNotNull { clean(it, canon, closed) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
+        val games00 = if (stage != null || closed || p.round == null) p.games.mapNotNull { clean(it, canon, closed, nickList(regL)) } else p.games.filter { !LeagueResults.junkName(it.home) && !LeagueResults.junkName(it.away) }
         if (games00.size < p.games.size) Diag.log("Resultados S$slot: ${p.games.size - games00.size} jogo(s) descartado(s) (nome que não é clube da competição): " + p.games.filter { g -> games00.none { it.home == g.home || LeagueResults.sameClub(it.home, g.home) } }.joinToString { "${it.home} × ${it.away}" })
         val games0 = games00
-        val pend = p.pending.mapNotNull { cleanPair(it, canon, closed) }
+        val pend = p.pending.mapNotNull { cleanPair(it, canon, closed, nickList(regL)) }
         if (pend.size < p.pending.size) Diag.log("Resultados S$slot: ${p.pending.size - pend.size} confronto(s) a jogar descartado(s) (não são clubes da competição)")
         // página SEM cabeçalho (rolada): a seção é a do contexto; mas se o que ela mostra já está gravado em OUTRA seção, é dessa (liga x copa nunca se misturam)
         if (p.round == null && p.stage == null && (games0.isNotEmpty() || pend.isNotEmpty())) {

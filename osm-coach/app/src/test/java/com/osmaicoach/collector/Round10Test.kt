@@ -45,7 +45,7 @@ class Round10Test {
         val ps = listOf(pl("Alfa", 95), pl("Beta", 70)) + (1..20).map { pl("X$it", 60) }
         val c = SlotRules.checks(r, ps, 5, 22, 0L, 1L * 3_600_000L).associateBy { it.text }
         assertEquals(SlotRules.St.OK, c.getValue("Comprar: até over 80").st)
-        assertEquals(SlotRules.St.BAD, c.getValue("Treino: até over 95").st)           // Alfa no limite
+        assertEquals(SlotRules.St.WARN, c.getValue("Treino: até over 95").st)          // Alfa no limite, ninguém passou: atenção (amarelo)
         assertTrue(c.getValue("Treino: até over 95").detail!!.contains("Alfa"))
         assertEquals(SlotRules.St.OK, c.getValue("Elenco: até 30 jogadores").st)
         assertEquals(SlotRules.St.OK, c.getValue("Entrar na liga a cada 3 dias").st)

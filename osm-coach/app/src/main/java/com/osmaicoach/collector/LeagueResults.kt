@@ -416,7 +416,22 @@ object LeagueResults {
     }
 
     /** Nome do clube conhecido (Classificação do início da temporada, meu time, rivais do calendário): os clubes não mudam durante a temporada. */
-    fun knownClub(n: String, canon: List<String>): String? = canon.firstOrNull { same(it, n) }
+    fun knownClub(n: String, canon: List<String>, nicks: List<Pair<String, String>> = emptyList()): String? {
+        canon.firstOrNull { same(it, n) }?.let { return it }
+        // o OCR da lista às vezes só traz o apelido do treinador (nome do clube comprido/coberto): o apelido É do clube do cadastro
+        val k = Txt.key(n)
+        if (k.length >= 5) {
+            val byNick = nicks.filter { (nk, _) -> nk.length >= 5 && (nk == k || (nk.length >= 7 && Txt.sim(nk, k) >= 0.88)) }.map { it.second }.distinct()
+            if (byNick.size == 1) return canon.firstOrNull { it == byNick[0] } ?: byNick[0]
+        }
+        // um caractere trocado pelo OCR ("1LFC", "5G Sonnenhof", "5C Fortuna"): só vale se UM clube conhecido é claramente o mais parecido
+        if (k.length >= 8) {
+            fun suf(s: String) = CrestAdmin.look(s).takeLastWhile { it == 'i' }.length
+            val sc = canon.filter { suf(it) == suf(n) }.map { it to Txt.sim(Txt.key(it), k) }.sortedByDescending { it.second }
+            if (sc.isNotEmpty() && sc[0].second >= 0.88 && (sc.size == 1 || sc[0].second - sc[1].second >= 0.06)) return sc[0].first
+        }
+        return null
+    }
 
     private const val INDEP_MS = 600_000L
 

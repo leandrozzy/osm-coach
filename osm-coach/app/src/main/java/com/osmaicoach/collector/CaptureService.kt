@@ -279,7 +279,7 @@ class CaptureService : AccessibilityService() {
             comp?.takeIf { FieldMerge.known(it) }?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 13f, true)) }
             if (checks.isEmpty()) lv.addView(tv("O app não reconheceu regras com número neste texto.", 0xFFC3D3EE.toInt(), 12.5f))
             for (c in checks) {
-                val (mark, col) = when (c.st) { SlotRules.St.OK -> "✅" to 0xFF22C55E.toInt(); SlotRules.St.BAD -> "❌" to 0xFFFF5252.toInt(); SlotRules.St.UNKNOWN -> "❔" to 0xFFC3D3EE.toInt() }
+                val (mark, col) = when (c.st) { SlotRules.St.OK -> "✅" to 0xFF22C55E.toInt(); SlotRules.St.WARN -> "⚠️" to 0xFFF5B942.toInt(); SlotRules.St.BAD -> "❌" to 0xFFFF5252.toInt(); SlotRules.St.UNKNOWN -> "❔" to 0xFFC3D3EE.toInt() }
                 lv.addView(tv("$mark ${c.text}", if (c.st == SlotRules.St.BAD) 0xFFFF5252.toInt() else android.graphics.Color.WHITE, 15f, true))
                 c.detail?.split("\n")?.forEach { d ->
                     val dc = when { d.startsWith("✅") -> 0xFF22C55E.toInt(); d.startsWith("❌") || d.startsWith("👉") -> 0xFFF5B942.toInt(); else -> col }
