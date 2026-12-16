@@ -933,6 +933,24 @@ object Parsers {
     /** "( 27. Luis Henrique" (a bola do gol lida como parêntese) → "Luis Henrique". */
     private fun cleanEventName(raw: String): String = raw.trim().replace(Regex("^[^\\p{L}\\d]+"), "").replace(RX_SHIRT, "").trim()
 
+    /**
+     * O OCR do aparelho lê o minuto dos lances sem o apóstrofo ("29", "54" em vez de "29'"; diagnóstico 15/12: gols sem minuto e
+     * lances perdidos). Dentro da faixa dos eventos (entre "Primeira parte" e "Homem do jogo"/"Estatísticas"), número puro no centro
+     * da tela vira minuto. Página de notas e tela sem faixa de eventos não mudam (nota 4–9 não vira minuto: 01/12).
+     */
+    internal fun looseMinutes(o: OcrResult): OcrResult {
+        val parts = o.lines.filter { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" }
+        if (parts.isEmpty() || notesPage(o)) return o
+        val hasTop = o.lines.any { it.yc < 0.2f && it.xc in 0.4f..0.6f && Txt.norm(it.text).startsWith("jornada") }
+        val start = if (hasTop) parts.minOf { it.yc } else 0.06f
+        val end = o.lines.filter { val n = Txt.norm(it.text); n == "homem do jogo" || n == "estatisticas do jogo" || n == "zonas de acao" || n == "notas" }.minOfOrNull { it.yc } ?: 1.01f
+        val rx = Regex("^\\d{1,3}$")
+        return o.copy(lines = o.lines.map { ln ->
+            val t = ln.text.trim()
+            if (ln.xc in 0.42f..0.58f && ln.yc > start && ln.yc < end && rx.matches(t) && t.toInt() in 1..130) ln.copy(text = "$t'") else ln
+        })
+    }
+
     fun matchResult(o: OcrResult, img: PixelProbe.Img? = null): Extraction {
         var round: Int? = null
         for (ln in o.lines) {
@@ -1017,13 +1035,14 @@ object Parsers {
 
         // Eventos (minuto no centro; jogador e descrição do lado do time). O OSM corta o texto ("Assistênci…", "Cu…"):
         // gol = linha com "Assistência"; substituição = duas linhas com camisa (1ª entra, 2ª sai); o resto fica como lance.
+        val oe = looseMinutes(o)
         val events = ArrayList<String>()
-        for (mn in o.lines) {
+        for (mn in oe.lines) {
             val mm = RX_MINUTE.find(mn.text.trim()) ?: continue
             if (mn.xc !in 0.42f..0.58f) continue
             // só as linhas MAIS PERTO deste minuto que de outro (evento vizinho não entra) e do mesmo lado da mais próxima
-            val others = o.lines.filter { it !== mn && it.xc in 0.42f..0.58f && RX_MINUTE.find(it.text.trim()) != null }
-            val cand = o.lines.filter { it !== mn && abs(it.yc - mn.yc) <= 0.045f && it.xc !in 0.42f..0.58f && Txt.letters(it.text) >= 2 &&
+            val others = oe.lines.filter { it !== mn && it.xc in 0.42f..0.58f && RX_MINUTE.find(it.text.trim()) != null }
+            val cand = oe.lines.filter { it !== mn && abs(it.yc - mn.yc) <= 0.045f && it.xc !in 0.42f..0.58f && Txt.letters(it.text) >= 2 &&
                 others.none { m -> abs(it.yc - m.yc) < abs(it.yc - mn.yc) } }
             val near = cand.minByOrNull { abs(it.yc - mn.yc) }
             if (near == null) { runCatching { Diag.log("Resultado: minuto ${mm.groupValues[1]}' sem texto do lance ao lado (nada lido dentro de 0,045 de altura)") }; continue }
@@ -1033,9 +1052,12 @@ object Parsers {
             val l1 = band[0].text.trim()
             val l2 = band.getOrNull(1)?.text?.trim()
             val p1 = cleanEventName(l1)
+            val nameHidden = Txt.norm(l1).startsWith("assist")
             val icon = img?.let { PixelProbe.eventIcon(it, band[0].xc < 0.5f, mn.yc) }
             val injuryText = Txt.norm(l2 ?: "").let { it.startsWith("rotura") || it.startsWith("estiramento") || it.startsWith("lesao") || it.startsWith("entorse") || it.startsWith("fratura") || it.startsWith("contusao") }
             val desc = when {
+                // o nome do autor ficou sob o cabeçalho da lista (só a linha "Assistência…" apareceu): é gol, sem autor lido nesta página
+                nameHidden -> "gol (autor não lido)"
                 icon == "lesao" || (icon == null && injuryText) -> "lesão de $p1" + (l2?.let { " (${it.trim('.', '…')})" } ?: "")
                 icon == "amarelo" -> "cartão amarelo de $p1"
                 icon == "vermelho" -> "cartão vermelho de $p1"
@@ -1058,20 +1080,20 @@ object Parsers {
         // Rede de segurança pelo ÍCONE: bola de gol sem evento de texto na mesma linha (o OCR perdeu o nome/linha do jogador): registra o gol sem autor,
         // com o minuto da linha. Só dentro da faixa dos eventos (entre "Primeira parte" e "Homem do jogo"/"Estatísticas").
         // só quando há faixa de eventos (Primeira/Segunda parte ou minutos): a lista de NOTAS também tem nomes e números (diagnóstico 01/12: nota 8 virou "8' gol de Cresswell")
-        val hasEventZone = o.lines.any { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" } || events.isNotEmpty()
+        val hasEventZone = oe.lines.any { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" } || events.isNotEmpty()
         if (img != null && hasEventZone && !notesPage(o)) {
-            val partLines = o.lines.filter { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" }
+            val partLines = oe.lines.filter { val n = Txt.norm(it.text); n == "primeira parte" || n == "segunda parte" }
             val top = partLines.minOfOrNull { it.yc } ?: 0.12f
-            val bottom = o.lines.filter { val n = Txt.norm(it.text); n == "homem do jogo" || n == "estatisticas do jogo" || n == "zonas de acao" || n == "notas" }.minOfOrNull { it.yc } ?: 0.97f
+            val bottom = oe.lines.filter { val n = Txt.norm(it.text); n == "homem do jogo" || n == "estatisticas do jogo" || n == "zonas de acao" || n == "notas" }.minOfOrNull { it.yc } ?: 0.97f
             for (left in listOf(true, false)) {
                 val sideTxt = if (left) "casa" else "visitante"
                 val rows = PixelProbe.ballRows(img, left, top, bottom)
                 for (by in rows) {
                     // o minuto ("37'") nem sempre é lido: a linha "N. Nome" ao lado da bola dá o autor (diagnóstico 01/12: só "gol (autor não lido)")
-                    val nameLn = o.lines.filter { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - by) }
+                    val nameLn = oe.lines.filter { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - by) }
                     if (nameLn != null) {
                         val who = cleanEventName(nameLn.text)
-                        val mnl = o.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && RX_MINUTE.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
+                        val mnl = oe.lines.filter { it.xc in 0.42f..0.58f && abs(it.yc - nameLn.yc) <= 0.06f && RX_MINUTE.containsMatchIn(it.text.trim()) }.minByOrNull { abs(it.yc - nameLn.yc) }
                         val min0 = mnl?.let { Regex("\\d{1,3}").find(it.text)?.value } ?: "?"
                         val dup = events.any { it.contains("($sideTxt) gol de ") && it.startsWith("$min0' ") && Txt.sim(Txt.key(it.substringAfter(") gol de ").substringBefore(" (")), Txt.key(who)) >= 0.7 }
                         if (!dup && who.length >= 3) {
@@ -1080,7 +1102,7 @@ object Parsers {
                         }
                         continue
                     }
-                    val mn = o.lines.filter { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f }.minByOrNull { abs(it.yc - by) }
+                    val mn = oe.lines.filter { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f }.minByOrNull { abs(it.yc - by) }
                     if (mn == null) continue
                     val min = RX_MINUTE.find(mn.text.trim())!!.groupValues[1]
                     // o texto do lance já trouxe o autor, só faltou o ícone na leitura dele (diagnóstico 25/11: "lance de Lucas Barbosa" + "gol (autor não lido)" no mesmo minuto): é UM gol
@@ -1089,7 +1111,7 @@ object Parsers {
                     if (events.none { it.startsWith("$min' ($sideTxt) gol") }) events.add("$min' ($sideTxt) gol (autor não lido)")
                 }
                 // bola sem minuto lido (o OCR perdeu a linha do minuto): conta o gol do lado sem minuto, se ainda não há gol de texto suficiente
-                val noMin = rows.count { by -> o.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } && o.lines.none { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) } }
+                val noMin = rows.count { by -> oe.lines.none { RX_MINUTE.containsMatchIn(it.text.trim()) && it.xc in 0.42f..0.58f && abs(it.yc - by) <= 0.05f } && oe.lines.none { (if (left) it.xc < 0.25f else it.xc > 0.75f) && abs(it.yc - by) <= 0.06f && RX_EV_NAME.containsMatchIn(it.text.trim()) } }
                 if (noMin > 0 && partLines.isNotEmpty()) {
                     val have = events.count { it.contains("($sideTxt) gol") }
                     if (have < rows.size) repeat(minOf(noMin, rows.size - have)) { events.add("?' ($sideTxt) gol (autor não lido)") }

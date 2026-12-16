@@ -2076,10 +2076,25 @@ class Repo(private val ctx: Context) {
             }
             evs = kept
         }
+        // lixo já gravado: "gol de Assistência…" (a linha de assistência lida como nome) e gol sem minuto ("?'") cujo autor já veio com minuto
+        run {
+            val newGoals = rep.events.mapNotNull { Regex("^(\\d+)' \\((casa|visitante)\\) gol de (.+?)(?: \\(|$)").find(it)?.let { m -> Triple(m.groupValues[1], m.groupValues[2], m.groupValues[3]) } }
+            val kept = org.json.JSONArray()
+            for (i in 0 until evs.length()) {
+                val e = evs.optString(i)
+                val m = Regex("^(\\S+)' \\((casa|visitante)\\) gol de (.+?)(?: \\(|$)").find(e)
+                val garbage = m != null && (Txt.norm(m.groupValues[3]).startsWith("assist") ||
+                    (m.groupValues[1] == "?" && newGoals.any { it.second == m.groupValues[2] && Txt.sim(Txt.key(it.third), Txt.key(m.groupValues[3])) >= 0.7 }))
+                if (garbage) changed++ else kept.put(e)
+            }
+            evs = kept
+        }
         val seen = HashSet<String>()
         for (i in 0 until evs.length()) seen.add(Txt.key(evs.optString(i)))
+        // "gol (autor não lido)" não entra se o mesmo minuto/lado já tem gol com autor
+        val haveAuthor = { pre: String -> (0 until evs.length()).any { evs.optString(it).startsWith(pre + "gol de ") } }
         // o OCR lê o mesmo lance com grafias diferentes ("MCNeil"/"McNeil"): compara sem caixa/acento, senão o gol vira dois
-        for (e in rep.events) if (seen.add(Txt.key(e))) {
+        for (e in rep.events) if (!(e.contains(" gol (autor não lido)") && !e.startsWith("?'") && haveAuthor(e.substringBefore("gol (autor"))) && seen.add(Txt.key(e))) {
             evs.put(e)
             changed++
         }

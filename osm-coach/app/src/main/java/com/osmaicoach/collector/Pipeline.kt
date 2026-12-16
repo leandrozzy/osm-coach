@@ -653,13 +653,13 @@ class FramePipeline private constructor(private val ctx: Context) {
                         .distinctBy { Txt.key(it) }.size
                     val goalsScore = j.optInt("sh") + j.optInt("sa")
                     val lacks = buildList {
-                        if (st < 7) add("estatísticas (até Zonas de ação)"); if (rt == 0) add("notas dos jogadores")
+                        if ((j.optJSONArray("zones")?.length() ?: 0) < 3) add("estatísticas (até Zonas de ação)"); if (rt == 0) add("notas dos jogadores")
                         if (goalsRead < goalsScore) {
                             add("gols (li $goalsRead de $goalsScore: role a lista de eventos devagar até cada gol aparecer inteiro, sem botões do app por cima)")
                             Diag.log("S$slot J$rd: placar ${j.optInt("sh")}-${j.optInt("sa")} mas só $goalsRead gol(s) lido(s); eventos: " + (0 until (evArr?.length() ?: 0)).joinToString(" | ") { evArr!!.optString(it) })
                         }
                     }
-                    (if (complete) "✅" else "⚠") + " S$slot: Resultado da J$rd: ${j.optInt("sh")}-${j.optInt("sa")} • $ev eventos • $st estatísticas • $rt notas." +
+                    (if (complete && lacks.isEmpty()) "✅" else "⚠") + " S$slot: Resultado da J$rd: ${j.optInt("sh")}-${j.optInt("sa")} • $ev eventos • $st estatísticas • $rt notas." +
                         (if (lacks.isEmpty()) (if (complete) " Completo: o aprendizado foi atualizado." else tail) else " Falta: " + lacks.joinToString(", ") + ".")
                 }
             }
