@@ -586,7 +586,8 @@ class FramePipeline private constructor(private val ctx: Context) {
                 val n = repo.reconcileSlot(pd.slot, pd.startAt)
                 if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
             }
-            summary(pd, true)?.let { Diag.log("Resumo da tela → $it"); note(slot, it, System.currentTimeMillis()) }
+            // o resumo (quantos lidos) fica no selo do anel por 25 s: o aviso de cima some em 10 s e o usuário não via QUANTOS foram lidos
+            summary(pd, true)?.let { Diag.log("Resumo da tela → $it"); Diag.setReadMsg(2, type.name, it); note(slot, it, System.currentTimeMillis()) }
         }
     }
 
@@ -605,7 +606,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                     val n = repo.reconcileSlot(pd.slot, pd.startAt)   // continua exigindo 14+ jogadores e os 4 setores
                     if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
                 }
-                summary(pd, proven)?.let { note(pd.slot, it, System.currentTimeMillis()) }
+                summary(pd, proven)?.let { Diag.log("Resumo da tela → $it"); Diag.setReadMsg(if (proven) 2 else 3, pd.type.name, it); note(pd.slot, it, System.currentTimeMillis()) }
             }
         }
         val m = Diag.readMsg
@@ -686,7 +687,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         val atEnd = pd.type == ScreenType.SQUAD && pd.lastHadGk && pd.moved && pd.seen.size >= 18 && pd.cats.containsAll(listOf("GOL", "DEF", "MEI", "ATA"))
         val txt = summary(pd, atEnd)
         Diag.setRead(if (atEnd) 2 else 3, pd.type.name)
-        if (txt != null) { Diag.log("Resumo da tela → $txt"); note(pd.slot, txt, System.currentTimeMillis()) }
+        if (txt != null) { Diag.log("Resumo da tela → $txt"); Diag.setReadMsg(if (atEnd) 2 else 3, pd.type.name, txt); note(pd.slot, txt, System.currentTimeMillis()) }
     }
 
     private fun reportLine(slot: Int, f: Map<String, StoredField>): String {

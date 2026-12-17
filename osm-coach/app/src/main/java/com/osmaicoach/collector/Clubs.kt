@@ -54,6 +54,11 @@ object Clubs {
 
     fun find(l: List<Club>, name: String): Club? =
         l.firstOrNull { c -> same(c.name, name) || c.aliases.any { same(it, name) } }
+            ?: stripStray(name)?.let { sn -> l.firstOrNull { c -> same(c.name, sn) || c.aliases.any { same(it, sn) } } }
+
+    /** Letra solta colada na frente do nome ("D Europa", "DEuropa": o OCR lê o ícone/brasão ao lado como letra): vale só para achar um clube JÁ conhecido. */
+    internal fun stripStray(n: String): String? =
+        Regex("^[A-Za-z]\\s?(?=[A-ZÀ-Ý][a-zà-ÿ]{2,})").find(n.trim())?.let { n.trim().substring(it.value.length).takeIf { r -> r.length >= 4 } }
 
     /**
      * Nome com que um clube lido entra na Base Mundial: lixo nunca; cadastro com 8+ clubes confirmados = a grafia do cadastro (acaba "Eurapa Point"/"Europa Point"

@@ -237,6 +237,7 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
     if (kind == "tactic" || kind == "tactic_ai") MetaRefresh.refreshIfStale(app)
     EventsRefresh.ifStale(app)
     AppScope.scope.launch(Dispatchers.IO) {
+        var aiFail: String? = null
         val r = try {
             when (kind) {
                 "tactic" -> {
@@ -249,8 +250,9 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
                     val local = Director.generateTacticLocal(Repo(app), slot)
                     if (local.ok && AiClient.hasAnyKey(app)) {
                         AiStatus.set("Consultando a IA para revisar a tática…")
-                        val ai = runCatching { Director.refineTactic(app, Repo(app), slot) }.getOrNull()
+                        val ai = runCatching { Director.refineTactic(app, Repo(app), slot) }.onFailure { aiFail = "erro ao consultar a IA (${it.javaClass.simpleName})" }.getOrNull()
                         AiStatus.set("")
+                        if (ai != null && !ai.ok) aiFail = ai.error ?: "a IA não respondeu"
                         if (ai != null && ai.ok) ai else local
                     } else local
                     }
@@ -269,8 +271,17 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
             val now = System.currentTimeMillis()
             repo.dao.putPlan(PlanEntity(slot, "autogen", JSONObject().put("sig", TacticDecision.sigOf(f)).put("at", now)
                 .apply { old?.optLong("chk", 0L)?.takeIf { it > 0L }?.let { put("chk", it) } }.toString(), now))
-            val by = r.json?.let { runCatching { JSONObject(it).optString("aiBy") }.getOrNull() }?.takeIf { it.isNotBlank() }
-            GenState.markDone(slot, if (by != null) "✅ Nova tática gerada e revisada pela IA ($by)." else "✅ Nova tática gerada pela simulação (a IA não foi usada).")
+            // a IA fica em `ai` {used, by, problem} do plano (o "aiBy" é do registro do jogo, não do plano: antes o aviso dizia SEMPRE "a IA não foi usada")
+            val ai = r.json?.let { runCatching { JSONObject(it).optJSONObject("ai") }.getOrNull() }
+            val by = ai?.takeIf { it.optBoolean("used") }?.optString("by")?.takeIf { it.isNotBlank() } ?: if (ai?.optBoolean("used") == true) "IA" else null
+            val why = when {
+                by != null -> null
+                !AiClient.hasAnyKey(app) -> "sem chave de IA configurada em Ajustes"
+                aiFail != null -> aiFail
+                ai?.optString("problem").orEmpty().isNotBlank() -> ai!!.optString("problem")
+                else -> "a IA respondeu, mas nenhuma opção dela passou nas regras do OSM"
+            }
+            GenState.markDone(slot, if (by != null) "✅ Nova tática gerada e revisada pela IA ($by)." else "✅ Nova tática gerada pela simulação — IA não usada: ${why!!.take(140)}.")
         }
         GenState.finish(kind, slot, r.ok, r.error)
     }

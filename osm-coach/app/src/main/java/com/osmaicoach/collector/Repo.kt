@@ -54,6 +54,12 @@ class Repo(private val ctx: Context) {
                 2 -> { dao.putField(FieldEntity(slot, k, r.value, maxOf(r.conf, o.conf), now, source)); changed++; continue }   // o guardado estava sujo
             }
             if (k in CHECKED && o != null && old[k]?.source != "manual") noteConflict(slot, k, o, r.value, now)
+            // árbitro e treino secreto não mudam DENTRO do mesmo jogo: valor diferente do guardado há <6 h só vale se a MESMA leitura nova se repetir noutro quadro
+            // (o log do aparelho mostrou "Árbitro: Muito rigoroso → Normal" e, 2 s depois, "Normal → Muito rigoroso": quadro de transição lido como se o OSM tivesse mudado)
+            if ((k == K.REFEREE || k == K.RIVAL_SECRET) && o != null && FieldMerge.known(o.value) && old[k]?.source != "manual") {
+                if (Txt.key(o.value) == Txt.key(r.value)) clearPendingField(slot, k, now)
+                else if (now - o.updatedAt < 6L * 3600_000L && !confirmPendingField(slot, k, r.value, now)) continue
+            }
             val n = FieldMerge.merge(k, o, r, now) ?: continue
             // mesma leitura repetida: só renova a data de leitura (mantém a origem e não conta como mudança)
             if (o != null && o.value == n.value && n.conf == o.conf) {
@@ -65,6 +71,26 @@ class Repo(private val ctx: Context) {
             changed++
         }
         return changed
+    }
+
+    /** Leitura diferente do guardado, vista pela 1ª vez: fica pendente (plano `fpend`); vale quando a MESMA leitura aparece de novo em outro quadro (≥2,5 s depois, até 2 min). */
+    private suspend fun confirmPendingField(slot: Int, k: String, value: String, now: Long): Boolean {
+        val j = planJson(slot, "fpend")
+        val p = j.optJSONObject(k)
+        if (p != null && Txt.key(p.optString("v")) == Txt.key(value) && now - p.optLong("at") in 2_500L..120_000L) {
+            j.remove(k); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now))
+            return true
+        }
+        if (p == null || Txt.key(p.optString("v")) != Txt.key(value) || now - p.optLong("at") > 120_000L) {
+            j.put(k, org.json.JSONObject().put("v", value).put("at", now)); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now))
+            Diag.log("S$slot: ${if (k == K.REFEREE) "árbitro" else "treino secreto do rival"} lido '${value}' difere do guardado: espero a 2ª leitura antes de dizer que mudou")
+        }
+        return false
+    }
+
+    private suspend fun clearPendingField(slot: Int, k: String, now: Long) {
+        val j = planJson(slot, "fpend")
+        if (j.has(k)) { j.remove(k); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now)) }
     }
 
     /** Números que decidem a tática: duas leituras recentes muito diferentes viram aviso para conferir. */
@@ -225,6 +251,22 @@ class Repo(private val ctx: Context) {
     }
 
     /** Aplica uma extração. Só escreve no slot atribuído; sem slot confiável, nada é gravado. */
+    /**
+     * Time guardado CURTO demais: o plantel do rival "Europa" já foi tomado como meu "Europa Point" (16/12). Se o título da Central (nome inteiro) começa com o time
+     * guardado e é maior, o time volta a ser o do título. Nunca mexe em nome digitado à mão nem em título de Batalha ("A vs B").
+     */
+    private suspend fun healShortTeam(slot: Int, now: Long) {
+        val fs = dao.fieldsOf(slot)
+        val tm = fs.firstOrNull { it.fkey == K.TEAM } ?: return
+        val hub = fs.firstOrNull { it.fkey == K.HUB_TITLE }?.fvalue ?: return
+        if (tm.source == "manual" || Txt.norm(hub).contains(" vs ")) return
+        val a = Txt.key(tm.fvalue); val b = Txt.key(hub)
+        if (b.length <= a.length + 2 || !b.startsWith(a)) return
+        if (hub.trim().split(Regex("\\s+")).size <= tm.fvalue.trim().split(Regex("\\s+")).size) return
+        dao.putField(FieldEntity(slot, K.TEAM, hub, maxOf(0.8, tm.conf), now, "hub"))
+        Diag.log("S$slot: time guardado curto \"${tm.fvalue.take(50)}\" trocado pelo nome inteiro da central (\"$hub\")")
+    }
+
     suspend fun apply(slot: Int?, ex: Extraction, source: String, now: Long): Int {
         // Captura ANTIGA (reprocessamento): não prova a edição atual. Central não muda estado/arquivo; o resto só entra se for da edição
         // e da partida atuais (`replayFits`); nunca arquiva, troca clube/rival/rodada nem limpa nada (P0-1 da auditoria 543).
@@ -238,6 +280,7 @@ class Repo(private val ctx: Context) {
         if (ex.type == ScreenType.HUB) return applyHub(ex, now)
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
+        if (source != "reprocess") runCatching { healShortTeam(slot, now) }
         val n = applyTyped(slot, ex, source, now)
         // regra da liga estourando: som + vibração SÓ ao abrir o Treino do slot correspondente
         if (source != "reprocess" && ex.type == ScreenType.TRAINING) runCatching { ruleAlarm(slot, now) }   // só na tela de TREINO do slot (slot provado pelo nome do time)
@@ -414,6 +457,12 @@ class Repo(private val ctx: Context) {
             run {
                 val tm = dao.fieldsOf(c.slot).firstOrNull { it.fkey == K.TEAM } ?: return@run
                 val title = Txt.titleCase(c.team)
+                // time guardado CURTO demais (o plantel do rival "Europa" virou meu time "Europa Point"): o título da Central é o nome inteiro
+                if (tm.source != "manual" && !Txt.norm(title).contains(" vs ") && Txt.key(title).length > Txt.key(tm.fvalue).length + 2 && Txt.key(title).startsWith(Txt.key(tm.fvalue)) &&
+                    title.trim().split(Regex("\\s+")).size > tm.fvalue.trim().split(Regex("\\s+")).size) {
+                    dao.putField(FieldEntity(c.slot, K.TEAM, title, maxOf(0.8, tm.conf), now, "hub")); changed++
+                    Diag.log("S${c.slot}: time guardado curto \"${tm.fvalue.take(50)}\" trocado pelo nome inteiro da central (\"$title\")")
+                } else
                 if (tm.source != "manual" && FieldMerge.teamClash(tm.fvalue, title) == 2) {
                     dao.putField(FieldEntity(c.slot, K.TEAM, title, maxOf(0.8, tm.conf), now, "hub")); changed++
                     Diag.log("S${c.slot}: time guardado sujo \"${tm.fvalue.take(50)}\" trocado pelo nome limpo da central (\"$title\")")
@@ -770,10 +819,15 @@ class Repo(private val ctx: Context) {
             val k = Txt.key(ot)
             // nome exato pesa mais que parecido (prefixo "Europa" ⊂ "Europa Point" dá 1,0 nos dois)
             fun sc(t: String?): Double = if (t == null) 0.0 else if (Txt.key(t) == k) 2.0 else SlotMatcher.nameSim(k, Txt.key(t))
-            val sMy = sc(myTeam)
+            // o título da Central é o nome INTEIRO do meu clube (o time guardado pode estar curto/errado)
+            val sMy = maxOf(sc(myTeam), sc(f[K.HUB_TITLE]?.value?.takeIf { !Txt.norm(it).contains(" vs ") }))
             val sRv = sc(rival)
             // nomes parecidos entre os dois clubes ("Europa" × "Europa Point"): vale o mais parecido; empate = não adivinha
-            if (sMy >= 0.8 && sMy > sRv) guess = "MY"
+            // clube da liga com ESSE nome exato que não é o meu (cadastro do slot): "Europa" é outro clube, não o "Europa Point" (o diagnóstico de 16/12 mostrou meu time virando "Europa")
+            val reg = runCatching { Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) }) }.getOrDefault(emptyList<Clubs.Club>())
+            val otherClub = sMy < 2.0 && reg.any { c -> Txt.key(c.name) == k && (myTeam == null || Txt.key(c.name) != Txt.key(myTeam)) }
+            if (otherClub) { if (sRv >= 0.8) guess = "RIVAL" }
+            else if (sMy >= 0.8 && sMy > sRv) guess = "MY"
             else if (sRv >= 0.8 && sRv > sMy) guess = "RIVAL"
         }
         val nick = ex.ownerNick

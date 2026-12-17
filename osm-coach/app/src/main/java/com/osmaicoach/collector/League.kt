@@ -97,7 +97,7 @@ object League {
      * costuma falhar): quando falta, vale a ordem na tela (posição anterior + linhas puladas). Números conferidos entre si (J = V+E+D, Pts = 3V+E): erro de OCR de um
      * dígito é corrigido pelo que fecha; o que não fecha é descartado (nunca gravado errado).
      */
-    class RawRow(val name: OcrLine, val nick: OcrLine?, val rankTok: Int?, val ints: List<Int>, val gl: MatchResult?, val statsY: Float? = null)
+    class RawRow(val name: OcrLine, val nick: OcrLine?, val rankTok: Int?, val ints: List<Int>, val gl: MatchResult?, val statsY: Float? = null, val byCol: List<Int>? = null)
 
     /** Numeral com 3+ traços ("Stuttgart III", "Hoffenheim lll") é o OCR somando o traço da borda da linha: nenhum clube do OSM tem III; vira II (o time reserva). */
     internal fun fixNumeral(n: String): String = Regex("^(.*\\S)\\s+([IlL1|!]{3,})$").find(n)?.let { it.groupValues[1] + " II" }
@@ -162,6 +162,47 @@ object League {
         return null
     }
 
+    /** Centro (x) das 5 colunas J V E D Pts, lido do CABEÇALHO da tabela (Jog/V/E/D/Pts, no alto à direita); null se o cabeçalho não está inteiro na tela. */
+    internal fun statCols(o: OcrResult): FloatArray? {
+        val c = arrayOfNulls<Float>(5)
+        for (t in o.tokens) {
+            if (t.yc > 0.31f || t.xc < 0.72f || t.xc > 0.94f) continue
+            val k = Txt.norm(t.text).trim()
+            val i = when { k == "j" || k.startsWith("jog") -> 0; k == "v" -> 1; k == "e" -> 2; k == "d" -> 3; k == "pts" || k == "pt" -> 4; else -> continue }
+            if (c[i] == null) c[i] = t.xc
+        }
+        if (c.any { it == null }) return null
+        val a = FloatArray(5) { c[it]!! }
+        // colunas em ordem e separadas o bastante para dizer a qual coluna cada número pertence
+        for (i in 1 until 5) if (a[i] - a[i - 1] < 0.016f) return null
+        return a
+    }
+
+    /**
+     * Números da linha pela COLUNA onde estão (x do cabeçalho): o OCR perde colunas do meio e a ordem sozinha é ambígua ([8,2,8] = J8 V2 Pts8 ou J8 V1 D2…; no aparelho o Europa, 2×2×4, era descartado).
+     * Com a coluna conhecida, as que faltam saem de J = V+E+D e Pts = 3V+E; só vale com solução ÚNICA. Número fora de qualquer coluna, ou duas leituras na mesma coluna = não usa (volta ao método antigo).
+     */
+    internal fun byColumns(win: List<OcrToken>, cols: FloatArray): List<Int>? {
+        val got = arrayOfNulls<Int>(5)
+        for (t in win) {
+            if (t.xc < 0.72f || t.xc > 0.94f) continue
+            val n = intOf(t.text) ?: continue
+            var bi = -1; var bd = 1f
+            for (i in 0 until 5) { val d = abs(t.xc - cols[i]); if (d < bd) { bd = d; bi = i } }
+            if (bi < 0 || bd > 0.011f) return null
+            if (got[bi] != null && got[bi] != n) return null
+            got[bi] = n
+        }
+        if (got.count { it != null } < 3) return null
+        val sols = LinkedHashSet<List<Int>>()
+        for (j in 0..80) for (v in 0..j) for (e in 0..(j - v)) {
+            val d = j - v - e; val p = 3 * v + e
+            val c = intArrayOf(j, v, e, d, p)
+            if ((0 until 5).all { got[it] == null || got[it] == c[it] }) { sols.add(listOf(j, v, e, d, p)); if (sols.size > 1) return null }
+        }
+        return sols.singleOrNull()
+    }
+
     fun readStandings(o: OcrResult, myTeam: String? = null, nickClub: ((String) -> String?)? = null, missing: List<String> = emptyList(), badge: ((Float) -> Boolean?)? = null): List<Row>? {
         // só linhas INTEIRAS: a primeira/última do scroll aparecem cortadas na borda (prints de 25/11: a 8ª linha de cada rolagem) e o OCR lê um pedaço das letras ("Cantoe", "Dartini Tirar")
         val cand = o.lines.filter { it.l in 0.04f..0.40f && it.yc in 0.285f..0.985f && Txt.letters(it.text) >= 2 }.sortedBy { it.yc }
@@ -177,12 +218,13 @@ object League {
             if (n5 < 5 || w.none { it.xc > 0.90f && RX_GOALS.matches(it.text.trim()) }) heads.removeAt(heads.size - 1)
         }
         if (heads.isEmpty()) return null
+        val cols = statCols(o)
         val raws = heads.map { h ->
             val win = o.tokens.filter { abs(it.yc - h.yc) <= 0.045f }
             val rk = win.filter { it.xc < 0.07f }.mapNotNull { t -> intOf(t.text)?.takeIf { it in 1..40 }?.let { Pair(t, it) } }.minByOrNull { abs(it.first.yc - h.yc) }?.second
             val ints = win.filter { it.xc > 0.72f && it.xc < 0.94f }.sortedBy { it.xc }.mapNotNull { intOf(it.text) }
             val gl = win.filter { it.xc > 0.90f }.firstNotNullOfOrNull { RX_GOALS.find(it.text.trim()) }
-            RawRow(h, nicks[h], rk, ints, gl, win.filter { it.xc > 0.78f && intOf(it.text) != null }.map { it.yc }.sorted().let { l -> if (l.isEmpty()) null else l[l.size / 2] })
+            RawRow(h, nicks[h], rk, ints, gl, win.filter { it.xc > 0.78f && intOf(it.text) != null }.map { it.yc }.sorted().let { l -> if (l.isEmpty()) null else l[l.size / 2] }, if (cols != null) byColumns(win, cols) else null)
         }
         // posição de cada linha: o número lido quando bate com a sequência; senão a ordem na tela (anterior + linhas puladas pela altura)
         val gaps = heads.zipWithNext { a, b -> b.yc - a.yc }.filter { it > 0.05f && it < 0.15f }.sorted()
@@ -231,14 +273,14 @@ object League {
                 nickOnly && nickClub?.invoke(r.name.text.trim()) != null -> nickClub.invoke(r.name.text.trim())!!
                 nickOnly -> {
                     // nome longo/sobre o brasão perdido pelo OCR: se os números fecham e falta UM só clube do cadastro, a linha é dele (decidido depois do laço)
-                    val stO = ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
+                    val stO = r.byCol ?: ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
                     if (stO != null && plausible(stO[0], stO[1], stO[2], stO[3], stO[4])) orphans.add(Triple(r, rank, stO))
                     else runCatching { Diag.log("Classificação: linha sem nome de clube (só o apelido '${r.name.text.trim()}') descartada, posição $rank") }
                     continue
                 }   // apelido de treinador nunca vira clube
                 else -> fixNumeral(r.name.text.trim())
             }.takeIf { it.length >= 3 } ?: continue
-            val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
+            val st = if (allZero && r.ints.all { it == 0 }) listOf(0, 0, 0, 0, 0) else r.byCol ?: ptsMissing(r.ints, jHint) ?: (if (jHint != null && r.ints.size in 3..4) solve(r.ints, jHint) else null) ?: repairStats(r.ints) ?: solve(r.ints, jHint)
             if (st == null) { runCatching { Diag.log("Classificação: linha de '$club' descartada (números lidos: ${r.ints}, posição $rank)") }; continue }
             val (j, v, e, d, pts) = st
             // (a "correção pelos gols" da 95ª rodada foi REMOVIDA: gols 2–11 em 4 jogos não provam 0V 0E 4D; sem prova a linha NÃO é inventada — fica a anterior e a tabela vira incompleta)
