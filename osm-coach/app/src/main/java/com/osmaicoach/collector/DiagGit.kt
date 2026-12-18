@@ -36,6 +36,9 @@ object DiagGit {
 
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-1").digest(b).joinToString("") { "%02x".format(it) }
 
+    /** Ponto de troca só para teste (respostas simuladas); em produção é a chamada HTTP real. */
+    internal var http: (String, String, String, String?) -> Pair<Int, String> = { m, u, t, b -> call(m, u, t, b) }
+
     private fun call(method: String, url: String, token: String, body: String? = null): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method; c.connectTimeout = 20_000; c.readTimeout = 120_000
@@ -55,11 +58,11 @@ object DiagGit {
     /** Cria/atualiza UM arquivo (precisa do sha do existente para sobrescrever). Devolve null se ok ou o motivo. */
     private fun put(repo: String, token: String, path: String, data: ByteArray): String? {
         val base = "https://api.github.com/repos/$repo/contents/$path"
-        var (gc, gb) = runCatching { call("GET", base, token) }.getOrElse { Pair(-1, it.javaClass.simpleName) }
+        var (gc, gb) = runCatching { http("GET", base, token, null) }.getOrElse { Pair(-1, it.javaClass.simpleName) }
         // arquivo >1 MB: a API recusa devolver o conteúdo, mas a listagem da pasta traz o sha dele
         if (gc == 403 && (gb.contains("too large", true) || gb.contains("1 MB", true))) {
             val dir = path.substringBeforeLast('/', "")
-            val (dc, db) = runCatching { call("GET", "https://api.github.com/repos/$repo/contents" + (if (dir.isEmpty()) "" else "/$dir"), token) }.getOrElse { Pair(-1, "") }
+            val (dc, db) = runCatching { http("GET", "https://api.github.com/repos/$repo/contents" + (if (dir.isEmpty()) "" else "/$dir"), token, null) }.getOrElse { Pair(-1, "") }
             val sh = if (dc == 200) runCatching { val a = org.json.JSONArray(db); (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("path") == path }?.optString("sha") }.getOrNull() else null
             if (!sh.isNullOrBlank()) { gc = 200; gb = JSONObject().put("sha", sh).toString() }
         }
@@ -71,7 +74,7 @@ object DiagGit {
         // 400 em HTML ("Bad request · GitHub") vem da borda/rede, não da API: uma nova tentativa já resolve quando foi só a conexão
         var pc = 0; var pb = ""
         for (attempt in 1..2) {
-            val r = runCatching { call("PUT", base, token, payload) }.getOrElse { Pair(-1, it.javaClass.simpleName + ": " + (it.message ?: "")) }
+            val r = runCatching { http("PUT", base, token, payload) }.getOrElse { Pair(-1, it.javaClass.simpleName + ": " + (it.message ?: "")) }
             pc = r.first; pb = r.second
             if (pc in 200..201 || pc in listOf(401, 403, 404, 409, 422)) break
             if (attempt == 1) Thread.sleep(3000)
@@ -88,10 +91,26 @@ object DiagGit {
         return b.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(120)
     }
 
+    /**
+     * O destino TEM de ser privado: consulta o repositório antes de qualquer envio (JSON, texto, ZIP; manual, forçado ou automático).
+     * Devolve null se confirmado privado, ou o motivo do bloqueio (público, consulta falhou ou visibilidade não confirmada).
+     */
+    internal fun privateBlock(repo: String, token: String): String? {
+        val (code, body) = runCatching { http("GET", "https://api.github.com/repos/$repo", token, null) }.getOrElse { return "Envio bloqueado: não consegui confirmar se $repo é privado (${it.javaClass.simpleName}). Nada foi enviado." }
+        if (code != 200) return "Envio bloqueado: não consegui confirmar se $repo é privado (HTTP $code ${shortMsg(body)}). Nada foi enviado."
+        val priv = runCatching { JSONObject(body).let { if (it.has("private")) it.optBoolean("private") else null } }.getOrNull()
+        return when (priv) {
+            true -> null
+            false -> "Envio bloqueado: o repositório $repo é PÚBLICO. O diagnóstico traz dados do seu jogo; torne o repositório privado no GitHub (Settings → Danger zone) ou use outro. Nada foi enviado."
+            else -> "Envio bloqueado: a resposta do GitHub não informa se $repo é privado. Nada foi enviado."
+        }
+    }
+
     /** Envia os dois arquivos. [force] ignora a checagem de "nada mudou". Devolve a mensagem de resultado (também guardada em STATUS). */
     suspend fun run(ctx: Context, force: Boolean = false): String {
         if (!ready(ctx)) return "Falta o repositório (dono/nome) e o token."
         val repo = Settings.get(ctx, REPO, ""); val token = Settings.get(ctx, TOKEN, "")
+        privateBlock(repo, token)?.let { Settings.put(ctx, STATUS, it); runCatching { Diag.log("Diagnóstico no GitHub: $it") }; return it }
         val last = runCatching { JSONObject(Settings.get(ctx, LAST, "{}")) }.getOrDefault(JSONObject())
         val rootJson = DiagExport.buildJson(ctx)
         val txt = EngineReport.load(ctx).toByteArray(Charsets.UTF_8)
