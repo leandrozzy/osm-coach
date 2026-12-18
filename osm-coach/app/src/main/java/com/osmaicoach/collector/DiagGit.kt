@@ -41,7 +41,12 @@ object DiagGit {
         c.requestMethod = method; c.connectTimeout = 20_000; c.readTimeout = 120_000
         c.setRequestProperty("Authorization", "Bearer $token"); c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("X-GitHub-Api-Version", "2022-11-28"); c.setRequestProperty("User-Agent", "osm-coach-app")
-        if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", "application/json"); c.outputStream.use { it.write(body.toByteArray()) } }
+        if (body != null) {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            c.doOutput = true; c.setRequestProperty("Content-Type", "application/json")
+            c.setFixedLengthStreamingMode(bytes.size.toLong())   // envia Content-Length certo em vez de bufferizar às cegas
+            c.outputStream.use { it.write(bytes) }
+        }
         val code = c.responseCode
         val txt = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
         return Pair(code, txt)
@@ -50,13 +55,37 @@ object DiagGit {
     /** Cria/atualiza UM arquivo (precisa do sha do existente para sobrescrever). Devolve null se ok ou o motivo. */
     private fun put(repo: String, token: String, path: String, data: ByteArray): String? {
         val base = "https://api.github.com/repos/$repo/contents/$path"
-        val (gc, gb) = call("GET", base, token)
+        var (gc, gb) = runCatching { call("GET", base, token) }.getOrElse { Pair(-1, it.javaClass.simpleName) }
+        // arquivo >1 MB: a API recusa devolver o conteúdo, mas a listagem da pasta traz o sha dele
+        if (gc == 403 && (gb.contains("too large", true) || gb.contains("1 MB", true))) {
+            val dir = path.substringBeforeLast('/', "")
+            val (dc, db) = runCatching { call("GET", "https://api.github.com/repos/$repo/contents" + (if (dir.isEmpty()) "" else "/$dir"), token) }.getOrElse { Pair(-1, "") }
+            val sh = if (dc == 200) runCatching { val a = org.json.JSONArray(db); (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("path") == path }?.optString("sha") }.getOrNull() else null
+            if (!sh.isNullOrBlank()) { gc = 200; gb = JSONObject().put("sha", sh).toString() }
+        }
         if (gc == 401 || gc == 403) return "sem permissão (confira o token: precisa de Contents • Read and write neste repositório)"
         if (gc == 404 && gb.contains("Not Found") && !gb.contains("path")) { /* arquivo novo ou repositório inexistente: o PUT diz */ }
         val sha = if (gc == 200) runCatching { JSONObject(gb).optString("sha") }.getOrNull()?.takeIf { it.isNotBlank() } else null
         val body = JSONObject().put("message", "diagnóstico $path").put("content", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP)).also { if (sha != null) it.put("sha", sha) }
-        val (pc, pb) = call("PUT", base, token, body.toString())
-        return when (pc) { 200, 201 -> null; 404 -> "repositório não encontrado (ou o token não enxerga ele)"; 401, 403 -> "sem permissão (token)"; 409, 422 -> "conflito ao gravar ($pc): tente de novo"; else -> "HTTP $pc ${pb.take(120)}" }
+        val payload = body.toString()
+        // 400 em HTML ("Bad request · GitHub") vem da borda/rede, não da API: uma nova tentativa já resolve quando foi só a conexão
+        var pc = 0; var pb = ""
+        for (attempt in 1..2) {
+            val r = runCatching { call("PUT", base, token, payload) }.getOrElse { Pair(-1, it.javaClass.simpleName + ": " + (it.message ?: "")) }
+            pc = r.first; pb = r.second
+            if (pc in 200..201 || pc in listOf(401, 403, 404, 409, 422)) break
+            if (attempt == 1) Thread.sleep(3000)
+        }
+        return when (pc) { 200, 201 -> null; 404 -> "repositório não encontrado (ou o token não enxerga ele)"; 401, 403 -> "sem permissão (token)"; 409, 422 -> "conflito ao gravar ($pc): tente de novo"
+            -1 -> "sem conexão com o GitHub (${pb.take(80)}); ${data.size / 1024} KB"
+            else -> "HTTP $pc (${data.size / 1024} KB) ${shortMsg(pb)}" }
+    }
+
+    /** Resposta de erro legível: mensagem do JSON da API, ou o título de uma página HTML (nunca o HTML cru). */
+    internal fun shortMsg(b: String): String {
+        runCatching { JSONObject(b).optString("message") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it.take(120) }
+        Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL).find(b)?.groupValues?.get(1)?.replace("&middot;", "·")?.trim()?.takeIf { it.isNotBlank() }?.let { return "\"$it\" (resposta da rede, não da API)" }
+        return b.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(120)
     }
 
     /** Envia os dois arquivos. [force] ignora a checagem de "nada mudou". Devolve a mensagem de resultado (também guardada em STATUS). */
@@ -66,7 +95,7 @@ object DiagGit {
         val last = runCatching { JSONObject(Settings.get(ctx, LAST, "{}")) }.getOrDefault(JSONObject())
         val rootJson = DiagExport.buildJson(ctx)
         val txt = EngineReport.load(ctx).toByteArray(Charsets.UTF_8)
-        val files = listOf(FILE_JSON to rootJson.toString(1).toByteArray(Charsets.UTF_8), FILE_TXT to txt)
+        val files = listOf(FILE_JSON to rootJson.toString().toByteArray(Charsets.UTF_8), FILE_TXT to txt)   // compacto: ~20% menor que com recuo
         val sent = ArrayList<String>(); val same = ArrayList<String>()
         for ((name, data) in files) {
             // o carimbo de hora do diagnóstico muda sempre: compara sem a 1ª chave "at"

@@ -22,7 +22,23 @@ object HumanPrior {
         val lessonAvoid: List<Pair<String?, String?>> = emptyList(), val lessonPrefer: List<Pair<String?, String?>> = emptyList(),
         val lessonText: String = ""
     ) {
-        fun withLesson(l: Lesson?): Prior = if (l == null) this else Prior(ref, n, bucket, form, style, ment, avoidForm, avoidStyle, streak, l.avoid, l.prefer, l.text)
+        /**
+         * A lição da IA vem de UM jogo: se os SEUS números (≥3 jogos, já descontada a força) a contradizem, ela é descartada
+         * (ex.: "evite 4-3-3" com o 4-3-3 acima do esperado em 20+ jogos). Os números reais mandam; a lição só desempata.
+         */
+        fun withLesson(l: Lesson?): Prior {
+            if (l == null) return this
+            fun gs(f: String?, st: String?): List<G>? {
+                val parts = listOfNotNull(f?.let { form[it] }, st?.let { style[it] }).filter { it.n >= MIN_GAMES }
+                val wanted = (if (f != null) 1 else 0) + (if (st != null) 1 else 0)
+                return parts.takeIf { it.isNotEmpty() && it.size == wanted }
+            }
+            val av = l.avoid.filterNot { (f, st) -> gs(f, st)?.all { it.adj > 0.0 } == true }
+            val pf = l.prefer.filterNot { (f, st) -> gs(f, st)?.any { it.adj <= AVOID_ADJ } == true }
+            val dropped = av.size < l.avoid.size || pf.size < l.prefer.size
+            val txt = if (dropped) (l.text + " [parte da lição foi ignorada: os seus jogos reais contradizem]").take(500) else l.text
+            return Prior(ref, n, bucket, form, style, ment, avoidForm, avoidStyle, streak, av, pf, txt)
+        }
     }
 
     /** Lição guardada pelo app depois de um jogo (IA ou regra): vale por [LESSON_GAMES] jogos. */
@@ -127,10 +143,9 @@ object HumanPrior {
         return (WEIGHT * d + lesson).coerceIn(-CAP, CAP)
     }
 
-    fun avoidsFormation(p: Prior?, formation: String) = p != null && (Formations.base(formation) in p.avoidForm ||
-        p.lessonAvoid.any { (f, st) -> f == Formations.base(formation) && st == null })
-    fun avoidsStyle(p: Prior?, style: String) = p != null && ((Osm.style(style) ?: style) in p.avoidStyle ||
-        p.lessonAvoid.any { (f, st) -> f == null && st == (Osm.style(style) ?: style) })
+    /** Filtro DURO só pelos números reais (EVITE). A lição de 1 jogo da IA nunca tira uma formação/estilo da lista: só pesa na nota (`bonus`). */
+    fun avoidsFormation(p: Prior?, formation: String) = p != null && Formations.base(formation) in p.avoidForm
+    fun avoidsStyle(p: Prior?, style: String) = p != null && (Osm.style(style) ?: style) in p.avoidStyle
 
     /** Frase curta com os números reais que pesaram na escolha. */
     fun note(p: Prior, formation: String, style: String, mentality: Int): String? {
@@ -152,7 +167,7 @@ object HumanPrior {
             "Seus jogos reais contra humanos (${p.n} jogos, média ${"%.1f".format(p.ref).replace('.', ',')} pts/jogo). Os números JÁ descontam a diferença de força e o erro que a simulação costuma cometer:",
             line(p.form, "formação"), line(p.style, "estilo"),
             if (p.streak.isNotBlank()) "Últimos resultados contra humanos (do mais recente): ${p.streak}. Em sequência de derrotas NÃO repita as táticas que perderam." else null,
-            if (p.lessonText.isNotBlank()) "Lição do último jogo: ${p.lessonText}" else null,
+            if (p.lessonText.isNotBlank()) "Lição do último jogo (opinião sobre 1 jogo; os números acima valem mais): ${p.lessonText}" else null,
             if (p.avoidForm.isNotEmpty() || p.avoidStyle.isNotEmpty())
                 "EVITE (perderam bem mais do que a força explica): " + (p.avoidForm.map { "formação $it" } + p.avoidStyle.map { "estilo $it" }).joinToString(", ") else null
         ).joinToString("\n")

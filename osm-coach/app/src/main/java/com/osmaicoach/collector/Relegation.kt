@@ -6,6 +6,9 @@ package com.osmaicoach.collector
  */
 object Relegation {
     const val DOWN = 3
+
+    /** A regra de descida entre membros UZM vale só na liga cujo nome tem "Uzm" (S3: Brasileirão Uzm). */
+    fun appliesTo(competition: String?): Boolean = competition != null && Txt.norm(competition).contains("uzm")
     data class State(
         val members: Int, val myPos: Int, val myRank: Int, val myPts: Int, val inZone: Boolean,
         val edgeClub: String?, val edgePts: Int?, val gap: Int?, val left: Int?, val club: String

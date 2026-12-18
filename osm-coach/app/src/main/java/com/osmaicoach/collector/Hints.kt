@@ -145,7 +145,9 @@ object Hints {
         val late2 = kv(f, K.ROUND)?.toIntOrNull()?.let { r -> kv(f, K.ROUND_TOTAL)?.toIntOrNull()?.let { t -> r > t / 2 } } == true
         // 2º turno sem transferências: some com as dicas de vender/listar (a liga proíbe)
         val baseOk = if (rules?.noTransferSecondHalf == true && late2) base.filter { it.icon !in setOf("💰", "🔁", "📉") } else base
+        // a regra de rebaixamento UZM é da liga "Brasileirão Uzm": nunca em outro slot só porque a tabela dele tem o selo
         val relTip = runCatching {
+            if (!Relegation.appliesTo(f[K.COMPETITION]?.value)) return@runCatching emptyList<Playbook.Tip>()
             Relegation.analyze(League.table(repo.dao.plan(slot, "league")?.json?.let { JSONObject(it) }, "st"), f[K.TEAM]?.value, kv(f, K.ROUND_TOTAL)?.toIntOrNull())?.let { listOf(Relegation.tip(it)) }
         }.getOrNull().orEmpty()
         val finalTip = runCatching { FinalCheck.state(repo, slot, now)?.let { listOf(FinalCheck.hint(it)) } }.getOrNull().orEmpty()

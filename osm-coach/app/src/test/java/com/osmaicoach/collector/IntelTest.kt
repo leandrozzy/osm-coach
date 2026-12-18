@@ -391,7 +391,9 @@ class HumanPriorTest {
         val l = HumanPrior.lessonFromJson(j, 6)
         org.junit.Assert.assertNotNull(l)
         val p = base.withLesson(l)
-        org.junit.Assert.assertTrue(HumanPrior.avoidsFormation(p, "5-4-1 A"))
+        // 18/12: a lição de 1 jogo só pesa na nota; quem filtra a formação são os números reais (EVITE)
+        org.junit.Assert.assertFalse(HumanPrior.avoidsFormation(p, "5-4-1 A"))
+        org.junit.Assert.assertTrue(HumanPrior.bonus(p, "5-4-1 A", "Contra-ataque", 40) < HumanPrior.bonus(base, "5-4-1 A", "Contra-ataque", 40))
         org.junit.Assert.assertTrue(HumanPrior.bonus(p, "4-3-3 B", "Jogar pelas alas", 60) > HumanPrior.bonus(base, "4-3-3 B", "Jogar pelas alas", 60))
         // passados mais de 3 jogos a lição vence; lição inventada (formação inexistente) não vale
         org.junit.Assert.assertNull(HumanPrior.lessonFromJson(j, 10))
