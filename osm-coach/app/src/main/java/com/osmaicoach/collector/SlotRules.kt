@@ -282,6 +282,27 @@ object SlotRules {
     data class Check(val text: String, val st: St, val detail: String? = null, val how: String? = null)
 
     /** Situação de cada regra reconhecida (só as regras em negrito/numéricas; o texto colado não é repetido). */
+    /**
+     * Quem precisa mesmo jogar mais: faltam `natCount − prontos` atletas, então só contam os MENORES déficits comprovados (jogos lidos).
+     * Jogador sem leitura de jogos é DESCONHECIDO, não zero: pode ainda ser o que completa a cota. `impossible` só quando nem escolhendo os menores déficits
+     * (e contando os desconhecidos como possíveis) dá tempo; `tight` = o escolhido chega ao fim com folga de 1 rodada ou menos.
+     */
+    class NatPlan(val priority: List<Int>, val tight: Boolean, val impossible: Boolean)
+    internal fun natPlan(games: List<Int?>, natCount: Int, need: Int?, left: Int?): NatPlan {
+        if (need == null) return NatPlan(emptyList(), false, false)
+        val ready = games.count { it != null && it >= need }
+        val k = natCount - ready
+        if (k <= 0) return NatPlan(emptyList(), false, false)
+        val known = games.withIndex().filter { it.value != null && it.value!! < need }.sortedBy { need - it.value!! }
+        val chosen = known.take(k)
+        val unknown = games.count { it == null }
+        val remaining = k - chosen.size
+        val shortage = remaining > unknown
+        val impossible = left != null && (shortage || chosen.any { need - it.value!! > left })
+        val tight = left != null && chosen.any { left - (need - it.value!!) <= 1 }
+        return NatPlan(chosen.map { it.index }, tight, impossible || (left == null && shortage))
+    }
+
     fun checks(r: Rules, players: List<PlayerEntity>, round: Int?, roundTotal: Int?, lastReadAt: Long?, now: Long, x: Extra = Extra()): List<Check> {
         val out = ArrayList<Check>()
         val mine = players.filter { it.owner == "MY" }
@@ -348,7 +369,10 @@ object SlotRules {
                     })
                 }
                 val unread = rows.filter { it.games == null || !it.fromCard }.map { it.name }
-                val low = rows.filter { need != null && it.games != null && it.games < need }.map { it.name }
+                val leftR = if (round != null && roundTotal != null) (roundTotal - round).coerceAtLeast(0) else null
+                val plan = natPlan(rows.map { it.games }, r.natCount, need, leftR)
+                // só os de MENOR déficit comprovado precisam jogar mais; o resto da lista já cobre a cota ou é reserva
+                val low = plan.priority.map { rows[it].name }
                 val how = if (ready >= r.natCount) null else buildList {
                     if (unread.isNotEmpty()) add("Abra o CARTÃO GRANDE (Plantel → toque no jogador) de: ${unread.take(6).joinToString()} — o app lê os jogos sozinho.")
                     if (low.isNotEmpty()) add("Escale no 11 para chegarem a ${need} jogos: ${low.take(6).joinToString()}.")
@@ -356,7 +380,7 @@ object SlotRules {
                 }.joinToString(" ")
                 // vermelho só quando já não dá tempo (ou falta gente no elenco); jogos ainda alcançáveis = amarelo (atenção)
                 val left = if (round != null && roundTotal != null) (roundTotal - round).coerceAtLeast(0) else null
-                val tight = need != null && left != null && rows.any { it.games != null && it.games < need && left - (need - it.games) <= 1 }
+                val tight = plan.tight || plan.impossible
                 val st = when {
                     ready >= r.natCount -> St.OK
                     rows.size < r.natCount || tight -> St.BAD
@@ -454,7 +478,8 @@ object SlotRules {
                 out.add(Tip("📜", "Regra: $need jogador(es) da nacionalidade da liga" + (games?.let { ", $it jogos cada" } ?: ""), if (x.flagsKnown) "Escolha no cartão \"Regras especiais\" qual bandeira é a da liga para eu contar." else "Abra o Plantel (rolando a lista) para eu ler a bandeira de cada jogador; depois escolha a da liga no cartão de regras.", 70, 0))
             } else {
                 val ready = nat.count { games == null || it.second >= games }
-                val low = nat.filter { games != null && it.second < games }
+                val prio = natPlan(nat.map { it.second.takeIf { g -> g > 0 } }, need, games, if (round != null && roundTotal != null) (roundTotal - round).coerceAtLeast(0) else null).priority
+                val low = prio.map { nat[it] }
                 if (nat.size < need) out.add(Tip("🚨", "Faltam ${need - nat.size} jogador(es) da nacionalidade da liga (tem ${nat.size}/$need)", "A regra exige $need" + (games?.let { ", cada um com $it jogos" } ?: "") + ". Compre (até over ${r.maxBuy ?: "permitido"}) ou use o Olheiro/mercado filtrando pela nacionalidade.", 94, 6))
                 else if (low.isNotEmpty()) out.add(Tip("📝", "Escale: " + low.take(4).joinToString { "${it.first} (${it.second}/$games jogos)" }, "A regra exige $need jogadores da nacionalidade com $games jogos cada ($ready de $need prontos). Ponha-os no 11 sempre que a tática permitir (os jogos contados vêm dos relatórios lidos: podem ser mais).", 88, 4))
                 else out.add(Tip("📜", "Cota da nacionalidade cumprida ($ready/$need com ${games ?: 0}+ jogos)", "Mantenha esses jogadores no elenco até o fim.", 25, 4))
