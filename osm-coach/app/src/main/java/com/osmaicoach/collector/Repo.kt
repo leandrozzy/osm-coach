@@ -263,8 +263,37 @@ class Repo(private val ctx: Context) {
         val a = Txt.key(tm.fvalue); val b = Txt.key(hub)
         if (b.length <= a.length + 2 || !b.startsWith(a)) return
         if (hub.trim().split(Regex("\\s+")).size <= tm.fvalue.trim().split(Regex("\\s+")).size) return
+        // título da Central misturado com texto de outro cartão (ou de outro slot) não prova nada
+        if (hubSuspect(slot, hub)) return
         dao.putField(FieldEntity(slot, K.TEAM, hub, maxOf(0.8, tm.conf), now, "hub"))
         Diag.log("S$slot: time guardado curto \"${tm.fvalue.take(50)}\" trocado pelo nome inteiro da central (\"$hub\")")
+        // o time errado deixou marcas: Evolução reiniciada e o clube vizinho marcado como "meu time" no cadastro; remove SÓ essa atribuição
+        runCatching { repairEvoTag(slot, tm.fvalue, hub, now) }
+    }
+
+    /** Evolução marcada com o nome do clube errado: a marca volta ao clube provado SEM apagar o que já foi gravado; o que foi apagado antes não dá para reconstruir (pendência avisada). */
+    private suspend fun repairEvoTag(slot: Int, wrong: String, right: String, now: Long) {
+        val tag = dao.plan(slot, "evoteam")?.json ?: return
+        if (Txt.key(tag) != Txt.key(wrong)) return
+        dao.putPlan(PlanEntity(slot, "evoteam", right, now))
+        learn(slot, "elenco", "Evolução: o time do slot voltou a ser $right (tinha sido lido como $wrong). O histórico apagado quando o time estava errado não dá para reconstruir; ele recomeça daqui.", now)
+    }
+
+    /** Cadastro de clubes: só o clube igual ao time do slot pode ter a origem "time". Quem a recebeu por engano (rival tomado como meu time) a perde; o registro fica (com a origem "reparo": pendente de confirmação pelo carrossel). */
+    private suspend fun repairOwnClubRegistry(slot: Int, now: Long) {
+        val own = dao.fieldsOf(slot).firstOrNull { it.fkey == K.TEAM }?.fvalue?.takeIf { FieldMerge.known(it) } ?: return
+        val p = dao.plan(slot, "clubs") ?: return
+        val reg = Clubs.parse(runCatching { JSONObject(p.json) }.getOrNull())
+        val wrong = reg.filter { "time" in it.src && !Clubs.same(it.name, own) && Txt.key(it.name) != Txt.key(own) }
+        if (wrong.isEmpty()) return
+        for (c in wrong) {
+            c.src.remove("time")
+            if (c.src.isEmpty()) c.src.add("reparo")
+            if (c.src.none { it != "reparo" }) c.trusted = false
+        }
+        dao.putPlan(PlanEntity(slot, "clubs", Clubs.toJson(reg).toString(), now))
+        Diag.log("S$slot: cadastro de clubes: ${wrong.joinToString { it.name }} tinha(m) sido marcado(s) como meu time ($own); marca removida")
+        learn(slot, "elenco", "Cadastro de clubes: ${wrong.joinToString { "\"" + it.name + "\"" }} não é o meu time ($own). A marca errada saiu; releia o Calendário (carrossel) para confirmar o clube.", now)
     }
 
     suspend fun apply(slot: Int?, ex: Extraction, source: String, now: Long): Int {
@@ -280,7 +309,7 @@ class Repo(private val ctx: Context) {
         if (ex.type == ScreenType.HUB) return applyHub(ex, now)
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
-        if (source != "reprocess") runCatching { healShortTeam(slot, now) }
+        if (source != "reprocess") { runCatching { healShortTeam(slot, now) }; runCatching { repairOwnClubRegistry(slot, now) } }
         val n = applyTyped(slot, ex, source, now)
         // regra da liga estourando: som + vibração SÓ ao abrir o Treino do slot correspondente
         if (source != "reprocess" && ex.type == ScreenType.TRAINING) runCatching { ruleAlarm(slot, now) }   // só na tela de TREINO do slot (slot provado pelo nome do time)
@@ -2574,7 +2603,15 @@ class Repo(private val ctx: Context) {
         val cur = Money.parse(fieldMap(slot)[K.MY_VALUE]?.value)
         // sem marca (versões antigas): só zera se o valor atual é incompatível com o histórico (outro clube)
         val mixed = tag == null && cur != null && weeks.any { w -> w.value != null && w.value > 0 && (cur / w.value > 3.0 || w.value / cur > 3.0) }
-        val other = tag != null && Txt.sim(Txt.key(tag), Txt.key(team)) < 0.6
+        var other = tag != null && Txt.sim(Txt.key(tag), Txt.key(team)) < 0.6
+        // a marca é OUTRO clube da MESMA liga (cadastro do slot): ninguém muda de clube dentro da liga; foi leitura errada do time (Europa × Europa Point): só troca a marca, sem apagar
+        if (other && tag != null) {
+            val reg = Clubs.parse(dao.plan(slot, "clubs")?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
+            if (reg.any { Clubs.same(it.name, tag) } && reg.any { Clubs.same(it.name, team) }) {
+                dao.putPlan(PlanEntity(slot, "evoteam", team, now)); other = false
+                learn(slot, "elenco", "Evolução: o time voltou a ser $team (a marca anterior, $tag, é outro clube da liga). O histórico não foi apagado.", now)
+            }
+        }
         if (other || mixed) {
             for (k in listOf("weekly", "ledger", "phist")) dao.deletePlan(slot, k)
             learn(slot, "elenco", "Evolução reiniciada: o time do slot mudou para $team.", now)
