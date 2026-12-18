@@ -1237,8 +1237,16 @@ class Repo(private val ctx: Context) {
                         // Fica guardado pelo nome até o vermelho dele sumir (não volta a pedir o advogado a cada rodada).
                         val cur = planJson(slot, "noappeal")
                         val names = cur.optJSONObject("names") ?: JSONObject()
-                        x.optString("noAppealName").takeIf { it.isNotBlank() && it != "null" }?.let { names.put(Txt.key(it), now) }
-                        dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).toString(), now))
+                        val raw = x.optString("noAppealName").takeIf { it.isNotBlank() && it != "null" }
+                        raw?.let { names.put(Txt.key(it), now) }
+                        // não depende só do texto: resolve o nome para o jogador do elenco e, se não achar ninguém, vale para TODOS os suspensos de agora
+                        // ("não posso apresentar recurso" = não manda ninguém ao advogado enquanto o quadro não mudar)
+                        val mineP = dao.playersOf(slot).filter { it.owner == "MY" }
+                        val resolved = raw?.let { r -> mineP.filter { nameMatches(r, it) }.map { it.nameKey } }.orEmpty()
+                        val outNow = outByDoctorOrLawyer(slot).second
+                        val targets = if (resolved.isNotEmpty()) resolved else outNow
+                        for (k in targets) names.put(k, now)
+                        dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).put("all", resolved.isEmpty()).toString(), now))
                     } else if (!x.optBoolean("empty") && planJson(slot, "noappeal").length() > 0 && !x.optBoolean("card")) {
                         // outra mensagem do advogado (há recurso a fazer): zera só o aviso por rodada; os nomes sem recurso continuam
                         val cur = planJson(slot, "noappeal")
@@ -1340,15 +1348,31 @@ class Repo(private val ctx: Context) {
     }
 
     /** Jogadores com cartão vermelho no plantel (nameKeys). */
+    /** O advogado disse "não posso apresentar recurso" e nenhum jogo foi disputado desde então (ou ainda é a mesma rodada): não mandar ninguém lá. */
+    suspend fun noAppealActive(slot: Int, now: Long = System.currentTimeMillis()): Boolean {
+        val j = planJson(slot, "noappeal")
+        if (j.length() == 0) return false
+        val round = fieldMap(slot)[K.ROUND]?.value?.toIntOrNull() ?: -1
+        val r = j.optInt("round", -2)
+        if (r != -2 && r == round) return true
+        val at = j.optLong("at", 0L)
+        if (at <= 0L) return false
+        val last = runCatching { dao.matchesOf(slot).filter { it.scoreMine != null || it.result != null }.mapNotNull { Fixtures.kickoff(it) }.filter { it <= now }.maxOrNull() }.getOrNull()
+        return last == null || last <= at
+    }
+
     /** Jogadores (nameKeys do elenco) para quem o advogado já disse "não posso apresentar recurso" e que ainda estão suspensos; limpa quem já cumpriu. */
     suspend fun noAppealKeys(slot: Int): Set<String> {
         val cur = planJson(slot, "noappeal")
         val names = cur.optJSONObject("names") ?: return emptySet()
         val out = outByDoctorOrLawyer(slot).second
         val keep = JSONObject(); val res = HashSet<String>()
+        val now = System.currentTimeMillis()
         for (k in names.keys()) {
             val match = out.firstOrNull { it == k || Txt.sim(it, k) >= 0.8 }
             if (match != null) { keep.put(k, names.optLong(k)); res.add(match) }
+            // a lista de suspensos pode ser lida DEPOIS do aviso do advogado: dá 3 h antes de esquecer quem ainda não aparece nela
+            else if (now - names.optLong(k) < 3L * 3_600_000L) { keep.put(k, names.optLong(k)); res.add(k) }
         }
         if (keep.length() != names.length()) dao.putPlan(PlanEntity(slot, "noappeal", cur.put("names", keep).toString(), System.currentTimeMillis()))
         return res
