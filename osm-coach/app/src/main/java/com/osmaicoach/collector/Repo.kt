@@ -2164,13 +2164,12 @@ class Repo(private val ctx: Context) {
         }
         // lixo já gravado: "gol de Assistência…" (a linha de assistência lida como nome) e gol sem minuto ("?'") cujo autor já veio com minuto
         run {
-            val newGoals = rep.events.mapNotNull { Regex("^(\\d+)' \\((casa|visitante)\\) gol de (.+?)(?: \\(|$)").find(it)?.let { m -> Triple(m.groupValues[1], m.groupValues[2], m.groupValues[3]) } }
             val kept = org.json.JSONArray()
             for (i in 0 until evs.length()) {
                 val e = evs.optString(i)
                 val m = Regex("^(\\S+)' \\((casa|visitante)\\) gol de (.+?)(?: \\(|$)").find(e)
-                val garbage = m != null && (Txt.norm(m.groupValues[3]).startsWith("assist") ||
-                    (m.groupValues[1] == "?" && newGoals.any { it.second == m.groupValues[2] && Txt.sim(Txt.key(it.third), Txt.key(m.groupValues[3])) >= 0.7 }))
+                // gol sem minuto NÃO sai só porque o mesmo jogador tem outro gol com minuto (podem ser 2 gols): quem decide é GoalDedupe pelo placar, abaixo
+                val garbage = m != null && Txt.norm(m.groupValues[3]).startsWith("assist")
                 if (garbage) changed++ else kept.put(e)
             }
             evs = kept
@@ -2183,6 +2182,12 @@ class Repo(private val ctx: Context) {
         for (e in rep.events) if (!(e.contains(" gol (autor não lido)") && !e.startsWith("?'") && haveAuthor(e.substringBefore("gol (autor"))) && seen.add(Txt.key(e))) {
             evs.put(e)
             changed++
+        }
+        // gol repetido (um sem minuto + o mesmo com minuto) só sai se a conta passa do placar confirmado
+        run {
+            val before = (0 until evs.length()).map { evs.optString(it) }
+            val after = GoalDedupe.clean(before, if (j.has("sh")) j.optInt("sh") else null, if (j.has("sa")) j.optInt("sa") else null)
+            if (after.size != before.size) { evs = org.json.JSONArray(after); changed += before.size - after.size }
         }
         j.put("events", evs)
         // lesão (cruz vermelha) no MEU lado do jogo: soma o jogador à lista de lesionados (o Médico confirma/limpa depois)
