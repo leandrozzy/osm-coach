@@ -85,6 +85,27 @@ object Notifier {
      *  ainda com tempo de reler a análise (~2 min), gerar (~1 min) e montar no OSM (~3 min). */
     fun preLead(human: Boolean): Long = if (human) 12L else 20L
 
+    /** O lembrete de reserva (calendário) venceu: ainda faz sentido? Mesma partida (horário bate), ela não começou, e — no aviso da tática — a tática ainda falta. Só avisos de JOGO (g<slot>_pre/_tactic). */
+    internal fun reserveOk(kind: String, nextAt: Long?, eventStart: Long, now: Long, human: Boolean, tacticReady: Boolean): Boolean {
+        if (nextAt == null || now >= nextAt) return false
+        val lead = if (kind == "tactic") 60L else preLead(human)
+        val expected = nextAt - lead * MIN + Push.LATE_MS + CalendarSync.EXTRA_MS
+        if (kotlin.math.abs(eventStart - expected) > Push.TOLERANCE_MS) return false
+        if (kind == "tactic" && tacticReady) return false
+        return true
+    }
+
+    suspend fun reserveStillValid(ctx: Context, seq: String, eventStart: Long, now: Long): Boolean {
+        val m = Regex("^g(\\d)_(pre|tactic)$").find(seq) ?: return true   // avisos de treino/obra e o teste não mudam
+        val slot = m.groupValues[1].toInt(); val kind = m.groupValues[2]
+        if (!enabled(ctx, kind)) return false
+        val repo = Repo(ctx)
+        val f = repo.fieldMap(slot)
+        val nextAt = (runCatching { repo.syncRound(slot, now).at }.getOrNull() ?: f[K.MATCH_AT]?.value?.toLongOrNull())
+            ?.takeIf { !Fixtures.seasonEnded(f, repo.dao.matchesOf(slot), now) }
+        return reserveOk(kind, nextAt, eventStart, now, f[K.RIVAL_HUMAN]?.value == "Sim", kind == "tactic" && Director.tacticReady(repo, slot))
+    }
+
     /** Já está dentro da janela do aviso (e o jogo ainda não começou)? Então o aviso sai agora. */
     fun dueNow(nextAt: Long, now: Long, human: Boolean = false): Boolean = now >= nextAt - preLead(human) * MIN && now < nextAt - MIN
 
