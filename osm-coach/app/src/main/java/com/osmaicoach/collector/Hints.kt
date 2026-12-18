@@ -76,7 +76,7 @@ object Hints {
         val (inj, susp) = repo.outByDoctorOrLawyer(slot)
         val noAppealK = repo.noAppealKeys(slot)
         val reds = repo.redsOf(slot).count { r -> r !in noAppealK }
-        val noAppeal = repo.noAppealActive(slot, now)
+        val noAppeal = false // o aviso vale por jogador (noAppealKeys), nunca para o slot inteiro
         return Fresh.needs(Fresh.In(slot, repo.seenMap(slot), repo.timers(slot), matchAt, sp.any { it.games <= 1 }, now, active, lastMatch, reds, inj.size, noAppeal,
             repo.fieldMap(slot)[K.PREP_LEVEL]?.takeIf { now - it.updatedAt <= 6L * 3_600_000L }?.value,
             FormRead.lag(repo.dao.matchesOf(slot), repo.fieldMap(slot)[K.ROUND_DONE]?.value?.toIntOrNull())))
@@ -105,7 +105,7 @@ object Hints {
         val prep = repo.dao.plan(slot, "prep")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().associateWith { k -> o.optJSONObject(k)?.optBoolean("done") ?: false } } } ?: emptyMap()
         val prepAt = repo.dao.plan(slot, "prep")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().mapNotNull { k -> o.optJSONObject(k)?.optLong("at") }.maxOrNull() } }
         val (inj, susp) = repo.outByDoctorOrLawyer(slot)
-        val noAppeal = repo.noAppealActive(slot, now)
+        val noAppeal = false // o aviso vale por jogador (noAppealKeys), nunca para o slot inteiro
         val yellow = repo.dao.plan(slot, "cards")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().filter { o.optBoolean(it) }.toSet() } } ?: emptySet()
         val spec = repo.dao.plan(slot, "spec")?.json?.let { j -> JSONObject(j).let { o -> Screens.SPEC_ROLES.filter { o.has(it) }.associateWith { o.optString(it) } } } ?: emptyMap()
         val state = f[K.SLOT_STATE]?.value

@@ -1200,6 +1200,16 @@ class Repo(private val ctx: Context) {
         return last.length >= 4 && line.split(" ", ",", ".").map { Txt.key(it) }.any { it == last }
     }
 
+    /** O jogador do elenco a que o nome do advogado se refere, ou null se não há par seguro (nenhum ou mais de um). */
+    internal fun noAppealTarget(raw: String, mine: List<PlayerEntity>): String? {
+        val k = Txt.key(raw)
+        if (k.length < 3) return null
+        val exact = mine.filter { it.nameKey == k || Txt.sim(k, it.nameKey) >= 0.9f }
+        if (exact.size == 1) return exact[0].nameKey
+        if (exact.size > 1) return null
+        return mine.filter { nameMatches(raw, it) }.map { it.nameKey }.distinct().singleOrNull()
+    }
+
     private suspend fun applyExtra(slot: Int, ex: Extraction, now: Long): Int {
         // quem abriu Médico/Advogado/Especialistas já "passou" pela tela, mesmo que a leitura não tenha achado nada
         if (ex.type == ScreenType.DOCTOR || ex.type == ScreenType.LAWYER || ex.type == ScreenType.SPECIALISTS) noteScreen(slot, ex.type, now)
@@ -1238,15 +1248,13 @@ class Repo(private val ctx: Context) {
                         val cur = planJson(slot, "noappeal")
                         val names = cur.optJSONObject("names") ?: JSONObject()
                         val raw = x.optString("noAppealName").takeIf { it.isNotBlank() && it != "null" }
-                        raw?.let { names.put(Txt.key(it), now) }
-                        // não depende só do texto: resolve o nome para o jogador do elenco e, se não achar ninguém, vale para TODOS os suspensos de agora
-                        // ("não posso apresentar recurso" = não manda ninguém ao advogado enquanto o quadro não mudar)
+                        // vale SÓ para o jogador identificado com segurança NESTE slot: nome ausente, sem par no elenco ou ambíguo (2+ jogadores) não vale para ninguém
                         val mineP = dao.playersOf(slot).filter { it.owner == "MY" }
-                        val resolved = raw?.let { r -> mineP.filter { nameMatches(r, it) }.map { it.nameKey } }.orEmpty()
-                        val outNow = outByDoctorOrLawyer(slot).second
-                        val targets = if (resolved.isNotEmpty()) resolved else outNow
-                        for (k in targets) names.put(k, now)
-                        dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).put("all", resolved.isEmpty()).toString(), now))
+                        val resolved = raw?.let { r -> noAppealTarget(r, mineP) }
+                        if (resolved != null) {
+                            names.put(resolved, now)
+                            dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).toString(), now))
+                        } else Diag.log("Advogado S$slot: \"não posso apresentar recurso\" sem jogador identificado com segurança (${raw ?: "nome não lido"}); nada gravado")
                     } else if (!x.optBoolean("empty") && planJson(slot, "noappeal").length() > 0 && !x.optBoolean("card")) {
                         // outra mensagem do advogado (há recurso a fazer): zera só o aviso por rodada; os nomes sem recurso continuam
                         val cur = planJson(slot, "noappeal")
