@@ -257,6 +257,29 @@ object Overlay {
     }
 
     fun isChip(text: String): Boolean = Txt.norm(text).replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim() in CHIPS
+
+    /** Mensagens que a bolha mostrou há pouco (a foto da tela as pega: "V Nova gerada pela simulação…" virou "clube" na Classificação, 04/12). */
+    private val recent = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Long>>()
+    fun remember(text: String) {
+        val n = key(text); if (n.length < 6) return
+        recent.add(Pair(n, System.currentTimeMillis()))
+        while (recent.size > 24) recent.poll()
+    }
+    private fun key(t: String) = Txt.norm(t).replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    private val OWN = Regex(
+        "nova tatica|gerada pela simulacao|gerada e revisada|a ia nao foi usada|revisada pela ia|fique e role|^capturando|^capturado|^lendo|incompleto$|" +
+            "classificacao lida|classificacao: |resultados: |copa lida|jornada \\d+ lida|nao consegui ler|role devagar|sem o cabecalho|role ate o fim|nada valido lido"
+    )
+
+    /** Texto que é da bolha do app (não do jogo): padrões fixos + o que ela mostrou há ≤2 min. */
+    fun own(text: String): Boolean {
+        val n = key(text)
+        if (n.length < 5) return false
+        if (OWN.containsMatchIn(n)) return true
+        val now = System.currentTimeMillis()
+        // nome de clube sozinho ("Alemannia Aachen") está DENTRO da mensagem "…faltam Alemannia Aachen, …": NUNCA é texto da bolha por estar contido na mensagem ("EC Cruzeiro Belo Horizonte", 26 letras, sumia da J30 por isso); só a mensagem inteira (ou quase) conta
+        return recent.any { (m, at) -> now - at <= 120_000L && (n.contains(m) || (n.length >= 20 && Txt.sim(n, m) >= 0.8)) }
+    }
 }
 
 object Txt {
@@ -478,7 +501,10 @@ object Pos {
 object Referee {
     val LEVELS = listOf("Muito brando", "Brando", "Normal", "Rigoroso", "Muito rigoroso")
     val COLORS = listOf("azul", "verde", "amarelo", "laranja", "vermelho")
-    val TACKLES = listOf("Extremo", "Agressivo", "Normal", "Cuidadoso", "Cuidadoso")
+    /** Desarme MÁXIMO por árbitro (regra do usuário 05/12): azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja e vermelho Cuidadoso. */
+    val TACKLES = listOf("Extremo", "Extremo", "Normal", "Cuidadoso", "Cuidadoso")
+    /** Texto mostrado ao usuário (azul aceita os dois). */
+    val TACKLE_TEXT = listOf("Agressivo ou Extremo", "Extremo", "Normal", "Cuidadoso", "Cuidadoso")
 
     /** Nome válido (aceita variações digitadas/lidas); "Médio" antigo é ambíguo (amarelo ou laranja): não vale. */
     fun norm(s: String?): String? {
@@ -765,12 +791,8 @@ object SeasonScreens {
         return WORDS.any { t.contains(it) }
     }
 
-    fun seasonOver(text: String): Boolean {
-        val t = Txt.norm(text)
-        return t.contains("epoca acabou") || t.contains("fim da epoca") || t.contains("classificacao final") ||
-            t.contains("nova epoca") || t.contains("proxima epoca") || t.contains("esta liga termina") ||
-            (t.contains("a gozar") && t.contains("jogadores"))
-    }
+    /** Evidência POSITIVA de fim (SeasonGate): "nova época", "classificação final", "esta liga termina" não bastam. */
+    fun seasonOver(text: String): Boolean = SeasonGate.endEvidence(text)
 }
 
 /** Reconhece as telas do próprio OSM Coach (para nunca serem lidas como tela do jogo). */

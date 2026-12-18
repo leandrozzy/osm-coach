@@ -55,7 +55,7 @@ class Round6Test {
     @Test fun tableUsesAppNamesAndRealValues() {
         val t = Tactic("4-3-3 A", "Jogar pelas alas", 62, 78, 45, "À zona", "Sim", "Cuidadoso", "Atacar apenas", "Equilibrado", "Segurar", emptyList())
         val rows = HumanLab.table(t)
-        assertEquals(listOf("Formação", "Estilo de jogo", "Pressão", "Mentalidade", "Temporização", "Marcação", "Impedimento", "Desarme", "Avançados", "Médios", "Defesa"), rows.map { it.label })
+        assertEquals(listOf("Formação", "Estilo de jogo", "Pressão", "Estilo", "Temporização", "Marcação", "Impedimento", "Desarme", "Avançados", "Médios", "Defesa"), rows.map { it.label })
         assertEquals("62 (0–100)", rows[2].value); assertEquals("4-3-3 A", rows[0].value); assertEquals("Cuidadoso", rows[7].value)
         assertTrue(HumanLab.existsInOsm(t))
         assertFalse(HumanLab.existsInOsm(t.copy(playStyle = "Tiki-taka")))

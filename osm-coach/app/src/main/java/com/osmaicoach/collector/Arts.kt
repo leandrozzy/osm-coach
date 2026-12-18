@@ -325,7 +325,7 @@ object Arts {
         val f = repo.fieldMap(c.slot)
         val comp = f[K.COMPETITION]?.value
         val round = c.id.split("|").getOrNull(2)?.toIntOrNull()
-        val m = round?.let { r -> repo.dao.matchesOf(c.slot).firstOrNull { it.round == r } }
+        val m = round?.let { r -> repo.dao.matchesOf(c.slot).filter { it.round == r }.singleOrNull() }
         val phase = Fixtures.phase(m, round, f[K.COMP_TYPE]?.value)
         val opp = m?.let { Fixtures.opponent(it) }
         val label = "S${c.slot} • ${c.title}" + (if (round != null || m != null) " • $phase" else "") + (opp?.let { " • vs $it" } ?: "")
@@ -429,13 +429,13 @@ object Arts {
     private suspend fun postNews(ctx: Context, repo: Repo, c: Cand, f: Map<String, StoredField>, team: String, comp: String?, crest: Bitmap?, th: ArtsDraw.Theme, colors: String, ms: List<MatchEntity>, seed: Int): Bitmap? {
         val slot = c.slot
         val round = c.id.split("|").getOrNull(2)?.toIntOrNull()
-        val m = ms.firstOrNull { it.round == round } ?: return null
+        val m = ms.filter { it.round == round }.singleOrNull() ?: return null
         val oppRaw = m.opponent?.takeIf { it.isNotBlank() } ?: return null
         val opp = repo.realClub(oppRaw) ?: oppRaw
         val mine = m.scoreMine ?: return null; val theirs = m.scoreOpp ?: return null
         val res = m.result ?: return null
         val oppCrest = bmp(CrestWeb.find(ctx.filesDir, oppRaw) ?: CrestCut.find(ctx.filesDir, oppRaw))
-        val j = repo.dao.plan(slot, "mr_R$round")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val j = ReportKey.find(repo.dao, slot, m)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
         val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
         // gols lidos do relatório: "23' (casa) gol de X (assistência: Y)"
         val goalLines = ArrayList<String>()

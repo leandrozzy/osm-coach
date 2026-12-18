@@ -31,7 +31,7 @@ object OcrEngine {
         for (block in res.textBlocks) {
             for (ln in block.lines) {
                 val r = ln.boundingBox ?: continue
-                if (Overlay.isChip(ln.text)) continue
+                if (Overlay.isChip(ln.text) || Overlay.own(ln.text)) continue
                 if (Overlay.covers((r.left + r.right) / 2f / w, (r.top + r.bottom) / 2f / h)) continue
                 // Palavra a palavra: o OCR pode juntar o botão flutuante ("Encerrar") com o nome que está atrás
                 // dele ("Encerraroden"). Tira as palavras que caem sobre os botões e refaz a linha sem elas.
@@ -113,7 +113,16 @@ class FramePipeline private constructor(private val ctx: Context) {
     private var lastProcessed: LongArray? = null
     private val lastOwners = HashMap<ScreenType, Triple<Int, String, Long>>()
     private val noSlot = ArrayList<Pair<Extraction, Long>>()
+    /** Última Análise do rival com cabeçalho provado: (slot, nome do rival, hora). Só páginas rolada da MESMA sessão herdam daqui. */
+    private var reportCtx: ReportCtx? = null
+
     private var lastType: ScreenType? = null
+    // 1.4: votação entre quadros parados
+    private var voteBase: OcrResult? = null
+    private val voteBuf = ArrayList<OcrResult>()
+    private var voteDone = false
+    private var voteAt = 0L
+    private var forcedOcr: OcrResult? = null
     private var lastCheck = ""
     private var lastCheckAt = 0L
 
@@ -239,14 +248,32 @@ class FramePipeline private constructor(private val ctx: Context) {
     private suspend fun saveBigCard(slot: Int, ocr: OcrResult, bmp: Bitmap): Boolean {
         // âncora = "IDADE: NN" (só existe no cartão grande); o nome é a linha logo ACIMA dela (com ou sem o nº da camisa)
         val ageLine = ocr.lines.filter { l -> Txt.norm(l.text).startsWith("idade") && l.xc in 0.08f..0.36f && l.yc in 0.20f..0.46f }.minByOrNull { it.yc } ?: return false
-        val nameLine = ocr.lines.filter { l -> l !== ageLine && l.yc < ageLine.yc && ageLine.yc - l.yc < 0.07f && Math.abs(l.xc - ageLine.xc) < 0.10f && l.text.count { it.isLetter() } >= 3 }.maxByOrNull { it.yc } ?: return false
+        val age0 = Regex("\\d{2}").find(ageLine.text)?.value?.toIntOrNull()
+        val mine0 = dao.playersOf(slot).filter { it.owner == "MY" }
+        // nome curto (Dodô, Fati) fica em outra posição: aceita as linhas logo acima e escolhe a que casa com UM jogador do elenco
+        fun matchOf(text: String): PlayerEntity? {
+            val sh = text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim(); val kk = Txt.key(sh)
+            if (kk.length < 3) return null
+            return mine0.filter { pl ->
+                val mine = Txt.norm(pl.name).split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+                val card = Txt.norm(sh).split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }
+                (pl.nameKey == kk || (pl.nameKey.length >= 4 && kk.contains(pl.nameKey)) || Txt.sim(pl.nameKey, kk) >= 0.85 ||
+                    (mine.isNotEmpty() && mine.all { m -> card.any { c -> c == m || (m.length >= 4 && Txt.sim(c, m) >= 0.85) } })) &&
+                    (age0 == null || pl.age == null || pl.age == age0)
+            }.distinctBy { it.nameKey }.singleOrNull()
+        }
+        val cands = ocr.lines.filter { l -> l !== ageLine && l.yc < ageLine.yc && ageLine.yc - l.yc < 0.09f && Math.abs(l.xc - ageLine.xc) < 0.16f && l.text.count { it.isLetter() } >= 3 }.sortedByDescending { it.yc }
+        val nameLine = cands.firstOrNull { matchOf(it.text) != null } ?: cands.firstOrNull() ?: return false
+        // o cartão mostra o nome COMPLETO ("DOMILSON CORDEIRO DOS SANTOS") e o elenco o apelido ("Dodô"): "Definir um preço para Dodô" (Lista de transferências) traz o apelido do elenco
+        val viaPrice: PlayerEntity? = ocr.lines.asSequence().mapNotNull { l -> Regex("(?i)pre[cç]o\\s+para\\s+(.{2,})$").find(l.text.trim())?.groupValues?.get(1) }
+            .mapNotNull { matchOf(it) }.firstOrNull()
         val age = Regex("\\d{2}").find(ageLine.text)?.value?.toIntOrNull()
         val shown = nameLine.text.trim().replace(Regex("^\\d{1,2}\\s+"), "").trim()
         val k = Txt.key(shown)
         if (k.length < 3) return false
         // "JOGOS" do cartão grande (regra de jogos da nacionalidade): grava para QUALQUER jogador do meu elenco, com casamento próprio e mais tolerante
         runCatching {
-            val who = CardGames.match(shown, age, dao.playersOf(slot).filter { it.owner == "MY" })
+            val who = CardGames.match(shown, age, dao.playersOf(slot).filter { it.owner == "MY" }) ?: viaPrice
             val pos = CardGames.labelPos(ocr)
             val nowMs = System.currentTimeMillis()
             if (who != null && pos != null && nowMs - (gamesOkAt[who.nameKey] ?: 0L) < 15_000L) return@runCatching   // acabou de ler este jogador
@@ -281,7 +308,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                     (mine.isNotEmpty() && mine.all { m -> card.any { c -> c == m || (m.length >= 4 && Txt.sim(c, m) >= 0.85) } })) &&
                     (age == null || pl.age == null || pl.age == age)
             }
-            .distinctBy { it.nameKey }.singleOrNull()
+            .distinctBy { it.nameKey }.singleOrNull() ?: viaPrice
         if (p == null) return false   // pode ser de outro slot (photosFrom tenta os demais)
         runCatching { WorldOcr.bigCard(ctx, slot, p.name, shown) }   // o card mostra o NOME COMPLETO: identificação real pelo nome inteiro
         val now = System.currentTimeMillis()
@@ -308,7 +335,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         val wf = warm.toFloat() / px.size
         if (wf < 0.08f) {   // silhueta: o OSM não tem foto deste jogador
             crop.recycle(); PhotoWeb.markNone(ctx.filesDir, p.nameKey, true)
-            say("Cartão grande de ${p.name}: o OSM mostra SILHUETA (sem foto)", "ℹ ${p.name}: o OSM não tem foto dele (silhueta). Só a API pode achar; não precisa abrir de novo.")
+            say("Cartão grande de ${p.name}: o OSM mostra SILHUETA (sem foto)")
             return true
         }
         if (grad < 3.0f) { crop.recycle(); say("Cartão grande de ${p.name}: quadro borrado (nitidez ${"%.1f".format(java.util.Locale.US, grad)}), espere a tela parar"); return true }
@@ -559,8 +586,36 @@ class FramePipeline private constructor(private val ctx: Context) {
                 val n = repo.reconcileSlot(pd.slot, pd.startAt)
                 if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
             }
-            summary(pd, true)?.let { Diag.log("Resumo da tela → $it"); note(slot, it, System.currentTimeMillis()) }
+            // o resumo (quantos lidos) fica no selo do anel por 25 s: o aviso de cima some em 10 s e o usuário não via QUANTOS foram lidos
+            summary(pd, true)?.let { Diag.log("Resumo da tela → $it"); Diag.setReadMsg(2, type.name, it); note(slot, it, System.currentTimeMillis()) }
         }
+    }
+
+    private var lastFinish = 0L
+
+    /** "✅ Terminei": o usuário confirma o fim da rolagem. Conclui a leitura pendente (Plantel/Calendário/Resultado/Mercado) e fecha a mensagem das listas (Classificação/Resultados) sem inventar o que faltou. */
+    private suspend fun userFinish() {
+        var did = false
+        pending?.let { pd ->
+            if (!pd.done) {
+                // "Terminei" só ENCERRA a coleta: não prova que o fim da lista foi visto (auditoria 544–566). Sem fim visto não certifica, não remove jogador e diz "incompleta".
+                val proven = complete(pd)
+                pd.done = true; did = true
+                Diag.setRead(if (proven) 2 else 3, pd.type.name)
+                if (proven && pd.type == ScreenType.SQUAD && pd.owner != "RIVAL") runCatching {
+                    val n = repo.reconcileSlot(pd.slot, pd.startAt)   // continua exigindo 14+ jogadores e os 4 setores
+                    if (n > 0) { Diag.log("Elenco S${pd.slot}: $n jogador(es) que não estão mais no plantel saíram da lista"); UiBus.bump() }
+                }
+                summary(pd, proven)?.let { Diag.log("Resumo da tela → $it"); Diag.setReadMsg(if (proven) 2 else 3, pd.type.name, it); note(pd.slot, it, System.currentTimeMillis()) }
+            }
+        }
+        val m = Diag.readMsg
+        if (m != null && (m.startsWith("●") || m.startsWith("⚠"))) {
+            Diag.setReadMsg(3, Diag.readType, "■ Encerrado por você, leitura INCOMPLETA: " + m.drop(2).substringBefore(" — role").substringBefore(" • ou toque"))
+            did = true
+        }
+        Diag.log("Botão ✅ Terminei: leitura encerrada pelo usuário" + if (did) "" else " (nada pendente)")
+        UiBus.bump()
     }
 
     private suspend fun complete(pd: Pending): Boolean {
@@ -582,11 +637,11 @@ class FramePipeline private constructor(private val ctx: Context) {
     private suspend fun summary(pd: Pending, complete: Boolean): String? {
         val slot = pd.slot
         val f = repo.fieldMap(slot)
-        val tail = if (complete) "" else " Leitura INCOMPLETA: role até o fim para concluir."
+        val tail = if (complete) "" else " Leitura INCOMPLETA: role até o fim para concluir (ou toque na bolha → ✅ Terminei)."
         return when (pd.type) {
             ScreenType.RESULT -> {
                 val rd = pd.round ?: ResultCtx.round ?: f[K.ROUND_DONE]?.value?.toIntOrNull()
-                val j = rd?.let { repo.dao.plan(slot, "mr_R$it")?.json?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
+                val j = rd?.let { ReportKey.find(repo.dao, slot, it, ResultCtx.cup && pd.round == null)?.json?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
                 if (rd == null || j == null) null
                 else if (!j.has("sh")) "S$slot: Resultado da J$rd: não li o placar. Abra de novo e role a tela inteira (placar, estatísticas, notas)."
                 else {
@@ -599,13 +654,13 @@ class FramePipeline private constructor(private val ctx: Context) {
                         .distinctBy { Txt.key(it) }.size
                     val goalsScore = j.optInt("sh") + j.optInt("sa")
                     val lacks = buildList {
-                        if (st < 7) add("estatísticas (até Zonas de ação)"); if (rt == 0) add("notas dos jogadores")
+                        if ((j.optJSONArray("zones")?.length() ?: 0) < 3) add("estatísticas (até Zonas de ação)"); if (rt == 0) add("notas dos jogadores")
                         if (goalsRead < goalsScore) {
                             add("gols (li $goalsRead de $goalsScore: role a lista de eventos devagar até cada gol aparecer inteiro, sem botões do app por cima)")
                             Diag.log("S$slot J$rd: placar ${j.optInt("sh")}-${j.optInt("sa")} mas só $goalsRead gol(s) lido(s); eventos: " + (0 until (evArr?.length() ?: 0)).joinToString(" | ") { evArr!!.optString(it) })
                         }
                     }
-                    (if (complete) "✅" else "⚠") + " S$slot: Resultado da J$rd: ${j.optInt("sh")}-${j.optInt("sa")} • $ev eventos • $st estatísticas • $rt notas." +
+                    (if (complete && lacks.isEmpty()) "✅" else "⚠") + " S$slot: Resultado da J$rd: ${j.optInt("sh")}-${j.optInt("sa")} • $ev eventos • $st estatísticas • $rt notas." +
                         (if (lacks.isEmpty()) (if (complete) " Completo: o aprendizado foi atualizado." else tail) else " Falta: " + lacks.joinToString(", ") + ".")
                 }
             }
@@ -632,7 +687,7 @@ class FramePipeline private constructor(private val ctx: Context) {
         val atEnd = pd.type == ScreenType.SQUAD && pd.lastHadGk && pd.moved && pd.seen.size >= 18 && pd.cats.containsAll(listOf("GOL", "DEF", "MEI", "ATA"))
         val txt = summary(pd, atEnd)
         Diag.setRead(if (atEnd) 2 else 3, pd.type.name)
-        if (txt != null) { Diag.log("Resumo da tela → $txt"); note(pd.slot, txt, System.currentTimeMillis()) }
+        if (txt != null) { Diag.log("Resumo da tela → $txt"); Diag.setReadMsg(if (atEnd) 2 else 3, pd.type.name, txt); note(pd.slot, txt, System.currentTimeMillis()) }
     }
 
     private fun reportLine(slot: Int, f: Map<String, StoredField>): String {
@@ -652,10 +707,7 @@ class FramePipeline private constructor(private val ctx: Context) {
     private fun farNote(slot: Int, f: Map<String, StoredField>, type: ScreenType?, delta: String?, matchAt: Long, now: Long) {
         fun v(k: String) = f[k]?.value?.takeIf { FieldMerge.known(it) }
         val read = when (type) {
-            ScreenType.PREGAME -> {
-                val a = v(K.MY_STRENGTH); val b = v(K.RIVAL_STRENGTH)
-                if (a != null && b != null) "✅ S$slot: Pré-jogo lido — forças $a × $b." else "S$slot: Pré-jogo lido, mas não consegui ler as duas forças."
-            }
+            ScreenType.PREGAME -> return   // longe do jogo o Pré-jogo é lido o tempo todo: falar nele só enche a bolha de aviso repetido
             ScreenType.REPORT -> delta ?: run {
                 val fm = v(K.RIVAL_FORMATION); val pl = v(K.RIVAL_PLAN)
                 when {
@@ -665,7 +717,6 @@ class FramePipeline private constructor(private val ctx: Context) {
                     else -> "S$slot: Análise do rival: não consegui ler formação nem estilo."
                 }
             }
-            ScreenType.SQUAD -> "S$slot: Plantel do rival lido."
             else -> return
         }
         val h = ((matchAt - now) / 3_600_000L).coerceAtLeast(0)
@@ -696,7 +747,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             val missing = Director.groups(f, now).filter { !it.ok }
             val read = when (type) { ScreenType.PREGAME -> "Pré-jogo"; ScreenType.REPORT -> "Análise do rival"; ScreenType.SQUAD -> "Plantel do rival"; else -> null }
             note(slot, (delta ?: ("S$slot:" + (read?.let { " $it lido." } ?: ""))) + " Falta ler: " +
-                missing.joinToString(" • ") { it.name.substringBefore(" (") + " (" + it.missing.joinToString(", ").take(60) + ")" } + ". Veja o caminho em Hoje → Para fazer.", now, 5 * 60_000L)
+                missing.joinToString(" • ") { it.name.substringBefore(" (") + " (" + it.missing.joinToString(", ").take(60) + ")" } + (if (missing.any { "formação" in it.missing }) ". Na Análise do rival, vire para a tela do CAMPO (a que escreve \"Formação: …\") e role até o fim." else ". Veja o caminho em Hoje → Para fazer."), now, 5 * 60_000L)
             return
         }
         if (matchAt - now > Director.TACTIC_WINDOW_MS) {
@@ -766,8 +817,8 @@ class FramePipeline private constructor(private val ctx: Context) {
         }
     }
 
-    private var seasonSlot: Int? = null
-    private var seasonSlotAt = 0L
+    /** Fluxo de fim de temporada provado por NOME (slot + edição); invalidado na central, no pré-jogo e ao trocar de slot. */
+    private var seasonSess: SeasonGate.Session? = null
     private var reportCandidates = 0
     private var resultSaved = 0
     private var pregameSaved = 0
@@ -1172,10 +1223,14 @@ class FramePipeline private constructor(private val ctx: Context) {
         } catch (e: Exception) { Diag.lastError = "Escudo do Pré-jogo: " + (e.message ?: "erro") }
     }
 
+    @Volatile var a11yNodes: List<A11yReader.Node>? = null
+    private var lastA11yLogAt = 0L
+
     suspend fun onShot(sessionId: String, bmp: Bitmap) {
         mutex.withLock {
             ensureMachine(sessionId)
             Diag.lastShotAt = System.currentTimeMillis()
+            if (Diag.finishReq > lastFinish) { lastFinish = Diag.finishReq; runCatching { userFinish() } }
 
             val tiny = Bitmap.createScaledBitmap(bmp, FrameHash.W, FrameHash.H, true)
             val tpx = IntArray(FrameHash.W * FrameHash.H)
@@ -1191,12 +1246,28 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Pré-jogo alterna sozinho força <-> bônus nos círculos (mudança pequena na imagem): relê a cada 3 s.
             val need = if (lastType == ScreenType.PREGAME && nowGate - lastProcessedAt >= 3000L) 1
             else if (nowGate - lastProcessedAt < 2500L) 60 else 24
-            if (dist < need) {
+            if (dist < need && forcedOcr == null) {
+                // 1.4: tela PARADA com números que decidem algo: lê mais 2 quadros e decide cada número por maioria
+                val vb = voteBase
+                if (vb != null && !voteDone && lastType in FrameVote.TYPES && dist <= 3 && nowGate - voteAt >= 700L && (lastType != ScreenType.OTHER_OSM || League.isStandingsScreen(vb))) {
+                    voteAt = nowGate
+                    voteBuf.add(OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx))
+                    if (voteBuf.size >= FrameVote.EXTRA) {
+                        voteDone = true
+                        val m = FrameVote.merge(listOf(vb) + voteBuf)
+                        if (m.changed + m.dropped > 0) {
+                            Diag.log("Votação entre quadros parados: ${m.changed} número(s) decidido(s) por maioria, ${m.dropped} sem maioria (ficam não lidos)")
+                            forcedOcr = m.ocr
+                        }
+                    }
+                    if (forcedOcr == null) return
+                } else {
                 if (!dupCounted) {
                     Diag.dedup.incrementAndGet()
                     dupCounted = true
                 }
                 return
+                }
             }
             dupCounted = false
 
@@ -1214,9 +1285,19 @@ class FramePipeline private constructor(private val ctx: Context) {
                 return
             }
 
-            val ocr = OcrEngine.read(bmp)
+            val forced = forcedOcr; forcedOcr = null
+            val a11y = runCatching { a11yNodes?.let { A11yReader.toOcr(it, bmp.width, bmp.height) }?.takeIf { A11yReader.usable(it) } }.getOrNull()
+            val useA11y = false   // a acessibilidade NUNCA substitui o OCR (sujou nomes em 11/12)
+            val ocr = if (useA11y) a11y!! else forced ?: OcrZoom.refine(bmp, OcrEngine.read(bmp), ctx).also { o ->
+                if (a11y != null && forced == null && now - lastA11yLogAt > 20000L) {
+                    lastA11yLogAt = now
+                    runCatching { Diag.log("Leitura por acessibilidade (só comparação): " + A11yReader.compare(o, a11y)) }
+                }
+            }   // 1.1: relê ampliado só os números que não fecham a conta; 1.4: ou o resultado da votação
+            if (forced == null) { voteBase = ocr; voteBuf.clear(); voteDone = false }
             lastProcessedAt = now
             Diag.ocr.incrementAndGet()
+            runCatching { BattleCrops.fromScreen(ctx, ocr, bmp) }   // cabeçalho da batalha: escudo do adversário
             photosFrom(machine.current, ocr, bmp)   // antes de qualquer descarte: o cartão grande pode ter o painel do app por cima
             // Tela do próprio OSM Coach (barra "Hoje/Sessões/Slots/Diretor/Ajustes" ou textos dele): não é o jogo.
             if (OwnApp.looksLikeApp(ocr.fullText)) {
@@ -1230,6 +1311,10 @@ class FramePipeline private constructor(private val ctx: Context) {
             val type = ScreenClassifier.classify(ocr, topBar)
             Diag.currentType = type.name
             lastType = type
+            // 1.3: pedido "guardar print de referência" (Ajustes ou bolha): o primeiro quadro com campos medidos é salvo na resolução original
+            if (RefBank.armed.get() && forced == null) runCatching {
+                RefBank.capture(ctx, bmp, ocr, type)?.let { RefBank.armed.set(false); Diag.setReadMsg(2, type.name, "📌 Print de referência guardado (${it.type})") }
+            }
             if (type != ScreenType.NOISE && type != ScreenType.NON_OSM) {
                 // texto lido com a posição de cada linha: é o que permite conferir depois o que o app viu
                 // (telas do fim do jogo, plantel inteiro, pré-jogo com os bônus)
@@ -1271,12 +1356,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             Diag.parsed.incrementAndGet()
 
             // Rolando a lista o cabeçalho some: reaproveita o dono lido por último (mesmo tipo e slot, até 10 min).
-            if (type == ScreenType.REPORT) {
-                val rn = machine.current?.let { repo.fieldMap(it)[K.RIVAL_TEAM]?.value }
-                val mentions = Parsers.isAnalysis(ocr) ||
-                    (rn != null && Txt.key(rn).length >= 4 && Txt.key(ocr.fullText).contains(Txt.key(rn)))
-                if (!mentions) ex = Extraction(ScreenType.REPORT, needsAi = true, note = "sem nome do rival")
-            }
+            if (type == ScreenType.REPORT) ex = ReportRoute.prepare(ex, ocr, machine.current, reportCtx, machine.current?.let { repo.fieldMap(it)[K.ROUND]?.value }, now)
             if (ex.ownerTeam == null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                 val lo = lastOwners[type]
                 if (lo != null && now - lo.third < 600000L && lo.first == (machine.current ?: -1)) {
@@ -1286,6 +1366,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Trocou de tipo de tela: o dono da lista anterior deixa de valer.
             if (type == ScreenType.HUB || type == ScreenType.PREGAME || type == ScreenType.MARKET) {
                 lastOwners.clear()
+                reportCtx = null
             } else if (type == ScreenType.SQUAD) {
                 lastOwners.remove(ScreenType.CALENDAR)
             } else if (type == ScreenType.CALENDAR) {
@@ -1362,6 +1443,12 @@ class FramePipeline private constructor(private val ctx: Context) {
 
             val own = ex.ownerTeam
             val cur = asg.slot
+            if (type == ScreenType.REPORT) {
+                val rv = ex.teamCandidates.firstOrNull()
+                if (cur != null && rv != null) reportCtx = ReportCtx(cur, rv, now, repo.fieldMap(cur)[K.ROUND]?.value)
+                else if (cur == null && ex.teamCandidates.isNotEmpty()) Diag.log("Análise do rival (${ex.teamCandidates.joinToString(" / ")}): ${asg.reason} — nada gravado")
+                else if (cur == null) Diag.log("Análise do rival sem cabeçalho e sem sessão provada — nada gravado")
+            }
             if (own != null && cur != null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                 lastOwners[type] = Triple(cur, own, now)
             }
@@ -1370,6 +1457,7 @@ class FramePipeline private constructor(private val ctx: Context) {
             // Telas de dados lidas antes de o slot ser reconhecido (entrou no slot por uma tela sem nome do time):
             // ficam guardadas e vão para o slot assim que ele é identificado, sem passar pela central no meio.
             val asgSlot = asg.slot
+            if (type == ScreenType.HUB || type == ScreenType.PREGAME || (asgSlot != null && seasonSess?.let { it.slot != asgSlot } == true && !SeasonGate.inherited(asg.reason))) seasonSess = null
             if (type == ScreenType.HUB) {
                 noSlot.clear()
             } else if (asgSlot == null && (type == ScreenType.REPORT || type == ScreenType.PREGAME || type == ScreenType.SQUAD)) {
@@ -1377,11 +1465,14 @@ class FramePipeline private constructor(private val ctx: Context) {
                 while (noSlot.size > 15) noSlot.removeAt(0)
             } else if (asgSlot != null && noSlot.isNotEmpty()) {
                 var late = 0
-                for ((e, at) in noSlot) if (now - at < 300000L) late += repo.apply(asgSlot, e, "ocr", at)
-                Diag.log("${noSlot.size} tela(s) lidas antes de reconhecer o slot → S$asgSlot (+$late campos)")
+                var used = 0
+                val ids = machine.identities(known)
+                for ((e, at) in noSlot) if (now - at < 300000L && ReportRoute.pendingFits(e, asgSlot, ids)) { late += repo.apply(asgSlot, e, "ocr", at); used++ }
+                Diag.log("${noSlot.size} tela(s) lidas antes de reconhecer o slot: $used confirmada(s) para S$asgSlot (+$late campos), ${noSlot.size - used} descartada(s) por não provar o rival/time")
                 noSlot.clear()
             }
             var changed = repo.apply(asg.slot, ex, "ocr", now)
+            if (asg.slot != null && (type == ScreenType.PREGAME || type == ScreenType.CALENDAR)) runCatching { if (repo.repairSeasonOver(asg.slot, now)) UiBus.bump() }
             if (changed > 0) UiBus.bump()   // tudo o que a captura gravou aparece no app sozinho
             if (asgSlot != null && type == ScreenType.SQUAD && (ex.ownerTeam != null || pending?.let { it.slot == asgSlot && it.type == ScreenType.SQUAD } == true) && ex.players.isNotEmpty()) runCatching { saveFlagThumbs(bmp, asgSlot, ex.players) }
             if (type == ScreenType.SQUAD && changed > 0) AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PhotoWeb.run(ctx) } }   // jogador novo (comprado) entra na fila já
@@ -1389,20 +1480,23 @@ class FramePipeline private constructor(private val ctx: Context) {
             // o Calendário mostra o escudo de cada rival: guarda uma vez por clube (só grava o que ainda não tem)
             if (type == ScreenType.CALENDAR) { saveCalendarCrests(bmp, ex.matches); saveStripCrests(bmp, ex.crests) }
             runCatching { Parsers.bossCoins(ocr)?.let { Coins.saveBalance(repo, it, now) } }
-            runCatching { repo.smartReads(asg.slot, type, ocr, now) }
+            runCatching { repo.smartReads(asg.slot, type, ocr, now, img) }
             // Fim da competição / diretoria: não é tela de adversário. Vai para o aprendizado do slot (reconhecido pela
             // navegação ou pelo nome do meu time na classificação) e "a época acabou" encerra a competição do slot.
             if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {
                 val full = Txt.key(ocr.fullText)
                 val byName = known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct()
-                // telas sem nome de time ("A época acabou...") seguem o slot da tela de fim de época vista há pouco
-                val ss = asgSlot ?: byName.singleOrNull() ?: seasonSlot?.takeIf { now - seasonSlotAt < 180000L }
-                if (ss != null) {
-                    seasonSlot = ss
-                    seasonSlotAt = now
+                // 77ª: o NOME manda; sem nome só vale sessão provada da mesma edição; herança/último slot aberto não provam nada
+                val res = SeasonGate.resolve(repo, byName, asgSlot, asg.reason, seasonSess, now)
+                if (res != null) {
+                    val (ss, proof) = res
+                    val eid = SeasonGate.peekEdition(repo, ss)
                     val sr = Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value)
-                    changed += repo.recordSeasonScreen(ss, sr, now)
-                    Diag.log("Fim de temporada/direção → S$ss" + (sr.rank?.let { " (${it}º lugar)" } ?: "") + (if (sr.over) " • competição encerrada" else ""))
+                    if (proof == SeasonGate.Proof.NAME && eid != null) seasonSess = SeasonGate.Session(ss, eid, now)
+                    changed += repo.recordSeasonScreen(ss, sr, now, proof, eid)
+                    Diag.log("Fim de temporada/direção → S$ss (${proof.name})" + (sr.rank?.let { " (${it}º lugar)" } ?: "") + (if (sr.over) " • evidência de fim lida" else ""))
+                } else {
+                    Diag.log("Fim de temporada/direção: slot NÃO provado (${if (byName.size > 1) "nomes de ${byName.size} slots" else "sem nome do time e sem sessão provada"}; navegação: ${asg.reason}) — nada gravado")
                 }
             }
             val rivalSquad = type == ScreenType.SQUAD && asgSlot != null && ex.ownerTeam != null &&
@@ -1551,11 +1645,10 @@ class FramePipeline private constructor(private val ctx: Context) {
     suspend fun replaySession(sessionId: String, onStep: (Int, Int) -> Unit = { _, _ -> }): ReplayResult {
         val list = dao.screensOfSession(sessionId).filter { it.imagePath != null && File(it.imagePath).exists() }
         var read = 0
+        var skippedSeason = 0
         var fields = 0
         val bySlot = HashMap<Int, Int>()
         val owners = HashMap<ScreenType, Triple<Int, String, Long>>()
-        var lastSeasonSlot: Int? = null
-        var lastSeasonAt = 0L
         for ((i, s) in list.withIndex()) {
             onStep(i, list.size)
             val bmp = BitmapFactory.decodeFile(s.imagePath ?: continue) ?: continue
@@ -1563,9 +1656,13 @@ class FramePipeline private constructor(private val ctx: Context) {
                 val img = ImageIo.toImg(bmp)
                 val ocr = OcrEngine.read(bmp)
                 val type = ScreenClassifier.classify(ocr, PixelProbe.isOsmTopBar(img))
+                read++
+                if (!SeasonGate.canApplyReplayFrame(type, ocr.fullText)) {
+                    skippedSeason++
+                    continue
+                }
                 photosFrom(s.slotId.takeIf { it in 1..4 }, ocr, bmp)
                 var ex = parse(ocr, type, img, s.at)
-                read++
                 val known = repo.knownIdentities()
                 // o slot gravado na hora da captura veio da navegação: vale; sem ele, tenta pelos nomes da tela
                 val slot = s.slotId.takeIf { it in 1..4 } ?: when (type) {
@@ -1581,17 +1678,7 @@ class FramePipeline private constructor(private val ctx: Context) {
                 if (slot != null && ex.ownerTeam != null && (type == ScreenType.SQUAD || type == ScreenType.CALENDAR)) {
                     owners[type] = Triple(slot, ex.ownerTeam!!, s.at)
                 }
-                var changed = if (type == ScreenType.HUB || slot != null) repo.apply(slot, ex, "reprocess", s.at) else 0
-                if (type == ScreenType.OTHER_OSM && SeasonScreens.isSeasonScreen(ocr.fullText)) {
-                    val full = Txt.key(ocr.fullText)
-                    val ss = slot ?: known.filter { id -> id.names.any { it.length >= 5 && full.contains(it) } }.map { it.slot }.distinct().singleOrNull()
-                        ?: lastSeasonSlot?.takeIf { s.at - lastSeasonAt < 180000L }
-                    if (ss != null) {
-                        lastSeasonSlot = ss
-                        lastSeasonAt = s.at
-                        changed += repo.recordSeasonScreen(ss, Parsers.seasonSummary(ocr, repo.fieldMap(ss)[K.TEAM]?.value), s.at)
-                    }
-                }
+                val changed = if (type == ScreenType.HUB || slot != null) repo.apply(slot, ex, "reprocess", s.at) else 0
                 if (changed > 0 && slot != null) bySlot[slot] = (bySlot[slot] ?: 0) + changed
                 fields += changed
             } catch (e: Exception) {
@@ -1601,7 +1688,8 @@ class FramePipeline private constructor(private val ctx: Context) {
             }
         }
         onStep(list.size, list.size)
-        for (slot in 1..4) runCatching { repo.syncRound(slot) }
+        // Uma sessão composta só de telas finais antigas não deve disparar escrita nem limpeza indireta.
+        if (skippedSeason == 0 || read > skippedSeason) for (slot in 1..4) runCatching { repo.syncRound(slot) }
         return ReplayResult(list.size, read, fields, bySlot)
     }
 }
@@ -1618,5 +1706,27 @@ object SigCompare {
         k == K.RIVAL_FORMATION -> (Formations.canonical(a) ?: a) != (Formations.canonical(b) ?: b)
         k == K.RIVAL_PLAN -> (Osm.style(a) ?: Txt.key(a)) != (Osm.style(b) ?: Txt.key(b))
         else -> Txt.key(a) != Txt.key(b)
+    }
+}
+
+/** Identidade provada da última Análise do rival: slot, nome do rival, hora e rodada do slot nesse momento. */
+data class ReportCtx(val slot: Int, val rival: String, val at: Long, val round: String?)
+
+/** Identidade da Análise do rival antes de gravar: página rolada só herda a identidade provada da Análise anterior do MESMO slot (≤10 min). */
+object ReportRoute {
+    /** Uma leitura guardada sem slot só pode ir para o slot cujo rival/time ela prova (nada de "primeiro slot reconhecido"). */
+    fun pendingFits(e: Extraction, slot: Int, ids: List<SlotIdentity>): Boolean = when (e.type) {
+        ScreenType.REPORT -> e.teamCandidates.isNotEmpty() && SlotMatcher.matchRival(e.teamCandidates, ids)?.slot == slot
+        ScreenType.PREGAME -> e.teamCandidates.isNotEmpty() && SlotMatcher.match(e.teamCandidates, e.roundRead, ids)?.slot == slot
+        ScreenType.SQUAD -> e.ownerTeam != null && (SlotMatcher.match(listOf(e.ownerTeam), null, ids)?.takeIf { it.conf >= 0.85 }?.slot == slot ||
+            SlotMatcher.matchRival(listOf(e.ownerTeam), ids)?.slot == slot)
+        else -> false
+    }
+
+    fun prepare(ex: Extraction, ocr: OcrResult, current: Int?, ctx: ReportCtx?, curRound: String?, now: Long): Extraction {
+        if (ex.teamCandidates.isNotEmpty()) return ex
+        // mesma sessão = mesmo slot, ≤10 min E a rodada do slot não mudou (mesmo rival em outra rodada é OUTRA partida)
+        if (ctx != null && ctx.slot == current && now - ctx.at < 600000L && ctx.round == curRound && Parsers.isAnalysis(ocr)) return ex.copy(teamCandidates = listOf(ctx.rival))
+        return if (Parsers.isAnalysis(ocr)) ex else Extraction(ScreenType.REPORT, needsAi = true, note = "sem nome do rival")
     }
 }

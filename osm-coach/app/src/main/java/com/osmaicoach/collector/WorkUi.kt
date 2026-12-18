@@ -331,3 +331,73 @@ internal fun KnowledgeFold(scope: kotlinx.coroutines.CoroutineScope) {
 
 // ---------------------------------------------------------------- Por quê / Lado a lado / Último jogo / Aprendizado
 
+
+/** Ajustes → Fontes de aprendizado: o app aprende sozinho (automático, em segundo plano); aqui só se inclui, altera ou exclui sites e se vê o que funciona. */
+@Composable
+internal fun TipsWeeklyFold(scope: kotlinx.coroutines.CoroutineScope) {
+    val ctx = LocalContext.current
+    val tick = rememberTick(4000L)
+    val ver = UiBus.version
+    var tv by remember { mutableIntStateOf(0) }
+    val st = rememberLoaded<TipsWeekly.State?>(null, tick, "$ver$tv") { TipsWeekly.state(Repo(ctx)) }
+    val items = rememberLoaded<List<TipsSources.Item>?>(null, ver, "src$tv") { TipsSources.load(Repo(ctx)) }
+    val web = rememberLoaded<org.json.JSONObject?>(null, tick, "web$ver") { WebKnow.status(Repo(ctx)) }
+    val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+    fun at(t: Long?) = if (t == null || t <= 0L) "nunca" else fmt.format(java.util.Date(t))
+    var newName by remember { mutableStateOf("") }
+    var newUrl by remember { mutableStateOf("") }
+    var editId by remember { mutableStateOf<String?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    fun update(f: (List<TipsSources.Item>) -> List<TipsSources.Item>) { scope.launch(Dispatchers.IO) { val repo = Repo(ctx); TipsSources.save(repo, f(TipsSources.load(repo))); tv++ } }
+    Fold("📚", "Fontes de aprendizado", st?.takeIf { it.lastOk != null }?.let { "válida em ${at(it.lastOk)}" } ?: "automático") {
+        Text("O app aprende sozinho, em segundo plano e sem notificação, para gerar táticas melhores (você não precisa fazer nada). Aqui você só inclui, altera ou exclui sites. Cada fonte mostra se respondeu.", fontSize = 12.5.sp, color = C.MUTED)
+        if (st != null && st.lastTry > 0L) Text(TipsWeekly.summary(st, null) + " (última tentativa ${at(st.lastTry)}; próxima ${at(st.nextAt)})", fontSize = 12.5.sp, color = if (st.verifiedAny) C.OK else C.WARN, modifier = Modifier.padding(top = 6.dp))
+        if (st != null && st.lastTry > 0L) Text("Cobertura da varredura: " + (if (st.swept > 0) "${st.swept} de ${TipsWeekly.catalog().size} combinações (formação × estilo) nesta rodada; continua sozinha." else "última varredura completa (${TipsWeekly.catalog().size} combinações)") + ". \"Funciona\" = a fonte respondeu; não garante dica para toda tática.", fontSize = 11.5.sp, color = C.MUTED)
+        val stat = st?.sources?.associateBy { it.id } ?: emptyMap()
+        for (it in items ?: emptyList()) {
+            val s = stat[it.id]
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = it.on, onCheckedChange = { v -> update { l -> l.map { x -> if (x.id == it.id) TipsSources.Item(x.id, x.label, x.url, v, x.custom) else x } } })
+                    Text("  " + it.label, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    if (it.custom) TextButton(onClick = { editId = it.id; newName = it.label; newUrl = it.url; err = null }) { Text("Editar") }
+                    TextButton(onClick = { update { l -> l.filter { x -> x.id != it.id } } }) { Text("Excluir") }
+                }
+                Text(
+                    when {
+                        !it.on -> "Desligada."
+                        s == null -> "Ainda não consultada."
+                        s.err == null && s.found == 0 -> "🟡 Responde, mas sem resultado útil (${at(s.tried)})"
+                        s.err == null -> "✅ Funciona: ${s.found} resultado(s) (${at(s.tried)})"
+                        else -> "⚠ Não funciona: ${s.err} (${at(s.tried)}). Pode excluir."
+                    }, fontSize = 12.sp, color = if (!it.on || s == null) C.MUTED else if (s.err == null) C.OK else C.WARN, modifier = Modifier.padding(start = 56.dp)
+                )
+            }
+        }
+        // páginas de táticas lidas pela base de conhecimento (só status)
+        val pages = web?.optJSONArray("pages")
+        if (pages != null && pages.length() > 0) {
+            Text("Páginas de táticas (lidas sozinhas 1× por semana):", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+            for (k in 0 until pages.length()) pages.optJSONObject(k)?.let { p ->
+                val ok = p.optInt("http") in 200..299
+                Text((if (ok) "✅ " else "⚠ ") + p.optString("url").substringAfter("//").take(44) + (if (ok) " — responde" else " — não responde (HTTP ${p.optInt("http")})"), fontSize = 12.sp, color = if (ok) C.OK else C.WARN)
+            }
+        }
+        Text(if (editId == null) "Incluir site" else "Alterar site", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
+        OutlinedTextField(newName, { newName = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(newUrl, { newUrl = it; err = null }, label = { Text("Endereço (https://…; use {q} onde vai a busca)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        err?.let { Text(it, fontSize = 12.sp, color = C.WARN) }
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                val u = newUrl.trim()
+                if (!TipsSources.valid(u)) { err = "Endereço inválido: precisa começar com https:// e não ter espaço."; return@OutlinedButton }
+                val eid = editId
+                update { l -> if (eid != null) l.map { x -> if (x.id == eid) TipsSources.Item(if (x.url == u) x.id else "c" + System.currentTimeMillis(), newName.ifBlank { TipsSources.host(u) }, u, x.on, true) else x }
+                    else l + TipsSources.Item("c" + System.currentTimeMillis(), newName.ifBlank { TipsSources.host(u) }, u, true, true) }
+                editId = null; newName = ""; newUrl = ""
+            }) { Text(if (editId == null) "➕ Incluir" else "💾 Salvar") }
+            if (editId != null) TextButton(onClick = { editId = null; newName = ""; newUrl = ""; err = null }) { Text("Cancelar") }
+        }
+        Text("O app só lê o texto público da página; nunca contorna login ou CAPTCHA. A dica só vale se a formação e o estilo aparecem na mesma frase.", fontSize = 11.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 6.dp))
+    }
+}

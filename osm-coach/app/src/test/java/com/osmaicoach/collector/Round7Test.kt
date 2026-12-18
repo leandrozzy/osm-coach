@@ -97,8 +97,15 @@ class Round7Test {
     @Test fun newReadingShowsRecomputingStateNotRevised() {
         val oldSig = TacticDecision.sigOf(fields().plus(K.RIVAL_PLAN to sf("Jogo de passe")))      // a geração anterior viu OUTRO estilo
         val v = TacticDecision.decide(inp(sig = oldSig, played = played(plan())))
-        assertTrue(v.recomputing); assertEquals(TacticDecision.State.FALTA, v.state)
+        assertFalse(v.recomputing); assertNotNull(v.action)   // leitura nova SEM geração em curso: não finge "gerando"
+        assertEquals(TacticDecision.State.FALTA, v.state)
         assertTrue(v.lines.first().contains("anterior")); assertTrue(v.changes.isEmpty())
+    }
+
+    @Test fun generatingFlagShowsRecomputing() {
+        val oldSig = TacticDecision.sigOf(fields().plus(K.RIVAL_PLAN to sf("Jogo de passe")))
+        val v = TacticDecision.decide(inp(sig = oldSig, played = played(plan()), gen = true))
+        assertTrue(v.recomputing)
     }
 
     @Test fun repeatedReadingAndStrengthJitterDoNotRecompute() {
@@ -221,8 +228,8 @@ class Round7Test {
 
     // ------------------------------------------------------------------ navegação
     @Test fun chartsTabSitsNextToHistoryWithoutChangingOldIds() {
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 9, 7, 8), SlotNav.ORDER)
+        assertEquals(listOf(0, 1, 2, 3, 10, 4, 5, 6, 9, 7, 8), SlotNav.ORDER)
         assertEquals(6, SlotNav.ORDER[SlotNav.ORDER.indexOf(SlotNav.CHARTS) - 1])
-        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6, 7, 8), SlotNav.ORDER.filter { it != SlotNav.CHARTS }.toSet())
+        assertEquals(setOf(0, 1, 2, 3, 4, 5, 6, 7, 8), SlotNav.ORDER.filter { it != SlotNav.CHARTS && it != SlotNav.STANDINGS }.toSet())
     }
 }

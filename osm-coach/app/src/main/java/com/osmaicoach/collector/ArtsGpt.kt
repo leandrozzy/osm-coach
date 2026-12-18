@@ -120,7 +120,7 @@ object ArtsGpt {
         val campanha = if (ms.isEmpty()) "a temporada ainda não teve jogos lidos (NÃO escreva campanha, vitórias, gols nem aproveitamento: ainda não existem)" else "${v}V ${e}E ${d}D, aproveitamento $aprov%, gols ${ms.sumOf { it.scoreMine ?: 0 }} × ${ms.sumOf { it.scoreOpp ?: 0 }}"
         /** Gols do jogo (os DOIS lados, com minuto e autor quando lidos), como na capa de jornal. */
         suspend fun goalsBlock(m: MatchEntity, opp: String): String {
-            val j = repo.dao.plan(slot, "mr_R${m.round}")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            val j = ReportKey.find(repo.dao, slot, m)?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
             val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
             val goals = ArrayList<Triple<String?, String, Boolean?>>()
             val evs = j?.optJSONArray("events")
@@ -190,7 +190,7 @@ object ArtsGpt {
                 val m = last ?: return null
                 val opp = repo.realClub(m.opponent) ?: return null
                 val res = when (m.result) { "V" -> "VITÓRIA"; "D" -> "DERROTA"; else -> "EMPATE" }
-                val j = repo.dao.plan(slot, "mr_R${m.round}")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                val j = ReportKey.find(repo.dao, slot, m)?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
                 val mineHome = j?.takeIf { it.has("mineHome") }?.optBoolean("mineHome") ?: m.home
                 val assistOf = HashMap<String, String>()
                 val goals = ArrayList<Triple<String?, String, Boolean?>>()

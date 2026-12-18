@@ -30,6 +30,34 @@ object Formations {
 
     fun seenList(): List<String> = seen.toList()
 
+    private val RX_SCREEN = Regex("(?<![\\d-])([3-6]-\\d-\\d(?:-\\d)?)(?![\\d-])(?:(?: ?)([A-D])(?![A-Za-zÀ-ÿ0-9])|([a-d])(?![A-Za-zÀ-ÿ0-9]))?")
+
+    /**
+     * Formação lida de TEXTO DE TELA (OCR ou IA), validada inteira: base do catálogo do OSM (soma 10, 24 formações,
+     * inclusive 6-3-1), letra só se foi realmente lida e existe para aquela base. Sem letra devolve só a base
+     * (nunca inventa A/B); letra inexistente ("4-3-3 C") = ambíguo = null; letra solta em base sem variantes é ignorada.
+     */
+    fun readScreen(text: String?): String? {
+        val t = text ?: return null
+        for (m in RX_SCREEN.findAll(t)) {
+            val base = m.groupValues[1]
+            if (lines(base).isEmpty() || base !in BASES) continue
+            val letter = (m.groupValues[2].ifEmpty { m.groupValues[3] }).uppercase()
+            val hasVariants = variants(base).any { it.contains(" ") }
+            if (!hasVariants || letter.isEmpty()) return base
+            val full = "$base $letter"
+            if (full in ALL) return full
+            return null
+        }
+        return null
+    }
+
+    /** O mesmo jogo? Leitura sem letra bate com qualquer variante da mesma base; com letra, só a mesma. */
+    fun sameRead(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return if (a.contains(" ") && b.contains(" ")) a == b else base(a) == base(b)
+    }
+
     /** "4-3-3b", "4-3-3 B", "433B" -> "4-3-3 B" (sem checar catálogo). */
     fun parse(s: String?): String? {
         val t = (s ?: "").trim()
@@ -186,7 +214,7 @@ object TacticEngine {
         val rivalStyle: String? = null,
         /** Treino secreto do rival (cadeado): tática e força dele escondidas. */
         val rivalSecret: Boolean = false,
-        /** Batalha: só a vitória conta. */
+        /** Batalha: preferência por buscar a vitória (não é fato matemático sem regra/placar/jogos pendentes confirmados). */
         val mustWin: Boolean = false
     )
 
@@ -382,7 +410,7 @@ object TacticEngine {
             styleNote = "Estilo ${bestStyle.formation} escolhido pelo histórico: ${bestStyle.v}V ${bestStyle.e}E ${bestStyle.d}D em ${bestStyle.games} jogos."
         }
 
-        // Desarme pelo termômetro do árbitro: azul Extremo, verde Agressivo, amarelo Normal, laranja/vermelho Cuidadoso.
+        // Desarme pelo termômetro do árbitro: azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja/vermelho Cuidadoso.
         val tackle = Referee.tackle(inp.referee) ?: "Normal"
         // Disciplina: se nos últimos jogos o time cometeu muitas faltas, desarme Normal mesmo contra rival fraco.
         val foulRows = inp.history.filter { it.fouls != null }.takeLast(3)
@@ -429,7 +457,7 @@ object TacticEngine {
         }
         val refName = Referee.norm(inp.referee)
         if (refName != null) {
-            notes.add("Árbitro $refName (termômetro ${Referee.color(refName)}): desarme $tackle.")
+            notes.add("Árbitro $refName (termômetro ${Referee.color(refName)}): desarme ${Referee.TACKLE_TEXT[Referee.level(refName) ?: 2]}.")
         } else {
             notes.add("Árbitro não lido: desarme Normal. Abra o pré-jogo para ler o termômetro.")
         }
@@ -577,7 +605,7 @@ object TacticEngine {
             if (styleF == "Contra-ataque" && Osm.style(inp.rivalStyle) == "Contra-ataque") {
                 styleF = "Jogo de passe"; win.add("jogo de passe (o rival também espera no contra-ataque)")
             }
-            notes.add(0, "⚔ Batalha: só a vitória conta" + (if (win.isNotEmpty()) " — " + win.joinToString(", ") else "") + ".")
+            notes.add(0, "⚔ Batalha: priorizo a vitória (preferência; empate só basta se a regra e os outros jogos confirmarem)" + (if (win.isNotEmpty()) " — " + win.joinToString(", ") else "") + ".")
         }
         // Treino secreto: o rival humano escondeu a tática e a força. Nada de aposta que depende de saber o que ele faz.
         if (inp.rivalSecret) {

@@ -1,5 +1,6 @@
 package com.osmaicoach.collector
 
+import androidx.room.withTransaction
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,6 +9,7 @@ import org.json.JSONObject
 object ResultCtx {
     var slot: Int = 0
     var round: Int? = null
+    var cup: Boolean = false
     var at: Long = 0L
 }
 
@@ -15,6 +17,9 @@ object ResultCtx {
 private val LEARN_SEEN = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 class Repo(private val ctx: Context) {
+    /** Várias gravações de planos tudo-ou-nada (uma transação do Room). */
+    suspend fun <T> tx(block: suspend () -> T): T = CoachDb.get(ctx).withTransaction { block() }
+
     /** Ajuste simples do app (SharedPreferences "settings"). */
     fun setting(key: String, def: String): String = Settings.get(ctx, key, def)
 
@@ -44,11 +49,17 @@ class Repo(private val ctx: Context) {
             val o = old[k]?.let { StoredField(it.fvalue, it.conf, it.updatedAt) }
             // leitura de uma tela mais antiga que o dado guardado (reprocessamento, telas aplicadas com atraso) não volta atrás
             if (o != null && now < o.updatedAt && FieldMerge.known(o.value)) continue
-            if (k == K.TEAM && o != null && old[k]?.source != "manual") when (FieldMerge.teamClash(o.value, r.value)) {
+            if ((k == K.TEAM || k == K.HUB_TITLE) && o != null && old[k]?.source != "manual") when (FieldMerge.teamClash(o.value, r.value)) {
                 1 -> continue                                                                    // "Demirovic Red Bull Bragantino": nome de jogador colado no time
                 2 -> { dao.putField(FieldEntity(slot, k, r.value, maxOf(r.conf, o.conf), now, source)); changed++; continue }   // o guardado estava sujo
             }
             if (k in CHECKED && o != null && old[k]?.source != "manual") noteConflict(slot, k, o, r.value, now)
+            // árbitro e treino secreto não mudam DENTRO do mesmo jogo: valor diferente do guardado há <6 h só vale se a MESMA leitura nova se repetir noutro quadro
+            // (o log do aparelho mostrou "Árbitro: Muito rigoroso → Normal" e, 2 s depois, "Normal → Muito rigoroso": quadro de transição lido como se o OSM tivesse mudado)
+            if ((k == K.REFEREE || k == K.RIVAL_SECRET) && o != null && FieldMerge.known(o.value) && old[k]?.source != "manual") {
+                if (Txt.key(o.value) == Txt.key(r.value)) clearPendingField(slot, k, now)
+                else if (now - o.updatedAt < 6L * 3600_000L && !confirmPendingField(slot, k, r.value, now)) continue
+            }
             val n = FieldMerge.merge(k, o, r, now) ?: continue
             // mesma leitura repetida: só renova a data de leitura (mantém a origem e não conta como mudança)
             if (o != null && o.value == n.value && n.conf == o.conf) {
@@ -60,6 +71,26 @@ class Repo(private val ctx: Context) {
             changed++
         }
         return changed
+    }
+
+    /** Leitura diferente do guardado, vista pela 1ª vez: fica pendente (plano `fpend`); vale quando a MESMA leitura aparece de novo em outro quadro (≥2,5 s depois, até 2 min). */
+    private suspend fun confirmPendingField(slot: Int, k: String, value: String, now: Long): Boolean {
+        val j = planJson(slot, "fpend")
+        val p = j.optJSONObject(k)
+        if (p != null && Txt.key(p.optString("v")) == Txt.key(value) && now - p.optLong("at") in 2_500L..120_000L) {
+            j.remove(k); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now))
+            return true
+        }
+        if (p == null || Txt.key(p.optString("v")) != Txt.key(value) || now - p.optLong("at") > 120_000L) {
+            j.put(k, org.json.JSONObject().put("v", value).put("at", now)); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now))
+            Diag.log("S$slot: ${if (k == K.REFEREE) "árbitro" else "treino secreto do rival"} lido '${value}' difere do guardado: espero a 2ª leitura antes de dizer que mudou")
+        }
+        return false
+    }
+
+    private suspend fun clearPendingField(slot: Int, k: String, now: Long) {
+        val j = planJson(slot, "fpend")
+        if (j.has(k)) { j.remove(k); dao.putPlan(PlanEntity(slot, "fpend", j.toString(), now)) }
     }
 
     /** Números que decidem a tática: duas leituras recentes muito diferentes viram aviso para conferir. */
@@ -96,7 +127,7 @@ class Repo(private val ctx: Context) {
 
     /** Rodadas que já têm placar lido da análise do jogo. */
     suspend fun scoredRounds(slot: Int): Set<Int> = dao.matchReports(slot).mapNotNull { p ->
-        val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: return@mapNotNull null
+        val r = ReportKey.round(p.kind) ?: return@mapNotNull null
         val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { return@mapNotNull null }
         if (j.has("sh") && j.has("sa")) r else null
     }.toSet()
@@ -180,14 +211,112 @@ class Repo(private val ctx: Context) {
         return out
     }
 
+    /**
+     * Uma captura antiga só vale para a edição/partida ATUAIS: mais velha que o início da edição = outra edição; Pré-jogo precisa
+     * trazer a MESMA rodada e o MESMO rival já guardados (sem os dois conhecidos não prova nada).
+     */
+    suspend fun replayFits(slot: Int, ex: Extraction, at: Long): Boolean {
+        val since = dao.plan(slot, "edition")?.json?.let { runCatching { org.json.JSONObject(it).optLong("since", 0L) }.getOrNull() } ?: 0L
+        if (since > 0L && at < since) return false
+        if (ex.type != ScreenType.PREGAME) return true
+        val f = dao.fieldsOf(slot).associateBy { it.fkey }
+        val oldRound = f[K.ROUND]?.fvalue?.toIntOrNull()
+        val newRound = ex.roundRead ?: ex.fields[K.ROUND]?.value?.toIntOrNull()
+        if (oldRound == null || newRound == null || oldRound != newRound) return false
+        val oldRival = f[K.RIVAL_TEAM]?.fvalue?.takeIf { FieldMerge.known(it) } ?: return false
+        val newRival = ex.fields[K.RIVAL_TEAM]?.value ?: return false
+        if (SlotMatcher.nameSim(Txt.key(oldRival), Txt.key(newRival)) < 0.8) return false
+        return true
+    }
+
+    /**
+     * Alarme das regras da liga (🚫): se há violação ou jogador prestes a violar, notifica com som/vibração. Repete a cada 20 min
+     * enquanto a situação não mudar (sem repetir a cada leitura) e dispara na hora se o conjunto de jogadores mudou.
+     */
+    suspend fun ruleAlarm(slot: Int, now: Long) {
+        val r = SlotRules.load(this, slot) ?: return
+        val f = fieldMap(slot)
+        val xi = emptySet<String>()
+        val bad = SlotRules.tips(r, playersOf(slot), xi, f[K.ROUND]?.value?.toIntOrNull(), f[K.ROUND_TOTAL]?.value?.toIntOrNull(), null, now, SlotRules.gather(this, slot, r, f, now))
+            .filter { it.title.startsWith("🚫") && it.title.contains("TIRE DO TREINO AGORA") }   // SÓ jogador TREINANDO agora acima do limite toca alarme; "não coloque/não pode passar" são dicas preventivas (dentro do app/bolha)
+        val old = dao.plan(slot, "rulealarm")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (bad.isEmpty()) { if (old != null) dao.deletePlan(slot, "rulealarm"); return }
+        val sig = bad.joinToString("|") { it.title }
+        if (old != null && old.optString("sig") == sig && now - old.optLong("at") < 20L * 60_000L) return
+        val top = bad.first()
+        val sent = Notifier.ruleAlert(ctx, slot, top.title, bad.joinToString("\n") { it.title.removePrefix("🚫 REGRA DA LIGA — ") })
+        if (!sent) { Diag.log("S$slot: ALERTA de regra da liga NÃO enviado (notificações ou canal 'Regras da liga' bloqueados no Android): ${top.title.take(70)}"); return }   // não marca como enviado: tenta de novo na próxima leitura
+        dao.putPlan(PlanEntity(slot, "rulealarm", JSONObject().put("sig", sig).put("at", now).toString(), now))
+        Diag.log("S$slot: ALERTA de regra da liga enviado: ${top.title.take(90)}")
+    }
+
     /** Aplica uma extração. Só escreve no slot atribuído; sem slot confiável, nada é gravado. */
+    /**
+     * Time guardado CURTO demais: o plantel do rival "Europa" já foi tomado como meu "Europa Point" (16/12). Se o título da Central (nome inteiro) começa com o time
+     * guardado e é maior, o time volta a ser o do título. Nunca mexe em nome digitado à mão nem em título de Batalha ("A vs B").
+     */
+    private suspend fun healShortTeam(slot: Int, now: Long) {
+        val fs = dao.fieldsOf(slot)
+        val tm = fs.firstOrNull { it.fkey == K.TEAM } ?: return
+        val hub = fs.firstOrNull { it.fkey == K.HUB_TITLE }?.fvalue ?: return
+        if (tm.source == "manual" || Txt.norm(hub).contains(" vs ")) return
+        val a = Txt.key(tm.fvalue); val b = Txt.key(hub)
+        if (b.length <= a.length + 2 || !b.startsWith(a)) return
+        if (hub.trim().split(Regex("\\s+")).size <= tm.fvalue.trim().split(Regex("\\s+")).size) return
+        // título da Central misturado com texto de outro cartão (ou de outro slot) não prova nada
+        if (hubSuspect(slot, hub)) return
+        dao.putField(FieldEntity(slot, K.TEAM, hub, maxOf(0.8, tm.conf), now, "hub"))
+        Diag.log("S$slot: time guardado curto \"${tm.fvalue.take(50)}\" trocado pelo nome inteiro da central (\"$hub\")")
+        // o time errado deixou marcas: Evolução reiniciada e o clube vizinho marcado como "meu time" no cadastro; remove SÓ essa atribuição
+        runCatching { repairEvoTag(slot, tm.fvalue, hub, now) }
+    }
+
+    /** Evolução marcada com o nome do clube errado: a marca volta ao clube provado SEM apagar o que já foi gravado; o que foi apagado antes não dá para reconstruir (pendência avisada). */
+    private suspend fun repairEvoTag(slot: Int, wrong: String, right: String, now: Long) {
+        val tag = dao.plan(slot, "evoteam")?.json ?: return
+        if (Txt.key(tag) != Txt.key(wrong)) return
+        dao.putPlan(PlanEntity(slot, "evoteam", right, now))
+        learn(slot, "elenco", "Evolução: o time do slot voltou a ser $right (tinha sido lido como $wrong). O histórico apagado quando o time estava errado não dá para reconstruir; ele recomeça daqui.", now)
+    }
+
+    /** Cadastro de clubes: só o clube igual ao time do slot pode ter a origem "time". Quem a recebeu por engano (rival tomado como meu time) a perde; o registro fica (com a origem "reparo": pendente de confirmação pelo carrossel). */
+    private suspend fun repairOwnClubRegistry(slot: Int, now: Long) {
+        val own = dao.fieldsOf(slot).firstOrNull { it.fkey == K.TEAM }?.fvalue?.takeIf { FieldMerge.known(it) } ?: return
+        val p = dao.plan(slot, "clubs") ?: return
+        val reg = Clubs.parse(runCatching { JSONObject(p.json) }.getOrNull())
+        val wrong = reg.filter { "time" in it.src && !Clubs.same(it.name, own) && Txt.key(it.name) != Txt.key(own) }
+        if (wrong.isEmpty()) return
+        for (c in wrong) {
+            c.src.remove("time")
+            if (c.src.isEmpty()) c.src.add("reparo")
+            if (c.src.none { it != "reparo" }) c.trusted = false
+        }
+        dao.putPlan(PlanEntity(slot, "clubs", Clubs.toJson(reg).toString(), now))
+        Diag.log("S$slot: cadastro de clubes: ${wrong.joinToString { it.name }} tinha(m) sido marcado(s) como meu time ($own); marca removida")
+        learn(slot, "elenco", "Cadastro de clubes: ${wrong.joinToString { "\"" + it.name + "\"" }} não é o meu time ($own). A marca errada saiu; releia o Calendário (carrossel) para confirmar o clube.", now)
+    }
+
     suspend fun apply(slot: Int?, ex: Extraction, source: String, now: Long): Int {
+        // Captura ANTIGA (reprocessamento): não prova a edição atual. Central não muda estado/arquivo; o resto só entra se for da edição
+        // e da partida atuais (`replayFits`); nunca arquiva, troca clube/rival/rodada nem limpa nada (P0-1 da auditoria 543).
+        if (source == "reprocess") {
+            if (ex.type == ScreenType.HUB || ex.type == ScreenType.MISSIONS) return 0
+            if (slot == null || !replayFits(slot, ex, now)) {
+                if (slot != null) Diag.log("S$slot: captura antiga (${ex.type}) guardada, não aplicada: não prova a edição/partida atual")
+                return 0
+            }
+        }
         if (ex.type == ScreenType.HUB) return applyHub(ex, now)
         if (ex.type == ScreenType.MISSIONS) return applyExtra(0, ex, now)
         if (slot == null) return 0
+        if (source != "reprocess") { runCatching { healShortTeam(slot, now) }; runCatching { repairOwnClubRegistry(slot, now) } }
         val n = applyTyped(slot, ex, source, now)
+        // regra da liga estourando: som + vibração SÓ ao abrir o Treino do slot correspondente
+        if (source != "reprocess" && ex.type == ScreenType.TRAINING) runCatching { ruleAlarm(slot, now) }   // só na tela de TREINO do slot (slot provado pelo nome do time)
         // Base Mundial: registra as observações lidas (só grava; falha ou lentidão nunca afetam o OCR/slots)
-        runCatching { WorldOcr.submit(ctx, slot, ex, now) }
+        // clubes: o nome vem do cadastro da liga do slot (uma grafia só; lixo de OCR e clube que não é da liga não entram na Base)
+        val clubReg = runCatching { Clubs.confirmed(Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) })) }.getOrDefault(emptyList())
+        runCatching { WorldOcr.submit(ctx, slot, ex, now, Clubs.baseCanon(clubReg)) }
         // registra que a tela foi lida (base do "telas para atualizar"): só se trouxe conteúdo de verdade
         val meaningful = when (ex.type) {
             // tela reconhecida pelo classificador = você passou por ela (mesmo sem treinador/obra/listagem para ler)
@@ -258,6 +387,8 @@ class Repo(private val ctx: Context) {
     private suspend fun applyHub(ex: Extraction, now: Long): Int {
         var changed = 0
         for (c in ex.hubCards) {
+            // texto de cartões vizinhos colado ("Ídolo 363 817 Fortuna Düsseldorf Europa Point"): leitura suspeita não grava nada nem arquiva (auditoria 544–566)
+            if (hubSuspect(c.slot, c.team)) { Diag.log("Central: título suspeito do S${c.slot} (\"${c.team.take(60)}\") parece mistura de cartões; nada gravado"); continue }
             var rows = dao.fieldsOf(c.slot).associateBy { it.fkey }
             // Reparo: o time guardado não tem nada a ver com o clube da central enquanto outro slot espera competição nova =
             // telas de uma batalha nova foram gravadas aqui por engano (S3 13/11 ficou com "Argentinos Juniors"): apaga o
@@ -351,6 +482,21 @@ class Repo(private val ctx: Context) {
             if (type == "Batalha") r[K.RIVAL_HUMAN] = Reading("Sim", 0.9)
             changed += runCatching { detectSwitchFromHub(c, type, now) }.getOrDefault(0)
             changed += putFields(c.slot, r, "hub", now)
+            // time guardado SUJO (texto de outros cartões/número colado) e o título limpo da central o contém: conserta o time (nunca mexe em nome digitado à mão)
+            run {
+                val tm = dao.fieldsOf(c.slot).firstOrNull { it.fkey == K.TEAM } ?: return@run
+                val title = Txt.titleCase(c.team)
+                // time guardado CURTO demais (o plantel do rival "Europa" virou meu time "Europa Point"): o título da Central é o nome inteiro
+                if (tm.source != "manual" && !Txt.norm(title).contains(" vs ") && Txt.key(title).length > Txt.key(tm.fvalue).length + 2 && Txt.key(title).startsWith(Txt.key(tm.fvalue)) &&
+                    title.trim().split(Regex("\\s+")).size > tm.fvalue.trim().split(Regex("\\s+")).size) {
+                    dao.putField(FieldEntity(c.slot, K.TEAM, title, maxOf(0.8, tm.conf), now, "hub")); changed++
+                    Diag.log("S${c.slot}: time guardado curto \"${tm.fvalue.take(50)}\" trocado pelo nome inteiro da central (\"$title\")")
+                } else
+                if (tm.source != "manual" && FieldMerge.teamClash(tm.fvalue, title) == 2) {
+                    dao.putField(FieldEntity(c.slot, K.TEAM, title, maxOf(0.8, tm.conf), now, "hub")); changed++
+                    Diag.log("S${c.slot}: time guardado sujo \"${tm.fvalue.take(50)}\" trocado pelo nome limpo da central (\"$title\")")
+                }
+            }
         }
         return changed
     }
@@ -385,9 +531,18 @@ class Repo(private val ctx: Context) {
     }
 
     /** Campo vindo da central: vale o que está na tela agora (troca mesmo com a mesma confiança). */
+    /** Título da central que contém o nome do time de OUTRO slot ou grupos de dígitos soltos (ex.: "363 817") = mistura de cartões. */
+    private suspend fun hubSuspect(slot: Int, title: String): Boolean {
+        val k = Txt.key(title)
+        if (k.length < 6) return false
+        if (Regex("\\d{2,}\\s+\\d{2,}").containsMatchIn(title)) return true
+        return (1..4).any { s -> s != slot && dao.fieldsOf(s).firstOrNull { it.fkey == K.TEAM }?.fvalue?.let { t -> Txt.key(t).let { tk -> tk.length >= 6 && k.contains(tk) && k != tk } } == true }
+    }
+
     private suspend fun hubPut(slot: Int, key: String, value: String, now: Long): Int {
         val old = dao.fieldsOf(slot).firstOrNull { it.fkey == key }
         if (old != null && old.fvalue == value) return 0
+        if (old != null && old.source != "manual" && (key == K.HUB_TITLE || key == K.TEAM) && FieldMerge.teamClash(old.fvalue, value) == 1) return 0
         dao.putField(FieldEntity(slot, key, value, 0.8, now, "hub"))
         return 1
     }
@@ -424,8 +579,13 @@ class Repo(private val ctx: Context) {
             dao.putPlan(PlanEntity(slot, "compswitch", org.json.JSONObject().put("sig", sig).put("n", n).toString(), now))
             return false
         }
+        CoachDb.get(ctx).withTransaction { confirmSwitchTx(slot, clearClub, reason, now) }
+        return true
+    }
+
+    private suspend fun confirmSwitchTx(slot: Int, clearClub: Boolean, reason: String, now: Long) {
         dao.deletePlan(slot, "compswitch")
-        archiveSeason(slot, now, clearClub)
+        archiveSeasonTx(slot, now, clearClub)
         dao.deleteRivalFields(slot)
         dao.deleteRivalPlayers(slot)
         if (clearClub) {
@@ -434,7 +594,6 @@ class Repo(private val ctx: Context) {
         }
         learn(slot, "temporada", "Competição nova detectada ($reason): a anterior foi arquivada" + (if (clearClub) " e o elenco/dados do clube antigo saíram" else "") + "; o aprendizado das táticas continua.", now)
         Diag.log("S$slot: competição nova detectada ($reason)")
-        return true
     }
 
     /** A central mostra outro clube/competição/nº de rodadas neste slot: é uma competição nova (não só a rodada que avança). */
@@ -454,8 +613,20 @@ class Repo(private val ctx: Context) {
         if (!strong && !titleChanged) {
             val newDone = c.roundDone
             val oldDone = maxOf(f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0, Fixtures.lastDone(dao.matchesOf(c.slot), scoredRounds(c.slot)) ?: 0)
-            if (newDone != null && Fixtures.seasonRestarted(newDone, oldDone)) {
-                return if (confirmSwitch(c.slot, "HR$newDone|$oldDone", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 2)) 1 else 0
+            // reinício com o mesmo clube/liga: a rodada anterior fica como REFERÊNCIA até 2 leituras novas coerentes; leitura parcial/contraditória não arquiva
+            val cs = planJson(c.slot, "compswitch")
+            val prev = if (cs.has("hr")) SeasonArchive.TurnState(cs.optInt("ref"), cs.optJSONArray("hr")!!.let { a -> (0 until a.length()).map { a.optInt(it) } }) else null
+            val (turn, st) = SeasonArchive.turn(prev, newDone, oldDone)
+            when (turn) {
+                SeasonArchive.Turn.ARCHIVE -> {
+                    confirmSwitch(c.slot, "HR", false, "a central mostra $newDone rodada(s) jogada(s) depois de $oldDone", now, 1)
+                    return 1
+                }
+                SeasonArchive.Turn.WAIT -> {
+                    dao.putPlan(PlanEntity(c.slot, "compswitch", org.json.JSONObject().put("ref", st!!.oldDone).put("hr", org.json.JSONArray(st.reads)).toString(), now))
+                    return 0
+                }
+                SeasonArchive.Turn.IGNORE -> if (cs.has("hr")) dao.deletePlan(c.slot, "compswitch")
             }
         }
         if (!strong && !titleChanged) {
@@ -476,30 +647,50 @@ class Repo(private val ctx: Context) {
     private suspend fun clearCompetitionState(slot: Int) {
         for (k in listOf("reds", "suspended", "noappeal", "tacticdone", "tacmounted", "autogen", "rivalsnap", "formread", "lineup", "todolist", "watch", "rivalchange", "prep", "whyalt", "reanalysis",
             // resultados lidos e classificação são DESTA competição: liga nova com o mesmo nome/nº de rodadas não pode herdar os placares da anterior
-            "lres", "lres2", "league"))
+            "lres", "lres2", "lfix", "league", "clubs"))
             dao.deletePlan(slot, k)
         for (k in listOf(K.MY_FORM, K.RIVAL_FORM)) dao.deleteField(slot, k)
         dao.deleteRivalFields(slot)
         dao.deleteRivalPlayers(slot)
     }
 
+    /**
+     * Virada de temporada TUDO-OU-NADA: primeiro COPIA o histórico (relatórios, táticas aplicadas, classificação, resultados da liga,
+     * diretoria, temporada) para `old_*`/`tlog_X…` e CONFERE a cópia lida de volta; só depois limpa o estado ativo. Tudo numa
+     * transação do Room: qualquer falha desfaz a virada inteira (a competição nunca fica pela metade).
+     * (Antes a classificação era apagada por `clearCompetitionState` ANTES de ser copiada.)
+     */
     private suspend fun archiveSeason(slot: Int, now: Long, clearClub: Boolean) {
+        CoachDb.get(ctx).withTransaction { archiveSeasonTx(slot, now, clearClub) }
+    }
+
+    private suspend fun archiveSeasonTx(slot: Int, now: Long, clearClub: Boolean) {
         val tag = "X" + (now / 1000)
+        val io = object : SeasonArchive.PlanIo {
+            override suspend fun read(slot: Int, kind: String) = dao.plan(slot, kind)
+            override suspend fun write(p: PlanEntity) = dao.putPlan(p)
+            override suspend fun remove(slot: Int, kind: String) = dao.deletePlan(slot, kind)
+        }
+        val moves = ArrayList<SeasonArchive.Move>()
+        for (p in dao.matchReports(slot)) moves.add(SeasonArchive.Move(p.kind, "old_" + tag + "_" + p.kind, p.json, p.at))
+        for (p in dao.tacticLogs(slot)) if (p.kind.startsWith("tlog_R") || p.kind.startsWith("tlog_Q")) moves.add(SeasonArchive.Move(p.kind, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
+        for (k in listOf("board", "season", "league", "lres", "lres2", "lfix", "clubs")) dao.plan(slot, k)?.let { moves.add(SeasonArchive.Move(k, "old_" + tag + "_" + k, it.json, it.at)) }
+        // calendário da edição que acaba (jogos, placares, rivais) também fica no histórico
+        dao.matchesOf(slot).takeIf { it.isNotEmpty() }?.let { ms ->
+            val arr = org.json.JSONArray()
+            for (m in ms) arr.put(org.json.JSONObject().put("mkey", m.mkey).put("label", m.label).put("round", m.round ?: org.json.JSONObject.NULL).put("date", m.date ?: "").put("time", m.time ?: "")
+                .put("home", m.home ?: org.json.JSONObject.NULL).put("sm", m.scoreMine ?: org.json.JSONObject.NULL).put("so", m.scoreOpp ?: org.json.JSONObject.NULL).put("result", m.result ?: "").put("opp", m.opponent ?: ""))
+            moves.add(SeasonArchive.Move("calendar_snapshot_${tag}", "old_" + tag + "_matches", arr.toString(), now))
+        }
+        SeasonArchive.archive(io, slot, moves)   // copia + confere + só então remove os originais (lança se algo não bate)
+        MatchIdentity.renewEdition(this, slot, now)   // edição nova = ID novo (mesmas equipes/liga em outra edição não são a mesma partida)
+        dao.deletePlan(slot, "idmig")
         clearCompetitionState(slot)
         dao.deleteMatches(slot)
         // competição nova = linha de base nova: semanas (valor do elenco) e livro de caixa do que acabou não valem
         dao.deletePlan(slot, "weekly"); dao.deletePlan(slot, "ledger")
         // as regras digitadas valiam só para a liga que acabou (mudam a cada liga nova)
         dao.deletePlan(slot, "rules")
-        for (p in dao.matchReports(slot)) {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_" + p.kind, p.json, p.at))
-            dao.deletePlan(slot, p.kind)
-        }
-        for (p in dao.tacticLogs(slot)) {
-            if (!p.kind.startsWith("tlog_R")) continue
-            dao.putPlan(PlanEntity(slot, "tlog_" + tag + "_" + p.kind.removePrefix("tlog_"), p.json, p.at))
-            dao.deletePlan(slot, p.kind)
-        }
         // a tática de um jogo que ainda vai acontecer, das primeiras jornadas, já é da competição nova: fica
         val keep = dao.plan(slot, "tactic")?.let { p ->
             runCatching { org.json.JSONObject(p.json) }.getOrNull()?.let { j ->
@@ -510,18 +701,6 @@ class Repo(private val ctx: Context) {
         if (!keep) dao.deletePlan(slot, "tactic")
         // conferência entre telas e mensagens da direção são da competição que acabou
         dao.deletePlan(slot, "evidence")
-        dao.plan(slot, "board")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_board", it.json, it.at))
-            dao.deletePlan(slot, "board")
-        }
-        dao.plan(slot, "season")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_season", it.json, it.at))
-            dao.deletePlan(slot, "season")
-        }
-        dao.plan(slot, "league")?.let {
-            dao.putPlan(PlanEntity(slot, "old_" + tag + "_league", it.json, it.at))
-            dao.deletePlan(slot, "league")
-        }
         for (k in listOf(K.ROUND, K.ROUND_DONE, K.MATCH_AT, K.COMPETITION, K.COMP_TYPE, K.ROUND_TOTAL)) dao.deleteField(slot, k)
         // regras coladas, bandeira da liga e valor-base da meta eram DA liga que acabou: a nova tem as suas
         for (k in listOf("rules", "leagueflag", "valuebase")) dao.deletePlan(slot, k)
@@ -532,6 +711,20 @@ class Repo(private val ctx: Context) {
         }
     }
 
+    /**
+     * Horário do jogo pela contagem do Pré-jogo: o OCR às vezes perde o 1º dígito ("11h 45m" lido "1h 45m" = jogo 10 h mais cedo; a tática era gerada
+     * com 11 h de sobra). Cada leitura vota num horário (agrupa ±6 min); vale o mais votado, empate fica com o guardado. Plano `matchvote`.
+     */
+    private suspend fun voteMatchAt(slot: Int, r: Reading, now: Long): Reading {
+        val at = r.value.toLongOrNull() ?: return r
+        val cur = dao.fieldsOf(slot).firstOrNull { it.fkey == K.MATCH_AT }?.fvalue?.toLongOrNull()
+        val old = MatchVote.parse(planJson(slot, "matchvote"))
+        val (list, chosen) = MatchVote.add(old, at, cur, now)
+        dao.putPlan(PlanEntity(slot, "matchvote", MatchVote.toJson(list).toString(), now))
+        if (chosen != at) Diag.log("S$slot: contagem do Pré-jogo diferente das outras leituras; mantenho o horário mais votado")
+        return Reading(chosen.toString(), r.conf)
+    }
+
     private suspend fun applyPregame(slot: Int, ex: Extraction, source: String, now: Long): Int {
         // competição nova só pela jornada lida com segurança (OCR); a leitura da IA (0,65) pode errar a jornada
         run {
@@ -539,7 +732,12 @@ class Repo(private val ctx: Context) {
             val nt = ex.fields[K.TEAM]?.takeIf { it.conf >= 0.8 }?.value
             val ot = dao.fieldsOf(slot).firstOrNull { it.fkey == K.TEAM }?.fvalue
             if (nt != null && ot != null && Txt.sim(Txt.key(ot), Txt.key(nt)) < 0.6) {
-                runCatching { confirmSwitch(slot, "P|" + Txt.key(nt), true, "meu time agora é $nt", now, 2) }
+                val rv = dao.fieldsOf(slot).firstOrNull { it.fkey == K.RIVAL_TEAM }?.fvalue ?: ex.fields[K.RIVAL_TEAM]?.value
+                if (rv != null && SlotMatcher.nameSim(Txt.key(ot), Txt.key(rv)) >= 0.9) {
+                    // o "meu time" guardado é o nome do RIVAL (lido do plantel dele): corrige o nome e NÃO trata como clube novo (isso apagava a Análise do rival)
+                    dao.putField(FieldEntity(slot, K.TEAM, nt, 0.9, now, "pregame"))
+                    Diag.log("S$slot: o time guardado ($ot) era o nome do rival; corrigido para $nt")
+                } else runCatching { confirmSwitch(slot, "P|" + Txt.key(nt), true, "meu time agora é $nt", now, 2) }
             }
         }
         newSeasonIfNeeded(slot, ex.roundRead ?: ex.fields[K.ROUND]?.takeIf { it.conf >= 0.85 }?.value?.toIntOrNull(), now)
@@ -548,6 +746,12 @@ class Repo(private val ctx: Context) {
         val newRound = ex.roundRead ?: ex.fields[K.ROUND]?.value?.toIntOrNull()
         if (oldRound != null && newRound != null && oldRound != newRound && !ex.fields.containsKey(K.RIVAL_SECRET)) {
             dao.deleteField(slot, K.RIVAL_SECRET)
+        }
+        // Cadeado no círculo do rival (treino secreto): força e bônus dele ficam ESCONDIDOS; número guardado de leitura anterior (ex.: 74) não vale mais
+        if (ex.fields[K.RIVAL_SECRET]?.value == "Sim" && !ex.fields.containsKey(K.RIVAL_STRENGTH)) {
+            val had = dao.fieldsOf(slot).any { it.fkey == K.RIVAL_STRENGTH }
+            dao.deleteField(slot, K.RIVAL_STRENGTH); dao.deleteField(slot, K.RIVAL_LOGIN_BONUS)
+            if (had) Diag.log("S$slot: cadeado no círculo do rival (treino secreto): força guardada do rival descartada (escondida no OSM)")
         }
         val newRival = ex.fields[K.RIVAL_TEAM]
         // 0,7 = mesma confiança com que o nome novo entra (leitura pela IA): rival trocado sempre limpa o anterior
@@ -586,10 +790,14 @@ class Repo(private val ctx: Context) {
                 dao.deletePlan(slot, "evidence")
             }
         }
-        val readings = if (cpuProof) ex.fields - K.RIVAL_HUMAN
+        val readings0 = if (cpuProof) ex.fields - K.RIVAL_HUMAN
         else if (ex.fields[K.RIVAL_HUMAN]?.value == "Não" && (nickSeen || ex.fields.containsKey(K.RIVAL_LOGIN_BONUS) || humanHints(slot))) {
             ex.fields - K.RIVAL_HUMAN
         } else ex.fields
+        // captura ANTIGA (reprocesso) nunca troca o horário já conhecido do jogo (a contagem lida então não vale para agora)
+        val knownAt = dao.fieldsOf(slot).firstOrNull { it.fkey == K.MATCH_AT }?.fvalue?.toLongOrNull()
+        val readings1 = if (source == "reprocess" && knownAt != null) readings0 - K.MATCH_AT else readings0
+        val readings = readings1[K.MATCH_AT]?.let { r -> readings1 + (K.MATCH_AT to voteMatchAt(slot, r, now)) } ?: readings1
         var n = putTracked(slot, readings - K.MY_FORM - K.RIVAL_FORM, source, "PREGAME", now)
         runCatching { keepForms(slot, ex, now) }
         // Meu apelido não foi lido: o apelido sob o time que é o rival guardado ainda conta.
@@ -606,10 +814,13 @@ class Repo(private val ctx: Context) {
      * parcial mostravam 1–2 bolinhas e apagavam as 5). Guarda a rodada da leitura: o jogo seguinte completa as bolinhas
      * com os resultados novos (`FormRead.mine`). Plano `formread` {tag, round, my, rival, at}.
      */
+    private val lastFormLog = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private fun formLog(slot: Int, msg: String) { if (lastFormLog.put(slot, msg) != msg) Diag.log(msg) }
+
     private suspend fun keepForms(slot: Int, ex: Extraction, now: Long) {
         val my = ex.fields[K.MY_FORM]?.value?.takeIf { it.isNotEmpty() }
         val rv = ex.fields[K.RIVAL_FORM]?.value?.takeIf { it.isNotEmpty() }
-        if (my == null && rv == null) return
+        if (my == null && rv == null) { formLog(slot, "S$slot Pré-jogo: bolinhas NÃO lidas nesta passada (nem as minhas nem as do rival)"); return }
         val f = fieldMap(slot)
         val round = f[K.ROUND]?.value?.toIntOrNull() ?: ex.roundRead ?: -1
         val tag = "$round|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")
@@ -621,6 +832,7 @@ class Repo(private val ctx: Context) {
         }
         val m = pick("my", my)
         val r = pick("rival", rv)
+        formLog(slot, "S$slot bolinhas: meu '${my ?: "não lido"}' rival '${rv ?: "não lido"}' • guardado: meu '$m' rival '$r' • rodada $round, rival '${f[K.RIVAL_TEAM]?.value ?: "?"}'" + if (!same && old.optString("tag").isNotEmpty()) " • jogo/rival mudou desde a leitura anterior" else "")
         dao.putPlan(PlanEntity(slot, "formread", JSONObject().put("tag", tag).put("round", round).put("my", m).put("rival", r).put("at", now).toString(), now))
         if (m.isNotEmpty()) dao.putField(FieldEntity(slot, K.MY_FORM, m, 0.85, now, "ocr"))
         if (r.isNotEmpty()) dao.putField(FieldEntity(slot, K.RIVAL_FORM, r, 0.85, now, "ocr"))
@@ -634,8 +846,18 @@ class Repo(private val ctx: Context) {
         val ot = ex.ownerTeam
         if (ot != null) {
             val k = Txt.key(ot)
-            if (myTeam != null && SlotMatcher.nameSim(k, Txt.key(myTeam)) >= 0.8) guess = "MY"
-            else if (rival != null && SlotMatcher.nameSim(k, Txt.key(rival)) >= 0.8) guess = "RIVAL"
+            // nome exato pesa mais que parecido (prefixo "Europa" ⊂ "Europa Point" dá 1,0 nos dois)
+            fun sc(t: String?): Double = if (t == null) 0.0 else if (Txt.key(t) == k) 2.0 else SlotMatcher.nameSim(k, Txt.key(t))
+            // o título da Central é o nome INTEIRO do meu clube (o time guardado pode estar curto/errado)
+            val sMy = maxOf(sc(myTeam), sc(f[K.HUB_TITLE]?.value?.takeIf { !Txt.norm(it).contains(" vs ") }))
+            val sRv = sc(rival)
+            // nomes parecidos entre os dois clubes ("Europa" × "Europa Point"): vale o mais parecido; empate = não adivinha
+            // clube da liga com ESSE nome exato que não é o meu (cadastro do slot): "Europa" é outro clube, não o "Europa Point" (o diagnóstico de 16/12 mostrou meu time virando "Europa")
+            val reg = runCatching { Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) }) }.getOrDefault(emptyList<Clubs.Club>())
+            val otherClub = sMy < 2.0 && reg.any { c -> Txt.key(c.name) == k && (myTeam == null || Txt.key(c.name) != Txt.key(myTeam)) }
+            if (otherClub) { if (sRv >= 0.8) guess = "RIVAL" }
+            else if (sMy >= 0.8 && sMy > sRv) guess = "MY"
+            else if (sRv >= 0.8 && sRv > sMy) guess = "RIVAL"
         }
         val nick = ex.ownerNick
         if (guess == null && nick != null && Txt.sim(Txt.key(nick), MY_NICK) >= 0.75) guess = "MY"
@@ -1007,6 +1229,16 @@ class Repo(private val ctx: Context) {
         return last.length >= 4 && line.split(" ", ",", ".").map { Txt.key(it) }.any { it == last }
     }
 
+    /** O jogador do elenco a que o nome do advogado se refere, ou null se não há par seguro (nenhum ou mais de um). */
+    internal fun noAppealTarget(raw: String, mine: List<PlayerEntity>): String? {
+        val k = Txt.key(raw)
+        if (k.length < 3) return null
+        val exact = mine.filter { it.nameKey == k || Txt.sim(k, it.nameKey) >= 0.9f }
+        if (exact.size == 1) return exact[0].nameKey
+        if (exact.size > 1) return null
+        return mine.filter { nameMatches(raw, it) }.map { it.nameKey }.distinct().singleOrNull()
+    }
+
     private suspend fun applyExtra(slot: Int, ex: Extraction, now: Long): Int {
         // quem abriu Médico/Advogado/Especialistas já "passou" pela tela, mesmo que a leitura não tenha achado nada
         if (ex.type == ScreenType.DOCTOR || ex.type == ScreenType.LAWYER || ex.type == ScreenType.SPECIALISTS) noteScreen(slot, ex.type, now)
@@ -1044,8 +1276,14 @@ class Repo(private val ctx: Context) {
                         // Fica guardado pelo nome até o vermelho dele sumir (não volta a pedir o advogado a cada rodada).
                         val cur = planJson(slot, "noappeal")
                         val names = cur.optJSONObject("names") ?: JSONObject()
-                        x.optString("noAppealName").takeIf { it.isNotBlank() && it != "null" }?.let { names.put(Txt.key(it), now) }
-                        dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).toString(), now))
+                        val raw = x.optString("noAppealName").takeIf { it.isNotBlank() && it != "null" }
+                        // vale SÓ para o jogador identificado com segurança NESTE slot: nome ausente, sem par no elenco ou ambíguo (2+ jogadores) não vale para ninguém
+                        val mineP = dao.playersOf(slot).filter { it.owner == "MY" }
+                        val resolved = raw?.let { r -> noAppealTarget(r, mineP) }
+                        if (resolved != null) {
+                            names.put(resolved, now)
+                            dao.putPlan(PlanEntity(slot, "noappeal", JSONObject().put("round", round).put("at", now).put("names", names).toString(), now))
+                        } else Diag.log("Advogado S$slot: \"não posso apresentar recurso\" sem jogador identificado com segurança (${raw ?: "nome não lido"}); nada gravado")
                     } else if (!x.optBoolean("empty") && planJson(slot, "noappeal").length() > 0 && !x.optBoolean("card")) {
                         // outra mensagem do advogado (há recurso a fazer): zera só o aviso por rodada; os nomes sem recurso continuam
                         val cur = planJson(slot, "noappeal")
@@ -1147,15 +1385,31 @@ class Repo(private val ctx: Context) {
     }
 
     /** Jogadores com cartão vermelho no plantel (nameKeys). */
+    /** O advogado disse "não posso apresentar recurso" e nenhum jogo foi disputado desde então (ou ainda é a mesma rodada): não mandar ninguém lá. */
+    suspend fun noAppealActive(slot: Int, now: Long = System.currentTimeMillis()): Boolean {
+        val j = planJson(slot, "noappeal")
+        if (j.length() == 0) return false
+        val round = fieldMap(slot)[K.ROUND]?.value?.toIntOrNull() ?: -1
+        val r = j.optInt("round", -2)
+        if (r != -2 && r == round) return true
+        val at = j.optLong("at", 0L)
+        if (at <= 0L) return false
+        val last = runCatching { dao.matchesOf(slot).filter { it.scoreMine != null || it.result != null }.mapNotNull { Fixtures.kickoff(it) }.filter { it <= now }.maxOrNull() }.getOrNull()
+        return last == null || last <= at
+    }
+
     /** Jogadores (nameKeys do elenco) para quem o advogado já disse "não posso apresentar recurso" e que ainda estão suspensos; limpa quem já cumpriu. */
     suspend fun noAppealKeys(slot: Int): Set<String> {
         val cur = planJson(slot, "noappeal")
         val names = cur.optJSONObject("names") ?: return emptySet()
         val out = outByDoctorOrLawyer(slot).second
         val keep = JSONObject(); val res = HashSet<String>()
+        val now = System.currentTimeMillis()
         for (k in names.keys()) {
             val match = out.firstOrNull { it == k || Txt.sim(it, k) >= 0.8 }
             if (match != null) { keep.put(k, names.optLong(k)); res.add(match) }
+            // a lista de suspensos pode ser lida DEPOIS do aviso do advogado: dá 3 h antes de esquecer quem ainda não aparece nela
+            else if (now - names.optLong(k) < 3L * 3_600_000L) { keep.put(k, names.optLong(k)); res.add(k) }
         }
         if (keep.length() != names.length()) dao.putPlan(PlanEntity(slot, "noappeal", cur.put("names", keep).toString(), System.currentTimeMillis()))
         return res
@@ -1177,7 +1431,7 @@ class Repo(private val ctx: Context) {
     // ------------------------------------------------------------------ leituras extras (eventos, teto de venda, patrocínio)
 
     /** Coisas que valem em qualquer tela: teto de venda da liga (tela de preço) e patrocínio (tela de patrocinadores). */
-    suspend fun smartReads(slot: Int?, type: ScreenType, ocr: OcrResult, now: Long) {
+    suspend fun smartReads(slot: Int?, type: ScreenType, ocr: OcrResult, now: Long, img: PixelProbe.Img? = null) {
         if (slot == null) return
         SellPrices.fromScreen(ocr)?.let { r ->
             // vale o maior teto já visto (o controle de preço começa no máximo)
@@ -1185,17 +1439,52 @@ class Repo(private val ctx: Context) {
             if (r > old) dao.putPlan(PlanEntity(slot, "ceiling", org.json.JSONObject().put("r", r).put("at", now).toString(), now))
         }
         // tabelas da liga inteira (Classificação / Valor do plantel): guarda para comparar o elenco e calibrar a tática
-        League.read(ocr, fieldMap(slot)[K.TEAM]?.value)?.let { (kind, rows) ->
+        val nickReg = if (League.isStandingsScreen(ocr)) runCatching { Clubs.parse(dao.plan(slot, "clubs")?.json?.let { org.json.JSONObject(it) }) }.getOrNull() else null
+        val nickClub: ((String) -> String?)? = nickReg?.let { rg -> { nk: String -> rg.firstOrNull { c -> c.nick?.let { k -> Txt.sim(Txt.key(k), Txt.key(nk)) >= 0.85 } == true }?.name } }
+        // clubes do cadastro que a tabela guardada ainda não tem (a linha lida só com o apelido pode ser o único que falta)
+        val missingNow: List<String> = nickReg?.let { rg ->
+            val st = dao.plan(slot, "league")?.json?.let { runCatching { League.table(org.json.JSONObject(it), "st") }.getOrNull() } ?: emptyList()
+            if (rg.size >= Clubs.ACTIVE_MIN) rg.map { it.name }.filter { n -> st.none { Clubs.same(it.club, n) } } else emptyList()
+        } ?: emptyList()
+        // coluna "Grupo": o selo UZM diz quem é treinador membro (só ele conta na zona de rebaixamento); precisa achar o cabeçalho "Grupo" para saber a coluna
+        val grupoX = ocr.lines.firstOrNull { it.yc < 0.45f && it.xc in 0.55f..0.90f && Txt.norm(it.text).trim() == "grupo" }?.xc
+        val badge: ((Float) -> Boolean?)? = if (img != null && grupoX != null) { y -> PixelProbe.groupBadge(img, grupoX, y) } else null
+        League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub, missingNow, badge)?.let { (kind, rows) ->
             val old = dao.plan(slot, "league")?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            var rows = rows
+            if (kind == "st") runCatching {
+                // clubes não mudam na temporada: grafia do cadastro (id estável); lista fechada = nome desconhecido (OCR/bolha) não vira clube
+                val reg = ResultsIngest.registry(this, slot, fieldMap(slot))
+                val exp0 = Clubs.expected(fieldMap(slot), reg); val act = Clubs.active(reg, exp0)
+                // com a lista do carrossel completa a Classificação NUNCA cria clube (só reconhece/ajusta a grafia); sem ela, vale a regra das 3 leituras
+                for (r in rows) if (!Clubs.junk(r.club) && (!act || Clubs.find(reg, r.club) != null)) Clubs.learn(reg, r.club, "classificacao", false, now)
+                Clubs.prune(reg, exp0)
+                rows = Clubs.fixRows(reg, rows, exp0)
+                dao.putPlan(PlanEntity(slot, "clubs", Clubs.toJson(reg).toString(), now))
+            }
             val merged = League.merge(old, kind, rows, now)
             dao.putPlan(PlanEntity(slot, "league", merged.toString(), now))
             // bolha: "Capturado" só quando a tabela inteira fechou (posições 1..N seguidas e as contas batendo); antes disso segue "Lendo"
             if (kind == "st") runCatching {
-                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha")
-                Diag.setRead(if (v != null && v.complete) 2 else 1, "OTHER_OSM")
+                val rg = ResultsIngest.registry(this, slot, fieldMap(slot))
+                val exp = Clubs.expected(fieldMap(slot), rg).takeIf { Clubs.carouselActive(rg, it) }
+                val v = Standings.build(League.table(merged, "st"), now, fieldMap(slot)[K.TEAM]?.value, null, false, fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha", exp)
+                // quais clubes ainda não foram lidos (nome, não só posição): o que o usuário precisa rolar
+                val lacking = if (v != null && exp != null) rg.map { it.name }.filter { n -> v.rows.none { Clubs.same(it.club, n) } } else emptyList()
+                fun names(l: List<String>) = l.take(4).joinToString(", ") + if (l.size > 4) " e mais ${l.size - 4}" else ""
+                if (v != null && v.complete) Diag.setReadMsg(2, "OTHER_OSM", "✓ Classificação completa (${v.rows.size} clubes)")
+                else Diag.setReadMsg(if (v != null && v.suspects.isEmpty()) 1 else 3, "OTHER_OSM", when {
+                    v == null -> "● Classificação: poucas linhas lidas — role devagar pela tabela"
+                    v.suspects.isNotEmpty() -> "⚠ Classificação: releia a linha de ${names(v.suspects)} (números ilegíveis) — pare a tabela nelas"
+                    lacking.isNotEmpty() -> "● Classificação: ${v.rows.size} de ${rg.size} clubes — role mais, faltam ${names(lacking)} • ou toque ✅ Terminei"
+                    v.missingRanks.isNotEmpty() -> "● Classificação: faltam as posições ${v.missingRanks.joinToString(", ")} — role mais"
+                    else -> "● Classificação: ${v.rows.size} clubes lidos — role até o fim • ou toque ✅ Terminei"
+                })
             }
             if (kind == "st") runCatching { CrestAdmin.rememberTrusted(ctx, rows.map { it.club }) }   // grafia limpa dos clubes: o nome dos escudos passa a ser este
         }
+        if (League.isStandingsScreen(ocr) && League.read(ocr, fieldMap(slot)[K.TEAM]?.value, nickClub) == null) Diag.setReadMsg(3, "OTHER_OSM", "⚠ Classificação: não consegui ler a tabela")
+        if (type == ScreenType.CALENDAR) runCatching { ResultsIngest.carousel(this, slot, ocr, now) }
         runCatching { ResultsIngest.onScreen(this, slot, type, ocr, now) }
         val deals = Sponsors.parse(ocr)
         if (deals.size >= 2) {
@@ -1255,6 +1544,7 @@ class Repo(private val ctx: Context) {
         if (list.isEmpty()) return 0
         val j = planJson(slot, "trainscreen")
         for (t in list) {
+            if (t.state == "active" && t.endAt == null) Diag.log("Treino ${t.role}: ${t.name ?: "?"} treinando, mas o cronômetro não foi lido (sem horário de término)")
             j.put(t.role, JSONObject().put("name", t.name ?: JSONObject.NULL).put("state", t.state).put("at", now))
         }
         dao.putPlan(PlanEntity(slot, "trainscreen", j.toString(), now))
@@ -1313,8 +1603,50 @@ class Repo(private val ctx: Context) {
      * demissão): não são de adversário. O texto vira aprendizado do slot (vai para o prompt da IA) e "a época acabou"
      * encerra a competição do slot (nada de tática para um jogo que não existe).
      */
-    suspend fun recordSeasonScreen(slot: Int, r: Parsers.SeasonRead, now: Long): Int {
+    suspend fun recordSeasonScreen(slot: Int, r: Parsers.SeasonRead, now: Long, proof: SeasonGate.Proof, eid: String? = null): Int =
+        tx { recordSeasonTx(slot, r, now, proof, eid) }
+
+    /**
+     * Leitura nova COMPROVADA (jogo futuro/rodada pendente da mesma edição) invalida SÓ o marcador `over` incorreto.
+     * Preserva rank/campeão/diretoria/calendário/resultados/gráficos/outras edições; não restaura o que já foi apagado.
+     * Idempotente: sem marcador ou sem contradição não escreve nada. Devolve true se invalidou.
+     */
+    suspend fun repairSeasonOver(slot: Int, now: Long): Boolean = tx {
+        val p = dao.plan(slot, "season") ?: return@tx false
+        val j = runCatching { JSONObject(p.json) }.getOrNull() ?: return@tx false
+        if (!j.optBoolean("over")) return@tx false
+        val eNow = SeasonGate.peekEdition(this, slot)
+        val oe = j.optString("overEid")
+        val why = if (oe.isNotBlank() && eNow != null && oe != eNow) "marcador de outra edição" else SeasonGate.contradiction(fieldMap(slot), dao.matchesOf(slot), now)
+        if (why == null) return@tx false
+        j.put("over", false).put("overCleared", now).put("overWhy", why)
+        dao.putPlan(PlanEntity(slot, "season", j.toString(), p.at))
+        Diag.log("S$slot: marcador de competição encerrada INVALIDADO ($why); nada mais foi alterado")
+        true
+    }
+
+    /** Reconfere EDIÇÃO e PARTIDA dentro da transação antes de gravar; sem prova, nada é alterado (77ª rodada). */
+    private suspend fun recordSeasonTx(slot: Int, r: Parsers.SeasonRead, now: Long, proof: SeasonGate.Proof, eid: String?): Int {
         val f = fieldMap(slot)
+        val eNow = SeasonGate.peekEdition(this, slot)
+        if (eid != null && eNow != null && eid != eNow) {
+            Diag.log("Fim de temporada S$slot NÃO gravado: a edição mudou desde a leitura")
+            return 0
+        }
+        var allowOver = false
+        if (r.over) {
+            // transição de fim exige slot E edição confirmados e iguais (sem ID em qualquer lado = nenhuma limpeza nem marcador)
+            if (eid == null || eNow == null) {
+                Diag.log("Fim de temporada S$slot NÃO aplicado: edição não confirmada (nada foi alterado)")
+                return 0
+            }
+            val why = SeasonGate.contradiction(f, dao.matchesOf(slot), now)
+            if (why != null) {
+                Diag.log("Fim de temporada S$slot NÃO aplicado ($why); nada foi alterado")
+                return 0
+            }
+            allowOver = true
+        }
         val team = f[K.TEAM]?.value ?: f[K.HUB_TITLE]?.value ?: "Meu time"
         val items = ArrayList<String>()
         if (r.rank != null) {
@@ -1361,7 +1693,7 @@ class Repo(private val ctx: Context) {
             }
         }
         // resumo estruturado (para o cartão de fim de competição): cada leitura completa o que faltava
-        if (r.rank != null || r.points != null || r.champion != null || r.squadValue != null) {
+        if (r.rank != null || r.points != null || r.champion != null || r.squadValue != null || allowOver) {
             val s = planJson(slot, "season")
             r.rank?.let { s.put("rank", it) }
             r.points?.let { s.put("points", it) }
@@ -1369,14 +1701,24 @@ class Repo(private val ctx: Context) {
             r.champion?.let { s.put("champion", it) }
             r.squadValue?.let { s.put("value", it) }
             r.valueRank?.let { s.put("valueRank", it) }
-            if (r.over) s.put("over", true)
+            if (allowOver) s.put("over", true).put("overEid", eNow ?: eid ?: "").put("overProof", proof.name)
             dao.putPlan(PlanEntity(slot, "season", s.put("at", now).toString(), now))
         }
         val pos = LinkedHashMap<String, Reading>()
         r.rank?.let { pos[K.LEAGUE_POS] = Reading(it.toString(), 0.9) }
         r.points?.let { pos[K.POINTS] = Reading(it.toString(), 0.9) }
         n += putFields(slot, pos, "fim", now)
-        if (r.over) {
+        if (allowOver) {
+            // antes de qualquer limpeza: copia o que será apagado e CONFERE a cópia lida de volta (falha = lança e a transação desfaz tudo)
+            val tag = "E" + (now / 1000)
+            val io = object : SeasonArchive.PlanIo {
+                override suspend fun read(slot: Int, kind: String) = dao.plan(slot, kind)
+                override suspend fun write(p: PlanEntity) = dao.putPlan(p)
+                override suspend fun remove(slot: Int, kind: String) {}
+            }
+            val copies = ArrayList<SeasonArchive.Move>()
+            for (k in listOf("tactic", "lres", "lres2", "lfix", "league", "clubs")) dao.plan(slot, k)?.let { copies.add(SeasonArchive.Move(k, "old_${tag}_$k", it.json, it.at)) }
+            if (copies.isNotEmpty()) SeasonArchive.archive(io, slot, copies)
             val total = f[K.ROUND_TOTAL]?.value?.toIntOrNull()
             if (total != null && (f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) < total) {
                 dao.putField(FieldEntity(slot, K.ROUND_DONE, total.toString(), 0.9, now, "fim"))
@@ -1388,6 +1730,11 @@ class Repo(private val ctx: Context) {
             dao.deletePlan(slot, "tactic")
         }
         return n
+    }
+
+    companion object {
+        /** Frase que só existe por causa da tela de FIM de temporada (campeão, classificação final, valor no fim). */
+        fun isEndMessage(t: String): Boolean { val k = Txt.norm(t); return k.startsWith("campeao da liga") || k.startsWith("fim da competicao") || k.startsWith("valor do plantel no fim") }
     }
 
     /** Mensagens da diretoria / fim de temporada guardadas (mais nova primeiro). */
@@ -1421,10 +1768,20 @@ class Repo(private val ctx: Context) {
         dao.deleteField(slot, key)
     }
 
-    suspend fun setManualMatch(slot: Int, round: Int, opponent: String?, mine: Int?, opp: Int?, home: Boolean?) {
-        val key = "L$round"
-        val old = dao.match(slot, key)
+    /**
+     * Grava o placar no jogo do Calendário. `cup` = tipo PROVADO do relatório (null = digitado à mão, comportamento antigo na Liga).
+     * Com tipo conhecido o alvo é o jogo DAQUELE tipo (e rival) na rodada: resultado de Copa nunca cai em `L<rodada>`, e ambíguo = não grava.
+     */
+    suspend fun setManualMatch(slot: Int, round: Int, opponent: String?, mine: Int?, opp: Int?, home: Boolean?, cup: Boolean? = null) {
         val result = if (mine != null && opp != null) (if (mine > opp) "V" else if (mine == opp) "E" else "D") else null
+        val inRound = dao.matchesOf(slot).filter { it.round == round }
+        val target: MatchEntity? = if (cup == null) dao.match(slot, "L$round") else MatchIdentity.pickCalendar(inRound, cup, opponent)
+        if (cup != null && target == null) {
+            // Liga sem card no calendário: cria `L<rodada>` só se a rodada não tem outro jogo de liga (rival diferente); Copa nunca cria.
+            if (cup || inRound.any { !Fixtures.isCup(it) }) return
+        }
+        val key = target?.mkey ?: "L$round"
+        val old = target ?: dao.match(slot, key)
         val name = opponent?.trim()?.ifBlank { null } ?: old?.opponent
         dao.putMatch(
             MatchEntity(
@@ -1604,10 +1961,13 @@ class Repo(private val ctx: Context) {
     ) {
         val now = System.currentTimeMillis()
         val f = fieldMap(slot)
-        val key = "mr_R$round"
-        val old = dao.plan(slot, key)
+        val cupM = roundIsCup(slot, round)
+        if (!cupM) ReportKey.isolateLegacyCup(dao, slot, round)
+        val key = ReportKey.key(round, cupM)
+        val old = ReportKey.find(dao, slot, round, cupM)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
-        val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+        val tlPlan = tlogOfType(slot, round, cupM)
+        val tl = tlPlan?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
         val myTeam = f[K.TEAM]?.value ?: "Meu time"
         val rival = tl?.optString("rival")?.takeIf { it.isNotBlank() && it != NI } ?: f[K.RIVAL_TEAM]?.value ?: "Adversário"
         j.put("round", round)
@@ -1634,12 +1994,19 @@ class Repo(private val ctx: Context) {
         j.put("stats", stats)
         dao.putPlan(PlanEntity(slot, key, j.toString(), now))
         // permite corrigir um resultado já registrado: limpa o resultado da tática para o vínculo gravar o novo
-        val tp = dao.plan(slot, "tlog_R$round")
-        if (tp != null && tl != null) {
+        if (tlPlan != null && tl != null) {
             tl.put("result", org.json.JSONObject.NULL)
-            dao.putPlan(PlanEntity(slot, "tlog_R$round", tl.toString(), tp.at))
+            dao.putPlan(PlanEntity(slot, tlPlan.kind, tl.toString(), tlPlan.at))
         }
         linkResult(slot, round, j, now)
+    }
+
+    /** Log de tática da rodada DO TIPO pedido (Copa x Liga/Batalha): o da rodada se o tipo gravado bate (sem tipo só vale como Liga), senão o deslocado; nunca o de outro tipo. */
+    private suspend fun tlogOfType(slot: Int, round: Int, cup: Boolean): PlanEntity? {
+        val main = dao.plan(slot, "tlog_R$round")
+        val t = main?.json?.let { runCatching { org.json.JSONObject(it).optString("mtype") }.getOrNull() }
+        if (main != null && t != null && (if (t.isBlank()) !cup else (t == MatchIdentity.COPA) == cup)) return main
+        return dao.plan(slot, MatchIdentity.displacedKind(if (cup) MatchIdentity.COPA else MatchIdentity.LIGA, round))
     }
 
     // ------------------------------------------------------------------ treinos informados à mão
@@ -1709,6 +2076,10 @@ class Repo(private val ctx: Context) {
 
     private fun pct(s: String): Int? = Regex("(\\d{1,3})").find(s)?.groupValues?.get(1)?.toIntOrNull()
 
+    /** A rodada do calendário é só de COPA (todos os jogos com esse número são de copa)? */
+    private suspend fun roundIsCup(slot: Int, round: Int): Boolean =
+        dao.matchesOf(slot).filter { it.round == round }.let { l -> l.isNotEmpty() && l.all { Fixtures.isCup(it) } }
+
     /** Rodada (número do card no Calendário) do jogo de copa a que o relatório se refere: rival igual, ainda sem resultado primeiro; senão a fase igual. */
     private suspend fun cupRoundFor(slot: Int, rep: MatchReportRead): Int? {
         val cups = dao.matchesOf(slot).filter { Fixtures.isCup(it) && it.round != null }
@@ -1729,14 +2100,18 @@ class Repo(private val ctx: Context) {
         val rep = ex.matchReport ?: return 0
         val f = fieldMap(slot)
         var round = rep.round
+        var cupRep = false
         // relatório de COPA (cabeçalho com a fase, sem "Jornada N"): acha o jogo de copa do calendário pelo rival e usa a rodada dele
-        if (round == null && rep.stage != null) round = cupRoundFor(slot, rep)
+        if (round == null && rep.stage != null) { round = cupRoundFor(slot, rep); cupRep = round != null }
         if (round != null) {
+            if (!cupRep) cupRep = rep.stage != null || roundIsCup(slot, round)
             ResultCtx.slot = slot
             ResultCtx.round = round
+            ResultCtx.cup = cupRep
             ResultCtx.at = now
         } else if (ResultCtx.slot == slot && ResultCtx.round != null && now - ResultCtx.at < 600000L) {
             round = ResultCtx.round
+            cupRep = ResultCtx.cup
             ResultCtx.at = now
         } else {
             val done = f[K.ROUND_DONE]?.value?.toIntOrNull()
@@ -1744,8 +2119,9 @@ class Repo(private val ctx: Context) {
             round = done ?: next?.let { it - 1 }
         }
         if (round == null || round <= 0) return 0
-        val key = "mr_R$round"
-        val old = dao.plan(slot, key)
+        if (!cupRep) ReportKey.isolateLegacyCup(dao, slot, round)
+        val key = ReportKey.key(round, cupRep)
+        val old = ReportKey.find(dao, slot, round, cupRep)
         val j = try { if (old != null) org.json.JSONObject(old.json) else org.json.JSONObject() } catch (e: Exception) { org.json.JSONObject() }
         var changed = 0
         fun put(k: String, v: Any?) {
@@ -1756,6 +2132,7 @@ class Repo(private val ctx: Context) {
             }
         }
         put("round", round)
+        put("stage", rep.stage)   // fase da Copa (null na Liga): separa a identidade da partida
         put("homeTeam", rep.homeTeam)
         put("awayTeam", rep.awayTeam)
         put("homeNick", rep.homeNick)
@@ -1814,12 +2191,32 @@ class Repo(private val ctx: Context) {
             }
             evs = kept
         }
+        // lixo já gravado: "gol de Assistência…" (a linha de assistência lida como nome) e gol sem minuto ("?'") cujo autor já veio com minuto
+        run {
+            val kept = org.json.JSONArray()
+            for (i in 0 until evs.length()) {
+                val e = evs.optString(i)
+                val m = Regex("^(\\S+)' \\((casa|visitante)\\) gol de (.+?)(?: \\(|$)").find(e)
+                // gol sem minuto NÃO sai só porque o mesmo jogador tem outro gol com minuto (podem ser 2 gols): quem decide é GoalDedupe pelo placar, abaixo
+                val garbage = m != null && Txt.norm(m.groupValues[3]).startsWith("assist")
+                if (garbage) changed++ else kept.put(e)
+            }
+            evs = kept
+        }
         val seen = HashSet<String>()
         for (i in 0 until evs.length()) seen.add(Txt.key(evs.optString(i)))
+        // "gol (autor não lido)" não entra se o mesmo minuto/lado já tem gol com autor
+        val haveAuthor = { pre: String -> (0 until evs.length()).any { evs.optString(it).startsWith(pre + "gol de ") } }
         // o OCR lê o mesmo lance com grafias diferentes ("MCNeil"/"McNeil"): compara sem caixa/acento, senão o gol vira dois
-        for (e in rep.events) if (seen.add(Txt.key(e))) {
+        for (e in rep.events) if (!(e.contains(" gol (autor não lido)") && !e.startsWith("?'") && haveAuthor(e.substringBefore("gol (autor"))) && seen.add(Txt.key(e))) {
             evs.put(e)
             changed++
+        }
+        // gol repetido (um sem minuto + o mesmo com minuto) só sai se a conta passa do placar confirmado
+        run {
+            val before = (0 until evs.length()).map { evs.optString(it) }
+            val after = GoalDedupe.clean(before, if (j.has("sh")) j.optInt("sh") else null, if (j.has("sa")) j.optInt("sa") else null)
+            if (after.size != before.size) { evs = org.json.JSONArray(after); changed += before.size - after.size }
         }
         j.put("events", evs)
         // lesão (cruz vermelha) no MEU lado do jogo: soma o jogador à lista de lesionados (o Médico confirma/limpa depois)
@@ -1842,6 +2239,13 @@ class Repo(private val ctx: Context) {
             }
         }
         if (changed > 0 || old == null) {
+            // identidade ADITIVA do relatório (a chave `mr_R<rodada>` continua; Liga e Copa da mesma rodada ainda dividem a chave): edição + tipo + cid
+            runCatching {
+                if (changed > 0) j.put("obsAt", now)   // hora da OBSERVAÇÃO que gerou este valor (nunca a de uma cópia/importação)
+                if (j.optString("eid").isBlank()) j.put("eid", MatchIdentity.edition(this, slot, now))
+                if (j.optString("mtype").isBlank()) j.put("mtype", if (cupRep || j.optString("stage").isNotBlank()) MatchIdentity.COPA else MatchIdentity.type(fieldMap(slot)))
+                if (j.optString("cid").isBlank()) j.put("cid", MatchIdentity.cid(slot, j.optString("eid"), j.optString("mtype"), round, j.optString("stage")))
+            }
             dao.putPlan(PlanEntity(slot, key, j.toString(), now))
             linkResult(slot, round, j, now)
         }
@@ -1854,29 +2258,61 @@ class Repo(private val ctx: Context) {
             // Sem apelidos legíveis no relatório: descobre o lado pelo nome do meu time ou pelo card do calendário.
             val side = mineSide(slot, round, j.optString("homeTeam"), j.optString("awayTeam")) ?: return
             j.put("mineHome", side)
-            dao.putPlan(PlanEntity(slot, "mr_R$round", j.toString(), now))
+            dao.putPlan(PlanEntity(slot, ReportKey.key(round, j.optString("mtype") == MatchIdentity.COPA), j.toString(), now))
         }
         val mineHome = j.optBoolean("mineHome")
         val hasScore = j.has("sh") && j.has("sa")
         val mine = if (hasScore) (if (mineHome) j.optInt("sh") else j.optInt("sa")) else null
         val opp = if (hasScore) (if (mineHome) j.optInt("sa") else j.optInt("sh")) else null
         val oppName = (if (mineHome) j.optString("awayTeam") else j.optString("homeTeam")).ifBlank { null }
-        if (mine != null && opp != null) {
-            setManualMatch(slot, round, oppName, mine, opp, mineHome)
-            // jogo desta rodada acabou: a "próxima rodada" passa a ser a seguinte e o horário antigo sai
-            // (o pré-jogo ou o calendário confirmam depois)
-            syncRound(slot, now)
-        }
         // Tática usada neste jogo: a da rodada, ou (rodada lida diferente) a última sem resultado contra o mesmo rival.
         fun sameRival(js: String): Boolean = try {
             val rv = Txt.key(org.json.JSONObject(js).optString("rival"))
             oppName == null || rv.length < 3 || SlotMatcher.nameSim(rv, Txt.key(oppName)) >= 0.8
         } catch (e: Exception) { false }
-        val p = dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) }
+        // tipo da partida deste relatório (só quando o Calendário prova: Liga e Copa na mesma rodada/rival continuam ambíguos = sem guarda)
+        val rType: String? = run {
+            val ms = dao.matchesOf(slot).filter { it.round == round && oppName != null && SlotMatcher.nameSim(Txt.key(it.opponent.orEmpty()), Txt.key(oppName)) >= 0.8 }
+            val cup = ms.any { Fixtures.isCup(it) }; val lg = ms.any { !Fixtures.isCup(it) }
+            if (cup && !lg) MatchIdentity.COPA else if (lg && !cup) (if (fieldMap(slot)[K.COMP_TYPE]?.value == "Batalha") MatchIdentity.BATALHA else MatchIdentity.LIGA) else null
+        }
+        // tipo do relatório: o gravado nele; senão o que o Calendário prova; sem prova e com Copa na rodada = ambíguo (nada é escrito no Calendário)
+        val repCup: Boolean? = j.optString("mtype").takeIf { it.isNotBlank() }?.let { it == MatchIdentity.COPA }
+            ?: (if (j.optString("stage").isNotBlank()) true else null)
+            ?: rType?.let { it == MatchIdentity.COPA }
+            ?: (if (dao.matchesOf(slot).none { it.round == round && Fixtures.isCup(it) }) false else null)
+        // PRECEDÊNCIA: relatório de OUTRA edição fica guardado (não ativo); placar já confirmado no jogo certo só cede a observação MAIS NOVA da mesma edição
+        // (relatório sem edição/hora comprovadas nunca vence). Vale na gravação, na reabertura do slot e depois de importar diagnóstico.
+        run {
+            val eid = j.optString("eid")
+            val curEd = dao.plan(slot, "edition")?.json?.let { runCatching { org.json.JSONObject(it).optString("id") }.getOrNull() }.orEmpty()
+            if (eid.isNotBlank() && curEd.isNotBlank() && eid != curEd) { Diag.log("S$slot J$round: relatório de outra edição, mantido só como histórico"); return }
+            if (mine != null && opp != null && repCup != null) {
+                val tgt = MatchIdentity.pickCalendar(dao.matchesOf(slot).filter { it.round == round }, repCup, oppName)
+                if (tgt?.scoreMine != null && (tgt.scoreMine != mine || tgt.scoreOpp != opp) && (eid.isBlank() || j.optLong("obsAt", 0L) <= tgt.updatedAt)) {
+                    Diag.log("S$slot J$round: relatório ${mine}x$opp NÃO substitui o placar confirmado ${tgt.scoreMine}x${tgt.scoreOpp} (observação mais antiga ou sem edição)"); return
+                }
+            }
+        }
+        if (mine != null && opp != null && repCup != null) {
+            setManualMatch(slot, round, oppName, mine, opp, mineHome, repCup)
+            // jogo desta rodada acabou: a "próxima rodada" passa a ser a seguinte e o horário antigo sai
+            // (o pré-jogo ou o calendário confirmam depois)
+            syncRound(slot, now)
+        }
+        // sem tipo provado, nada é ligado à tática (relatório fica guardado, sem resultado nem aprendizado)
+        if (repCup == null) return
+        val sameOppAll = dao.matchesOf(slot).filter { it.round == round && oppName != null && SlotMatcher.nameSim(Txt.key(it.opponent.orEmpty()), Txt.key(oppName)) >= 0.8 }
+        val typeAmbiguous = sameOppAll.any { Fixtures.isCup(it) } && sameOppAll.any { !Fixtures.isCup(it) }
+        val effType = if (repCup) MatchIdentity.COPA else (rType?.takeIf { it != MatchIdentity.COPA } ?: MatchIdentity.LIGA)
+        // tlog do MESMO tipo do relatório; tlog antigo sem tipo só vale se Liga e Copa não disputam o mesmo rival nesta rodada
+        fun typeOk(js: String) = MatchIdentity.tlogTypeOk(org.json.JSONObject(js).optString("mtype"), repCup, typeAmbiguous)
+        val p = (dao.plan(slot, "tlog_R$round")?.takeIf { sameRival(it.json) && typeOk(it.json) }
+            ?: dao.plan(slot, MatchIdentity.displacedKind(effType, round))?.takeIf { x -> sameRival(x.json) && typeOk(x.json) })
             ?: dao.tacticLogs(slot).filter { lp ->
                 val lj = try { org.json.JSONObject(lp.json) } catch (e: Exception) { null }
                 lj != null && lj.isNull("result") && lj.optInt("round", -99) in (round - 2)..round && oppName != null &&
-                    SlotMatcher.nameSim(Txt.key(lj.optString("rival")), Txt.key(oppName)) >= 0.8
+                    SlotMatcher.nameSim(Txt.key(lj.optString("rival")), Txt.key(oppName)) >= 0.8 && typeOk(lp.json)
             }.maxByOrNull { it.at }
             ?: return
         val t = try { org.json.JSONObject(p.json) } catch (e: Exception) { return }
@@ -1897,7 +2333,7 @@ class Repo(private val ctx: Context) {
         runCatching {
             val legacy = !t.has("usage") && (t.has("deviated") || PlayedTactic.FIELDS.any { t.has("gen" + it.replaceFirstChar { c -> c.uppercase() }) })
             if (!legacy) {
-                val played = PlayedTactic.forLog(this, slot, round, t.optString("rival").ifBlank { oppName })
+                val played = PlayedTactic.forLog(this, slot, round, t.optString("rival").ifBlank { oppName }, effType)
                 val resultForm = side("formacao", true)?.let { Formations.canonical(it) }
                 val extra = HashMap<String, String>()
                 resultForm?.let { extra["formation"] = it }
@@ -1976,46 +2412,7 @@ class Repo(private val ctx: Context) {
         }
         for (p in dao.matchReports(slot)) {
             val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { continue }
-            var dirty = false
-            j.optJSONObject("stats")?.let { st ->
-                for (k in st.keys().asSequence().toList()) {
-                    val a = st.optJSONArray(k) ?: continue
-                    if ((0 until a.length()).any { Overlay.polluted(a.optString(it)) }) {
-                        st.remove(k)
-                        dirty = true
-                    }
-                }
-            }
-            // gols falsos gravados pela leitura da lista de NOTAS (nota 4–9 virava minuto): saem uma vez; o Resultado relido traz os verdadeiros
-            if (j.optInt("evfix", 0) < 1) {
-                j.put("evfix", 1)
-                dirty = true
-                j.optJSONArray("events")?.let { a0 ->
-                    val keep0 = org.json.JSONArray()
-                    for (i in 0 until a0.length()) {
-                        val e0 = a0.optString(i)
-                        if (Regex("^(\\?|[4-9])' \\((casa|visitante)\\) gol de ").containsMatchIn(e0) && !e0.contains("pela lista")) continue
-                        keep0.put(e0)
-                    }
-                    j.put("events", keep0)
-                }
-            }
-            if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {
-                j.remove("mom")
-                dirty = true
-            }
-            for (side in listOf("rh", "ra", "events")) {
-                val a = j.optJSONArray(side) ?: continue
-                val keep = org.json.JSONArray()
-                for (i in 0 until a.length()) {
-                    val txt = a.optJSONArray(i)?.optString(0) ?: a.optString(i)
-                    if (Overlay.polluted(txt) || Txt.norm(txt).contains(" app ") || Regex("encerr?ar", RegexOption.IGNORE_CASE).containsMatchIn(txt)) {
-                        dirty = true
-                    } else keep.put(a.get(i))
-                }
-                j.put(side, keep)
-            }
-            if (dirty) dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
+            if (ReportClean.clean(j)) dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
         }
         for (m in dao.matchesOf(slot)) {
             val nk = m.opponentNick ?: continue
@@ -2038,15 +2435,25 @@ class Repo(private val ctx: Context) {
         cleanPollution(slot)
         val now = System.currentTimeMillis()
         for (p in dao.matchReports(slot)) {
-            val round = p.kind.removePrefix("mr_R").toIntOrNull() ?: continue
+            val round = ReportKey.round(p.kind) ?: continue
             val j = try { org.json.JSONObject(p.json) } catch (e: Exception) { continue }
             if (!j.has("sh") || !j.has("sa")) continue
             if (j.has("mom") && Overlay.isChip(j.optString("mom"))) {
                 j.remove("mom")
                 dao.putPlan(PlanEntity(slot, p.kind, j.toString(), p.at))
             }
-            val m = dao.match(slot, "L$round")
-            val tl = dao.plan(slot, "tlog_R$round")?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+            val cupRep = ReportKey.isCupKind(p.kind) || ReportKey.isCupJson(p.json)
+            val teamKeys = listOf(j.optString("homeTeam"), j.optString("awayTeam")).map { Txt.key(it) }.filter { it.length >= 3 }
+            // jogo do Calendário DO MESMO TIPO e rival (nunca o `L<rodada>` por coincidência de rodada)
+            val typedMs = dao.matchesOf(slot).filter { it.round == round && Fixtures.isCup(it) == cupRep }
+            val m = typedMs.filter { x -> Fixtures.opponent(x)?.let { o -> teamKeys.any { SlotMatcher.nameSim(Txt.key(o), it) >= 0.8 } } == true }.singleOrNull()
+                ?: typedMs.singleOrNull()?.takeIf { Fixtures.opponent(it) == null }
+            // tlog do mesmo tipo: o da rodada só se o tipo gravado bate; senão o que foi deslocado para `tlog_Q<tipo>_R<n>`
+            val wantType = if (cupRep) MatchIdentity.COPA else null
+            fun tlOf(pl: PlanEntity?) = pl?.json?.let { try { org.json.JSONObject(it) } catch (e: Exception) { null } }
+            val tlMain = tlOf(dao.plan(slot, "tlog_R$round"))
+            val tl = tlMain?.takeIf { t -> t.optString("mtype").let { if (wantType != null) it == wantType else it != MatchIdentity.COPA } }
+                ?: tlOf(dao.plan(slot, MatchIdentity.displacedKind(wantType ?: MatchIdentity.LIGA, round)))
             // tática ainda sem resultado contra um dos times do relatório, numa rodada próxima (rodada lida diferente)
             val teams = listOf(j.optString("homeTeam"), j.optString("awayTeam")).map { Txt.key(it) }.filter { it.length >= 3 }
             val orphan = tl == null && dao.tacticLogs(slot).any { lp ->
@@ -2196,7 +2603,15 @@ class Repo(private val ctx: Context) {
         val cur = Money.parse(fieldMap(slot)[K.MY_VALUE]?.value)
         // sem marca (versões antigas): só zera se o valor atual é incompatível com o histórico (outro clube)
         val mixed = tag == null && cur != null && weeks.any { w -> w.value != null && w.value > 0 && (cur / w.value > 3.0 || w.value / cur > 3.0) }
-        val other = tag != null && Txt.sim(Txt.key(tag), Txt.key(team)) < 0.6
+        var other = tag != null && Txt.sim(Txt.key(tag), Txt.key(team)) < 0.6
+        // a marca é OUTRO clube da MESMA liga (cadastro do slot): ninguém muda de clube dentro da liga; foi leitura errada do time (Europa × Europa Point): só troca a marca, sem apagar
+        if (other && tag != null) {
+            val reg = Clubs.parse(dao.plan(slot, "clubs")?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
+            if (reg.any { Clubs.same(it.name, tag) } && reg.any { Clubs.same(it.name, team) }) {
+                dao.putPlan(PlanEntity(slot, "evoteam", team, now)); other = false
+                learn(slot, "elenco", "Evolução: o time voltou a ser $team (a marca anterior, $tag, é outro clube da liga). O histórico não foi apagado.", now)
+            }
+        }
         if (other || mixed) {
             for (k in listOf("weekly", "ledger", "phist")) dao.deletePlan(slot, k)
             learn(slot, "elenco", "Evolução reiniciada: o time do slot mudou para $team.", now)
@@ -2396,7 +2811,10 @@ class Repo(private val ctx: Context) {
             // Na 1ª passada só sai quem estava À VENDA, tem nome de lixo ou foi lido ≤3 vezes (fantasma).
             val gone = notSeen.filter { p ->
                 val n = missNew.optInt(p.nameKey, 0)
-                n >= 2 || (n >= 1 && (p.forSale == true || reads0.optInt(p.nameKey, 0) <= 3))
+                // 1ª passada só tira quem estava à venda, tem nome de lixo ou é fantasma PROVÁVEL (lido poucas vezes E há na passada outro jogador com nome parecido,
+                // mesma posição). "lgor Jesus" (Igor, I lido como l) tinha 2 leituras e saía na 1ª passada só por não aparecer: o atacante real sumia do elenco.
+                val twin = seenNow.any { o -> o.nameKey != p.nameKey && o.cat == p.cat && Txt.sim(o.nameKey, p.nameKey) >= 0.5 }
+                n >= 2 || (n >= 1 && (p.forSale == true || looksGarbled(p.name) || (reads0.optInt(p.nameKey, 0) <= 3 && twin)))
             }
             if (gone.isEmpty() || gone.size > 20) return 0
             val ledger = Ledger.parse(dao.plan(slot, "ledger")?.json)
@@ -2577,5 +2995,78 @@ class Repo(private val ctx: Context) {
             Diag.lastError = "Limpeza: " + (e.message ?: e.javaClass.simpleName)
         }
         return removed
+    }
+}
+
+
+/**
+ * Limpeza de um relatório de jogo gravado: só tira texto de botão/painel do app (prova de origem: "App", "Encerrar", marcas do
+ * overlay). NUNCA apaga gol/lance por causa do minuto (a regra antiga "evfix" tirava 4'–9' e minuto ilegível e levava gols reais
+ * junto): a proteção contra nota de jogador virando minuto está no leitor (`Parsers.matchResult`). Evento de origem incerta fica.
+ * Devolve true se mudou algo.
+ */
+object ReportClean {
+    fun clean(j: org.json.JSONObject): Boolean {
+        var dirty = false
+        j.optJSONObject("stats")?.let { st ->
+            for (k in st.keys().asSequence().toList()) {
+                val a = st.optJSONArray(k) ?: continue
+                if ((0 until a.length()).any { Overlay.polluted(a.optString(it)) }) {
+                    st.remove(k)
+                    dirty = true
+                }
+            }
+        }
+        if (j.has("mom") && Overlay.polluted(j.optString("mom"))) {
+            j.remove("mom")
+            dirty = true
+        }
+        for (side in listOf("rh", "ra", "events")) {
+            val a = j.optJSONArray(side) ?: continue
+            val keep = org.json.JSONArray()
+            var drop = false
+            for (i in 0 until a.length()) {
+                val txt = a.optJSONArray(i)?.optString(0) ?: a.optString(i)
+                if (Overlay.polluted(txt) || Txt.norm(txt).contains(" app ") || Regex("encerr?ar", RegexOption.IGNORE_CASE).containsMatchIn(txt)) drop = true
+                else keep.put(a.get(i))
+            }
+            if (drop) { j.put(side, keep); dirty = true }
+        }
+        return dirty
+    }
+}
+
+
+/** Cópia conferida do histórico antes de limpar o estado ativo (lógica pura: testável sem banco). */
+object SeasonArchive {
+    interface PlanIo {
+        suspend fun read(slot: Int, kind: String): PlanEntity?
+        suspend fun write(p: PlanEntity)
+        suspend fun remove(slot: Int, kind: String)
+    }
+    class Move(val from: String, val to: String, val json: String, val at: Long)
+
+    /** 1) copia tudo; 2) lê de volta e confere; 3) só então apaga os originais. Falha em 1 ou 2 não apaga NADA. */
+    suspend fun archive(io: PlanIo, slot: Int, moves: List<Move>) {
+        for (m in moves) io.write(PlanEntity(slot, m.to, m.json, m.at))
+        for (m in moves) {
+            val back = io.read(slot, m.to)
+            check(back != null && back.json == m.json) { "cópia do histórico não confere: ${m.to}" }
+        }
+        for (m in moves) io.remove(slot, m.from)
+    }
+
+    /** Decisão da virada "mesmo clube e mesma liga recomeçando". Referência (rodada antiga) fica até 2 leituras novas COERENTES. */
+    enum class Turn { WAIT, ARCHIVE, IGNORE }
+    class TurnState(val oldDone: Int, val reads: List<Int>)
+
+    fun turn(prev: TurnState?, newDone: Int?, oldDone: Int): Pair<Turn, TurnState?> {
+        // leitura ausente/parcial ou que NÃO parece reinício (rodada alta) = contraditória: não arquiva e zera a contagem
+        if (newDone == null || !Fixtures.seasonRestarted(newDone, oldDone)) return Turn.IGNORE to null
+        val p = if (prev != null && prev.oldDone == oldDone) prev else null
+        // coerente = a rodada nova nunca anda para trás entre leituras seguidas
+        if (p != null && newDone < p.reads.last()) return Turn.WAIT to TurnState(oldDone, listOf(newDone))
+        val reads = (p?.reads ?: emptyList()) + newDone
+        return if (reads.size >= 2) Turn.ARCHIVE to null else Turn.WAIT to TurnState(oldDone, reads)
     }
 }

@@ -189,6 +189,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         runCatching { WebKnow.refreshIfStale(applicationContext) }
+        runCatching { TipsWeekly.tick(applicationContext); TipsWork.schedule(applicationContext) }
+        runCatching { DiagGit.schedule(applicationContext) }
         runCatching { GptGuide.refreshIfStale(applicationContext) }
         AppScope.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { PhotoWeb.run(applicationContext) } }
         super.onResume()
@@ -679,7 +681,7 @@ internal fun Hint(text: String, label: String = "como funciona") {
 
 /** Painel que abre e fecha pelo título (detalhes ficam guardados até o usuário querer ver). */
 @Composable
-internal fun Fold(icon: String, title: String, badge: String? = null, startOpen: Boolean = false, content: @Composable () -> Unit) {
+internal fun Fold(icon: String, title: String, badge: String? = null, startOpen: Boolean = false, iconContent: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     var open by rememberSaveable(title) { mutableStateOf(startOpen) }
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).osmPanel(),
@@ -691,7 +693,7 @@ internal fun Fold(icon: String, title: String, badge: String? = null, startOpen:
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { open = !open }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DsTile(icon, C.INFO, 40.dp)
+                if (iconContent != null) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { iconContent() } else DsTile(icon, C.INFO, 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (badge != null) {
@@ -835,7 +837,7 @@ internal fun RefereeMeter(value: String?, compact: Boolean = false) {
             Spacer(Modifier.weight(1f))
             if (lvl != null) {
                 Box(Modifier.clip(RoundedCornerShape(50)).background(REF_COLORS[lvl].copy(alpha = 0.22f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("desarme " + Referee.TACKLES[lvl], fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("desarme " + Referee.TACKLE_TEXT[lvl], fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
         }
@@ -853,7 +855,7 @@ internal fun RefereeMeter(value: String?, compact: Boolean = false) {
             for ((i, t) in Referee.LEVELS.withIndex()) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(t.replace("Muito ", "Muito\n"), fontSize = 11.sp, color = if (lvl == i) Color.White else C.MUTED, textAlign = TextAlign.Center, fontWeight = if (lvl == i) FontWeight.Bold else FontWeight.Normal, lineHeight = 10.sp)
-                    Text(Referee.TACKLES[i], fontSize = 8.sp, color = if (lvl == i) REF_COLORS[i] else C.MUTED.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                    Text(Referee.TACKLE_TEXT[i], fontSize = 8.sp, color = if (lvl == i) REF_COLORS[i] else C.MUTED.copy(alpha = 0.7f), textAlign = TextAlign.Center)
                 }
             }
         }
@@ -1321,6 +1323,10 @@ suspend fun rivalChangesOf(repo: Repo, slot: Int): List<RivalWatch.Change> {
     return RivalWatch.fromJson(runCatching { JSONObject(c.json) }.getOrNull())
 }
 
+/** Apelido do treinador adversário (só se o rival é humano e o apelido é plausível). */
+internal fun rivalNickOf(f: Map<String, StoredField>): String? =
+    f[K.RIVAL_NICK]?.value?.takeIf { FieldMerge.known(it) && Evidence.plausibleNick(it) && f[K.RIVAL_HUMAN]?.value != "Não" }?.trim()
+
 data class SlotSummary(
     val slot: Int,
     val title: String,
@@ -1380,7 +1386,8 @@ data class SlotSummary(
     val autoAt: Long? = null,
     /** Força do meu time e do rival (círculos do pré-jogo). */
     val myStr: Int? = null,
-    val rivalStr: Int? = null
+    val rivalStr: Int? = null,
+    val rivalNick: String? = null
 )
 
 data class TodayData(val active: Boolean = false, val slots: List<SlotSummary> = emptyList(), val work: List<SlotWork> = emptyList(), val needs: List<Fresh.Need> = emptyList(), val accuracy: Accuracy.Summary? = null, val results: Results.Summary? = null)
@@ -1561,7 +1568,7 @@ internal suspend fun loadSlot(ctx: Context, slot: Int): SlotData {
 
 /** Rodadas que já têm placar lido da análise do jogo. */
 internal fun scoredRounds(reports: List<PlanEntity>): Set<Int> = reports.mapNotNull { p ->
-    val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: return@mapNotNull null
+    val r = ReportKey.round(p.kind) ?: return@mapNotNull null
     val j = try { JSONObject(p.json) } catch (e: Exception) { return@mapNotNull null }
     if (j.has("sh") && j.has("sa")) r else null
 }.toSet()
@@ -1619,10 +1626,18 @@ internal suspend fun slotForms(repo: Repo, slot: Int, f: Map<String, StoredField
     val rivalGames = LeagueResults.compKey(f)?.let { ck -> LeagueResults.games(repo.dao.plan(slot, "lres2")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, ck) } ?: emptyList()
     val nextMatch = Fixtures.nextFor(all, f[K.RIVAL_TEAM]?.value, f[K.ROUND]?.value?.toIntOrNull())
     val cupOrBattle = f[K.COMP_TYPE]?.value.let { it == "Copa" || it == "Batalha" } || (nextMatch != null && Fixtures.isCup(nextMatch))
+    // folgas do rival: rodada COMPLETA lida (jogos = clubes/2 da Classificação) em que ele não aparece (liga com nº ímpar de clubes)
+    val rdNow = f[K.ROUND_DONE]?.value?.toIntOrNull()
+    val restSet: Set<Int> = run {
+        val ranks = League.table(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, "st").mapNotNull { it.rank }.sorted()
+        val n = ranks.size.takeIf { it >= 8 && ranks == (1..it).toList() && it % 2 == 1 } ?: return@run emptySet()
+        val rv = f[K.RIVAL_TEAM]?.value ?: return@run emptySet()
+        rivalGames.groupBy { it.round }.filter { (r, gs) -> r <= (rdNow ?: 0) && gs.size >= n / 2 && gs.none { LeagueResults.sameClub(it.home, rv) || LeagueResults.sameClub(it.away, rv) } }.keys
+    }
     val dotsStr: String? = ((if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else (if (fr != null && fr.optString("tag") == "${f[K.ROUND]?.value}|" + Txt.key(f[K.RIVAL_TEAM]?.value ?: "")) fr.optString("rival").takeIf { it.isNotEmpty() } else null)
                 ?: f[K.RIVAL_FORM]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value)
-                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true) })?.takeIf { it.isNotEmpty() }
-    val rf = FormRead.rivalForm(rivalGames, f[K.RIVAL_TEAM]?.value, f[K.ROUND_DONE]?.value?.toIntOrNull(), dotsStr, dotsStr != null, cupOrBattle)
+                ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull(), complete = true, rests = restSet.size) })?.takeIf { it.isNotEmpty() }
+    val rf = FormRead.rivalForm(rivalGames, f[K.RIVAL_TEAM]?.value, f[K.ROUND_DONE]?.value?.toIntOrNull(), dotsStr, dotsStr != null, cupOrBattle, restSet)
     val myForm = (if (((f[K.ROUND_DONE]?.value?.toIntOrNull() ?: 0) == 0) && all.none { it.result != null }) null else FormRead.mine(all, f[K.ROUND_DONE]?.value?.toIntOrNull(), fr?.optString("my")?.takeIf { it.isNotEmpty() && now - fr.optLong("at") <= 7L * 86_400_000L }
                 ?: f[K.MY_FORM]?.value, fr?.optInt("round")?.takeIf { fr.has("round") }))
                 ?.let { FormRead.cap(it, all, f[K.ROUND_DONE]?.value?.toIntOrNull()) }
@@ -1637,6 +1652,8 @@ internal suspend fun loadToday(ctx: Context): TodayData {
     val maintain = now - TodayCache.maintainedAt > 20000L || Diag.lastUpdateAt > TodayCache.maintainedAt
     if (maintain) TodayCache.maintainedAt = now
     for (slot in 1..4) try {
+        if (maintain) runCatching { PlayedTactic.repairUnconfirmed(repo, slot) }
+        if (maintain) runCatching { MatchIdentity.migrate(repo, slot) }   // identidade estável das partidas (idempotente)
         if (maintain) try {
             repo.relinkResults(slot)
             repo.validateHuman(slot)
@@ -1670,12 +1687,13 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 competition = known(f, K.COMPETITION), compType = known(f, K.COMP_TYPE),
                 roundDone = known(f, K.ROUND_DONE), roundTotal = known(f, K.ROUND_TOTAL),
                 rival = known(f, K.RIVAL_TEAM), human = known(f, K.RIVAL_HUMAN),
+                rivalNick = rivalNickOf(f),
                 pct = c.percent, updated = f.values.maxOfOrNull { it.updatedAt } ?: 0L,
                 ended = Hints.competitionOver(repo, slot, f, now),
                 missing = gameMissing.size,
                 missingNames = gameMissing.map { it.label },
                 nextAt = known(f, K.MATCH_AT)?.toLongOrNull(),
-                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && Director.rivalConfirmed(f, now) && tacticIsForThisGame(tplan, f) },
+                tacticReady = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && (Director.rivalConfirmed(f, now) || Director.beyondWindow(f, now)) && tacticIsForThisGame(tplan, f) },
                 rivalGaps = Director.tacticGaps(f, now).isNotEmpty(),
                 readPre = Director.groups(f, now)[0].ok,
                 readAna = Director.groups(f, now)[1].ok,
@@ -1694,7 +1712,7 @@ internal suspend fun loadToday(ctx: Context): TodayData {
                 rivalFormNote = sf.rival?.note,
                 rivalFormStale = sf.rival?.stale ?: false,
                 prepLevel = f[K.PREP_LEVEL]?.takeIf { now - it.updatedAt <= 12L * 3_600_000L }?.value,
-                tacticStale = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && !Director.rivalConfirmed(f, now) },
+                tacticStale = tacticFor(repo, slot, known(f, K.ROUND)?.toIntOrNull()).let { ok -> ok && !Director.rivalConfirmed(f, now) && !Director.beyondWindow(f, now) },
                 needsResult = awaiting != null,
                 win = tplan?.takeIf { tacticCurrent(it, f) && !Fixtures.seasonEnded(f, all, now) }?.let { Director.winProb(repo, slot, it) },
                 rivalChanged = rivalChangesOf(repo, slot),
@@ -2163,10 +2181,11 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
         else if (at != null && at > now && !s.tacticReady && at - now <= Director.TACTIC_WINDOW_MS)
             todo.add(TodoItem(s.slot, "⚡", "Gerar a tática", "Jogo em ${countdownShort(at)}", if (at - now <= 3600000L) 6 else 4, 4))
         if (s.rivalChanged.isNotEmpty()) todo.add(TodoItem(s.slot, "⚠", "Revisar tática", (if (at != null && at > now) (if (s.compType?.contains("atalha", true) == true) "batalha em " else "jogo em ") + countdownShort(at) + " · " else "") + "rival mudou: " + s.rivalChanged.take(2).joinToString(", ") { c -> c.label.lowercase() + " " + c.from + "→" + c.to }, 6, 4))
-        if (s.tacticReady && !s.tacticStale && !s.mounted && at != null && at > now && at - now <= Director.TACTIC_WINDOW_MS) todo.add(if (s.mountDiff.isNotEmpty()) TodoItem(s.slot, "📋", "Ajustar a tática montada no OSM", "Li a Tática do jogo e está diferente da gerada: " + s.mountDiff.joinToString(" • "), 3, 4)
+        if (s.tacticReady && !s.tacticStale && !s.mounted && at != null && at > now && at - now <= Director.TACTIC_WINDOW_MS) todo.add(if (s.mountDiff.isNotEmpty()) TodoItem(s.slot, "📋", "Ajustar a tática montada no OSM", "O que o OSM mostra agora está diferente da gerada: " + s.mountDiff.joinToString(" • ") + ". Mude no OSM (Tática) e abra a Tática de novo: só passar pela tela não resolve.", 3, 4)
             else TodoItem(s.slot, "📋", "Montar a tática no OSM", "Já está pronta: abra a tela de Tática do jogo", 3, 4))
         // tática disponível e leituras válidas: só avisa que está pronta (nada de pedir releitura)
         if (s.tacticReady && !s.tacticStale && s.mounted && at != null && at > now) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Já montada no OSM · jogo em ${countdownShort(at)}", 1, 4))
+        else if (s.tacticReady && !s.tacticStale && at != null && at - now > Director.TACTIC_WINDOW_MS) todo.add(TodoItem(s.slot, "✅", "Tática pronta", "Gerada antes da hora: vale · monte no OSM perto do jogo (em ${countdownShort(at)})", 1, 4))
     }
     for (w in data.work) {
         val idle = w.seats.filter { it.role != "UNI" && (it.state == "empty" || it.state == "done" || (it.endAt != null && it.endAt <= now)) }
@@ -2175,7 +2194,7 @@ internal fun todoItems(data: TodayData, now: Long): List<TodoItem> {
     // "Reler Pré-jogo e Análise do rival" já cobre essas duas telas: não repete como "Atualizar: Pré-jogo/Análise" no mesmo slot
     val reread = todo.filter { it.title.startsWith("Reler ") }.map { it.slot }.toSet()
     for (n in data.needs.filter { it.urgency >= 1 && !(it.slot in reread && (it.type == ScreenType.PREGAME || it.type == ScreenType.REPORT)) }) {
-        todo.add(TodoItem(n.slot, "🔄", "Atualizar: " + (Fresh.NAME[n.type] ?: n.type.name), n.reason.substringBefore(":").replaceFirstChar { it.uppercase() }, 2, 0))
+        todo.add(TodoItem(n.slot, "🔄", "Atualizar: " + (Fresh.NAME[n.type] ?: n.type.name), n.reason.substringBefore(":").replaceFirstChar { it.uppercase() } + " · Entre no slot ${n.slot} (Pré-jogo) e só depois abra " + (Fresh.NAME[n.type] ?: n.type.name) + ": telas sem o nome do time só valem para o slot já reconhecido", 2, 0))
     }
     return todo.sortedWith(compareByDescending<TodoItem> { it.urgency }.thenBy { it.slot })
 }
@@ -2187,7 +2206,8 @@ internal fun priorityPerSlot(items: List<TodoItem>, battleSlots: Set<Int> = empt
 @Composable
 internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int) -> Unit) {
     val now = System.currentTimeMillis()
-    val all = todoItems(data, now).filter { only == null || it.slot == only }
+    // "Tática pronta" não é pendência: o slot cai em "em dia" (sem card) para não poluir o Hoje
+    val all = todoItems(data, now).filter { (only == null || it.slot == only) && it.title != "Tática pronta" }
     val battle = data.slots.filter { it.compType?.contains("atalha", true) == true }.map { it.slot }.toSet()
     val sorted = priorityPerSlot(all, battle)
     val readySlots = data.slots.filter { !it.ended && it.state == null && sorted.none { t -> t.slot == it.slot } }.map { it.slot }
@@ -2207,13 +2227,17 @@ internal fun TodoCard(data: TodayData, only: Int? = null, onOpenSlot: (Int, Int)
                 Column(Modifier.weight(1f)) {
                     Text(t.title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(t.sub, fontSize = 13.sp, color = C.MUTED, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    data.slots.firstOrNull { it.slot == t.slot }?.let { sm ->
+                        Text(listOfNotNull(sm.title.takeIf { sm.known }, sm.rival?.let { "vs $it" + (sm.rivalNick?.let { n -> " (👤 $n)" } ?: "") }, sm.competition).joinToString(" • "), fontSize = 12.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 if (isBattle) { DsChip("⚔ Batalha", C.GOLD); Spacer(Modifier.width(6.dp)) }
                 DsChip("S${t.slot}", C.GOLD)
             }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 44.dp).clip(RoundedCornerShape(DS.RADIUS_CONTROL)).background(DS.ELEVATED).border(1.dp, tone.copy(alpha = 0.6f), RoundedCornerShape(DS.RADIUS_CONTROL)), contentAlignment = Alignment.Center) {
-                Text("Abrir →", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tone)
+                val sm = data.slots.firstOrNull { it.slot == t.slot }
+                Text((if (sm != null) TodayCards.actionFor(sm, t, now).label else "Abrir") + " →", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tone)
             }
         }
     }
@@ -2328,6 +2352,7 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
             Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) { RivalShield(s.rival, 48.dp, s.slot); Box(Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)) { StrengthBadge(s.rivalStr, 26.dp) } }
                 Text(s.rival ?: "rival não lido", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp), color = if (s.rival != null) Color.White else C.WARN)
+                s.rivalNick?.let { Text("👤 $it", fontSize = 11.sp, color = C.MUTED, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
         // escudos NA MESMA LINHA: as colunas dos times alinham pelo topo (a do seu time é mais alta por causa da etiqueta VOCÊ); o centro (VS/contagem) fica centralizado
@@ -2360,7 +2385,7 @@ internal fun SlotCardV2(s: SlotSummary, onOpen: () -> Unit, onTab: (Int) -> Unit
         WdlBar(s.win, Modifier.padding(top = 12.dp))
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MetricBar("Dados lidos", s.pct, "${s.pct}%", if (s.pct >= 80) C.OK else if (s.pct >= 50) C.GOLD else C.WARN, Modifier.weight(1f))
-            MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "só nas 8 h antes" else if (s.tacticStale) "reler rival" else "falta", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
+            if (s.tacticReady || at!! - now <= Director.TACTIC_WINDOW_MS) MetricBar("Tática", if (s.tacticReady) 100 else if (s.tacticStale) 50 else 0, if (s.tacticReady) "pronta" else if (at!! - now > Director.TACTIC_WINDOW_MS) "ainda não gerada" else if (s.tacticStale || s.rivalGaps) "ler o rival" else "falta gerar", if (s.tacticReady) C.OK else C.GOLD, Modifier.weight(1f))
         }
         TacticStatusLine(s)
         val inWindow = at!! - now <= Director.TACTIC_WINDOW_MS
@@ -2451,6 +2476,8 @@ internal fun TacticStatusLine(s: SlotSummary) {
     val at = s.nextAt ?: return
     if (at <= now || s.ended) return
     val far = at - now > Director.TACTIC_WINDOW_MS
+    // jogo longe e nada de tática a dizer: não repete "tática isso/aquilo" toda vez que abre o slot
+    if (far && !s.tacticReady && s.rivalChanged.isEmpty() && !GenState.running("tactic", s.slot)) { ReadChips(s); return }
     val (icon, text, col) = when {
         GenState.running("tactic", s.slot) || GenState.running("tactic_ai", s.slot) -> Triple("⚙", "Gerando a tática…", C.PRIMARY)
         s.rivalChanged.isNotEmpty() -> Triple("⚠", "O rival mudou: gere a tática de novo", C.WARN)
@@ -2459,7 +2486,7 @@ internal fun TacticStatusLine(s: SlotSummary) {
         s.tacticReady && s.autoChk != null && s.autoChk > (s.autoAt ?: 0L) -> Triple("✅", "Análise do rival conferida ${ago(s.autoChk)}: não mudou, a tática continua valendo", C.OK)
         s.tacticReady && s.autoAt != null -> Triple("✅", "Tática gerada ${ago(s.autoAt)}: monte no OSM antes do jogo", C.OK)
         s.tacticReady -> Triple("✅", "Tática pronta: monte no OSM antes do jogo", C.OK)
-        far -> Triple("⏳", "Jogo longe: a tática é gerada nas últimas 8 h antes dele", C.MUTED)
+        far -> Triple("⏳", "Jogo longe: a tática sai sozinha nas últimas 8 h (ou gere agora na bolha/aba Tática)", C.MUTED)
         s.rivalGaps -> Triple("🔎", "Antes de gerar a tática, leia o rival (passos abaixo)", C.WARN)
         else -> Triple("⚡", "Falta gerar a tática deste jogo", C.GOLD)
     }
@@ -2494,6 +2521,7 @@ internal fun TodayTab(onGoSettings: () -> Unit, onOpenSlot: (Int, Int) -> Unit) 
         if (!ready || !batteryOk || !hasKey) SetupBanner(ctx, enabled, connected, batteryOk, hasKey, onGoSettings)
 
         NextGameHero(data.slots, selSlot, onOpenSlot)
+
         if (data.active) {
             Button(
                 onClick = {
@@ -2869,6 +2897,7 @@ internal suspend fun loadDirector(ctx: Context): List<DirSlot> {
         val next = when {
             s.needsResult -> "registrar o resultado do último jogo"
             !s.ended && s.tacticStale && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "reler o rival (Pré-jogo e Análise) para confirmar a tática"
+            !s.ended && !s.tacticReady && s.rivalGaps && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "ler o rival (Pré-jogo e Análise) para poder gerar a tática"
             !s.ended && !s.tacticReady && s.nextAt != null && s.nextAt - System.currentTimeMillis() <= Director.TACTIC_WINDOW_MS -> "gerar a tática do próximo jogo"
             freeSeat != null -> (if (freeSeat.state == "done") "pegar o treino concluído e " else "") +
                 "ocupar o treinador " + (if (freeSeat.role == "UNI") "universal" else freeSeat.role) +
@@ -3034,7 +3063,7 @@ internal fun DirectorTab(onOpen: (Int, Int) -> Unit) {
 
 /** Abas do slot como pílulas com ícone: a ativa fica azul; a lista rola e leva a ativa para a vista. */
 @Composable
-internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit, iconNames: List<String?>? = null) {
     val icons = listOf("📋", "⚔", "👥", "📅", "⚡", "📊", "🧭", "📈", "🧠", "🎓")
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -3050,12 +3079,33 @@ internal fun SlotTabs(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit
                     .clickable { onSelect(i) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tn = listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "chart", "dir").getOrNull(i)
+                val tn = (iconNames ?: listOf("eye", "swords", "users", "cal", "target", "trophy", "clock", "chart", "dir")).getOrNull(i)
                 if (tn != null) DsIcon(tn, 18.dp, if (on) DS.ON_LIME else C.MUTED) else Text(icons.getOrElse(i) { "•" }, fontSize = 14.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(t, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) DS.ON_LIME else C.MUTED, maxLines = 1)
             }
         }
+    }
+}
+
+/** Abas de decisão à vista (Pré-jogo, Tática, Resultado, Gráficos); o resto fica em "Mais". Os ids das abas não mudam (atalhos/notificações). */
+object SlotTabsLayout {
+    val PRIMARY = listOf(0, 1, 2, 3, 10, 4, 9)
+    val MORE = listOf(5, 6, 7, 8)
+}
+
+@Composable
+internal fun SlotTabsMain(tab: Int, names: Map<Int, String>, onTab: (Int) -> Unit) {
+    var more by remember { mutableStateOf(tab in SlotTabsLayout.MORE) }
+    androidx.compose.runtime.LaunchedEffect(tab) { if (tab in SlotTabsLayout.MORE) more = true }
+    val prim = SlotTabsLayout.PRIMARY
+    val inMore = tab in SlotTabsLayout.MORE
+    SlotTabs(prim.map { names.getValue(it) } + (if (inMore) "Mais • ${names.getValue(tab)}" else if (more) "Mais ▴" else "Mais ▾"),
+        if (tab in prim) prim.indexOf(tab) else prim.size, { pos -> if (pos < prim.size) onTab(prim[pos]) else more = !more },
+        listOf("eye", "swords", "users", "cal", "trophy", "target", "chart", "dir"))
+    if (more) {
+        val rest = SlotTabsLayout.MORE
+        SlotTabs(rest.map { names.getValue(it) }, rest.indexOf(tab), { pos -> onTab(rest[pos]) }, listOf("trophy", "clock", "dir", "dir"))
     }
 }
 
@@ -3068,9 +3118,10 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
     // slot sem competição em andamento: só a Visão geral (resumo do que foi) e o estado no topo; nada de Elenco/Calendário/Tática da competição antiga
     // "Gráficos" (id 9) aparece ao lado de Histórico sem mudar os ids antigos (7 Diretor, 8 Aprendizado), que atalhos e notificações usam
     val order = if (idle != null) listOf(0) else SlotNav.ORDER
-    val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
+    val names = mapOf(0 to "Visão geral", 1 to "Pré-jogo", 2 to "Elenco", 3 to "Calendário", 10 to "Classificação", 4 to "Tática", 5 to "Resultado", 6 to "Histórico", 9 to "Gráficos", 7 to "Diretor", 8 to "Aprendizado")
     val tabs = order.map { names.getValue(it) }
     val tab = if (idle != null) 0 else tab
+    val ctxHdr = LocalContext.current
     val title = if (idle != null) "Slot $slot" else known(data.fields, K.TEAM) ?: known(data.fields, K.HUB_TITLE) ?: if (data.ready) "Slot $slot ainda não lido" else "carregando…"
     Column(Modifier.fillMaxSize()) {
         SlotBar(slot, TodayCache.last.slots.associate { it.slot to (if (it.compType == "Batalha") "Batalha" else it.title) }, onSlot)
@@ -3082,6 +3133,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
         ) {
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(DS.ELEVATED).border(1.dp, C.BORDER, RoundedCornerShape(16.dp)).clickable { onBack() }, contentAlignment = Alignment.Center) { Text("‹", fontSize = 28.sp, color = Color.White) }
             Spacer(Modifier.width(8.dp))
+            val isBattle = idle == null && known(data.fields, K.COMP_TYPE)?.contains("atalha", true) == true
             Crest(slot, 44.dp, if (idle != null) null else known(data.fields, K.TEAM))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -3091,6 +3143,21 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     FlagBadge(Flags.isoFromCompetition(known(data.fields, K.COMPETITION)), data.leagueRich, null, 22.dp, 16.dp)
                     Text("Slot $slot • " + (known(data.fields, K.COMPETITION) ?: if (data.ready) "competição não lida" else ""), color = C.MUTED, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (idle == null) {   // etiqueta do MODO: batalha × copa × liga com regras × liga
+                    var hasRules by remember(slot) { mutableStateOf(false) }
+                    LaunchedEffect(slot, data.fields) { hasRules = runCatching { SlotRules.load(Repo(ctxHdr), slot) != null }.getOrDefault(false) }
+                    val (modeTxt, modeCol) = when {
+                        isBattle -> "⚔ BATALHA" to C.GOLD
+                        known(data.fields, K.COMP_TYPE) == "Copa" -> "🏆 COPA" to C.INFO
+                        hasRules -> "📜 LIGA COM REGRAS" to C.WARN
+                        else -> "🏟 LIGA" to C.OK
+                    }
+                    Box(Modifier.padding(top = 2.dp).clip(RoundedCornerShape(50)).background(modeCol.copy(alpha = 0.18f)).padding(horizontal = 8.dp, vertical = 1.dp)) { Text(modeTxt, color = modeCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold) }
+                }
+                if (idle == null) Text("vs " + (known(data.fields, K.RIVAL_TEAM) ?: "adversário não lido") + (known(data.fields, K.ROUND)?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }?.let { " • rodada $it" } ?: ""),
+                    color = C.TEXT, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // treinador adversário (só rival humano com apelido lido): aparece no cabeçalho de TODAS as abas do slot
+                if (idle == null) rivalNickOf(data.fields)?.let { Text("👤 $it", color = C.MUTED, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             if (idle == null) data.completeness?.let { c ->
                 Column(Modifier.padding(end = 8.dp), horizontalAlignment = Alignment.End) {
@@ -3100,7 +3167,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
             }
             OsmButton()
         }
-        if (idle == null) SlotTabs(tabs, order.indexOf(tab).coerceAtLeast(0)) { pos -> onTab(order[pos]) }
+        if (idle == null) SlotTabsMain(tab, names, onTab)
         if (!data.ready) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { androidx.compose.material3.CircularProgressIndicator(color = C.PRIMARY) }
             return@Column
@@ -3122,6 +3189,7 @@ internal fun SlotScreen(slot: Int, tab: Int, onTab: (Int) -> Unit, onSlot: (Int)
                     1 -> SlotPregame(slot, data)
                     2 -> SlotSquad(slot, data)
                     3 -> SlotCalendar(slot, data)
+                    10 -> SlotStandingsTab(slot, data)
                     4 -> SlotTactic(slot, data)
                     5 -> SlotResult(slot, data, goCharts = { onTab(9) }) { onTab(4) }
                     6 -> SlotHistory(slot, data)
@@ -3674,6 +3742,7 @@ internal fun StepHeader(n: Int, icon: String, title: String, badge: String? = nu
 internal fun SlotDirector(slot: Int, d: SlotData) {
     val ctx = LocalContext.current
     d.progress?.let { EvolutionPanel(it, known(d.fields, K.TEAM) ?: known(d.fields, K.HUB_TITLE), slot) }
+    ResaleCard(slot)
     val plan = d.marketPlan
     if (plan == null) {
         EmptyState("👕", "Leia o seu elenco primeiro", "No jogo: Plantel do SEU time, role a lista até o fim. Aí o diretor monta treinos, vendas e compras.")
@@ -3901,7 +3970,7 @@ internal fun LastGameCard(d: SlotData) {
     val games = remember(d.logs, d.reports) {
         Coach.games(
             d.logs.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() },
-            d.reports.mapNotNull { p -> runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull() }
+            d.reports.mapNotNull { p -> runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull() }
         )
     }
     val last = games.filter { it.result != null }.maxByOrNull { it.round } ?: return
@@ -4011,6 +4080,7 @@ internal fun RulesProgressCard(slot: Int) {
     if (checks.isNullOrEmpty()) return
     val ok = checks.count { it.st == SlotRules.St.OK }
     val bad = checks.count { it.st == SlotRules.St.BAD }
+    val warn = checks.count { it.st == SlotRules.St.WARN }
     val frac = ok.toFloat() / checks.size
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(24.dp))
         .background(Brush.verticalGradient(listOf((if (bad == 0) C.OK else C.GOLD).copy(alpha = 0.16f), DS.SURFACE)))
@@ -4020,7 +4090,7 @@ internal fun RulesProgressCard(slot: Int) {
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("Regras da liga", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                Text(if (bad == 0) "Tudo em dia" else "$bad para cumprir", color = if (bad == 0) C.OK else C.GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (bad == 0 && warn == 0) "Tudo em dia" else if (bad == 0) "$warn em atenção (nada vencido)" else "$bad para cumprir", color = if (bad == 0 && warn == 0) C.OK else C.GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             Text("$ok/${checks.size}", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = if (bad == 0) C.OK else C.GOLD)
         }
@@ -4028,9 +4098,9 @@ internal fun RulesProgressCard(slot: Int) {
             Box(Modifier.fillMaxWidth(frac.coerceIn(0.02f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(if (bad == 0) C.OK else C.GOLD))
         }
         for (c in checks) {
-            val col = when (c.st) { SlotRules.St.OK -> C.OK; SlotRules.St.BAD -> C.BAD; SlotRules.St.UNKNOWN -> C.MUTED }
+            val col = when (c.st) { SlotRules.St.OK -> C.OK; SlotRules.St.WARN -> C.GOLD; SlotRules.St.BAD -> C.BAD; SlotRules.St.UNKNOWN -> C.MUTED }
             Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.04f)).padding(12.dp)) {
-                Text((when (c.st) { SlotRules.St.OK -> "✅ "; SlotRules.St.BAD -> "❌ "; SlotRules.St.UNKNOWN -> "❔ " }) + c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (c.st == SlotRules.St.BAD) C.BAD else Color.White)
+                Text((when (c.st) { SlotRules.St.OK -> "✅ "; SlotRules.St.WARN -> "⚠️ "; SlotRules.St.BAD -> "❌ "; SlotRules.St.UNKNOWN -> "❔ " }) + c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (c.st == SlotRules.St.BAD) C.BAD else Color.White)
                 c.detail?.split("\n")?.forEach { d ->
                     Text(d, fontSize = 12.5.sp, color = when { d.startsWith("✅") -> C.OK; d.startsWith("❌") || d.startsWith("👉") -> C.GOLD; else -> col }, modifier = Modifier.padding(top = 2.dp))
                 }

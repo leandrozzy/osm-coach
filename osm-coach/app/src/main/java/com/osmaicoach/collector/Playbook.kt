@@ -34,6 +34,8 @@ object Playbook {
         val paid: Pair<Double, Int>? = null,
         /** Ganho de força por dia de treino, por faixa de idade (aprendido). */
         val trainRates: Map<String, Pair<Double, Int>> = emptyMap(),
+        /** Valor (M) que sobe por dia de treino, por faixa de idade (aprendido): treino que também valoriza. */
+        val valueRates: Map<String, Pair<Double, Int>> = emptyMap(),
         /** Patrocínio lido: jogos restantes (null = não lido) e se a tela pedia para escolher/renovar. */
         val sponsorDeals: List<Sponsors.Deal> = emptyList(),
         val sponsorReadAt: Long? = null,
@@ -159,10 +161,15 @@ object Playbook {
             val pool = mine.filter { it.cat == cat && it.nameKey !in training && (i.rules?.maxTrain == null || (it.strength ?: 0) < i.rules.maxTrain) }
             val pool2 = if (clashes) pool.filter { it.nameKey !in i.xi }.ifEmpty { pool } else pool
             val picked = TrainLearn.pick(pool2, i.trainRates)
-            val pick = picked?.first
+            // 3.3: ninguém do 11 desta posição precisa do treino (todos já treinando, no limite da liga ou sem titular livre): treina quem mais VALORIZA para vender
+            val xiFree = i.xi.isEmpty() || pool.any { it.nameKey in i.xi }
+            val valuePick = if (!xiFree) TrainValue.pick(pool2, i.valueRates) else null
+            val pick = valuePick?.first ?: picked?.first
             val done = s.state == "done" || s.endAt != null
             val why = StringBuilder("Treinador parado é evolução perdida ($sessionH h por sessão; termina às ${hhmm(endIfNow)}). ")
-            if (picked?.second != null) why.append("Na faixa de idade de ${pick!!.name} (${pick.age} anos) seus jogadores ganharam ${"%.1f".format(picked.second).replace('.', ',')} ponto(s) por dia de treino, a melhor taxa medida. ")
+            if (valuePick != null) why.append("Nenhum titular de ${Timers.roleLabel(s.role)} precisa deste treino: ${pick!!.name} (${pick.age} anos) é quem mais valoriza — a faixa ${TrainLearn.bucket(pick.age)} subiu ${"%.2f".format(valuePick.second).replace('.', ',')}M por dia de treino, ≈ +${money(valuePick.second * sessionH / 24.0)} nesta sessão para vender depois (${valuePick.third} medições nesta faixa; faixas medidas: ${TrainValue.coverage(i.valueRates)}). ")
+            else if (!xiFree && i.valueRates.isEmpty()) why.append("Nenhum titular precisa deste treino, mas ainda não há medição de valor por faixa de idade (precisa de leituras do histórico com o jogador treinando). ")
+            else if (picked?.second != null) why.append("Na faixa de idade de ${pick!!.name} (${pick.age} anos) seus jogadores ganharam ${"%.1f".format(picked.second).replace('.', ',')} ponto(s) por dia de treino, a melhor taxa medida. ")
             else if (pick?.age != null) why.append("Jovens sobem mais rápido: ${pick.name} tem ${pick.age} anos. ")
             if (clashes) why.append("O jogo é às ${hhmm(i.matchAt!!)}, antes do fim: escolhi um reserva.")
             out.add(Tip("🏋", (if (done) "Reclame o treino e " else "") + "coloque ${pick?.name ?: "alguém"} no treinador de ${Timers.roleLabel(s.role)}", why.toString().trim(), 90, 2))

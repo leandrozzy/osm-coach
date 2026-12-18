@@ -622,6 +622,7 @@ internal fun SlotTactic(slot: Int, d: SlotData) {
         }
     }
     PlayedTable(slot, j)
+    ExpTestCard(slot)
     Spacer(Modifier.height(8.dp))
     GenPanel("tactic_ai", slot, "🤖 Consultar a IA de novo") { startGeneration(ctx, "tactic_ai", slot) }
 

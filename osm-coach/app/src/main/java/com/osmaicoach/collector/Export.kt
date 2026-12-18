@@ -23,7 +23,7 @@ import org.json.JSONObject
 object DiagExport {
     data class Result(
         val zipName: String, val zipUri: Uri?, val jsonName: String, val jsonUri: Uri?, val fallback: File?,
-        val images: Int, val bytes: Long, val where: String = "Download/OSM Coach"
+        val images: Int, val bytes: Long, val where: String = "Download/OSM Coach", val engineName: String? = null, val engineUri: Uri? = null
     )
 
     // ---------------------------------------------------------------- pasta escolhida pelo usuário
@@ -133,6 +133,13 @@ object DiagExport {
                 .put("usedToday", AiClient.usedToday(ctx)).put("blocks", AiClient.blockDump(ctx)).put("stage", AiStatus.stage)
         )
         root.put("settings", settingsDump(ctx))
+        runCatching {
+            val all = ArrayList<SlotCharts.Game>()
+            val bySlot = JSONObject()
+            for (sl in 1..4) { val g = SlotCharts.load(repo, sl).second.filter { it.result != null }; all += g; bySlot.put("S$sl", EngineReport.oppJson(g)) }
+            root.put("tacticsByOpponent", JSONObject().put("all", EngineReport.oppJson(all)).put("bySlot", bySlot)
+                .put("note", "rival humano × CPU; confirmed = jogos com a tática jogada confirmada; rival não identificado fica fora"))
+        }
         val prefs = JSONObject()
         for (p in PREFS) prefs.put(p, prefsDump(ctx, p))
         root.put("prefs", prefs)
@@ -226,10 +233,10 @@ object DiagExport {
     private fun imageName(s: ScreenEntity): String = "imagens/${s.at}_${s.type}_S${s.slotId}.jpg"
 
     /** Monta o .zip no cache do app. */
-    private suspend fun buildZip(ctx: Context, root: JSONObject, stamp: String): Pair<File, Int> {
+    internal suspend fun buildZip(ctx: Context, root: JSONObject, stamp: String, budget: Long = IMAGE_BUDGET, extra: Map<String, ByteArray> = emptyMap(), outName: String? = null): Pair<File, Int> {
         val dir = File(ctx.cacheDir, "diag").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val zip = File(dir, "osm-coach-diagnostico-$stamp.zip")
+        val zip = File(dir, outName ?: "osm-coach-diagnostico-$stamp.zip")
         var images = 0
         ZipOutputStream(zip.outputStream().buffered()).use { z ->
             z.putNextEntry(ZipEntry("diagnostico.json"))
@@ -243,13 +250,14 @@ object DiagExport {
             var used = 0L
             for (s in Repo(ctx).dao.allScreens(4000)) {
                 val f = s.imagePath?.let { File(it) }?.takeIf { it.exists() } ?: continue
-                if (used + f.length() > IMAGE_BUDGET) break
+                if (used + f.length() > budget) break
                 z.putNextEntry(ZipEntry(imageName(s)))
                 f.inputStream().use { it.copyTo(z) }
                 z.closeEntry()
                 used += f.length()
                 images++
             }
+            for ((n, b) in extra) { z.putNextEntry(ZipEntry(n)); z.write(b); z.closeEntry() }
             z.putNextEntry(ZipEntry("LEIA-ME.txt"))
             z.write(
                 ("Diagnóstico do OSM Coach gerado em $stamp.\n" +
@@ -292,14 +300,18 @@ object DiagExport {
         val jsonName = "osm-coach-diagnostico-$stamp.json"
         val (jsonUri, _) = save(ctx, jsonName, "application/json") { it.write(root.toString(1).toByteArray(Charsets.UTF_8)) }
         val (zipUri, where) = save(ctx, zip.name, "application/zip") { out -> zip.inputStream().use { it.copyTo(out) } }
+        // diagnóstico do motor de táticas: sai junto, na MESMA pasta
+        val engineName = "diagnostico-motor-$stamp.txt"
+        val engineUri = runCatching { EngineReport.load(ctx) }.getOrNull()?.let { t -> save(ctx, engineName, "text/plain") { it.write(t.toByteArray(Charsets.UTF_8)) }.first }
         val bytes = zip.length()
         // salvo na pasta Download: a cópia do cache não é mais necessária
         val fallback = if (zipUri == null) zip else {
             zip.delete()
             null
         }
+        if (DiagGit.enabled(ctx)) runCatching { DiagGit.run(ctx) }   // exportou à mão: manda também ao GitHub (mesmos 2 arquivos, sobrescrevendo)
         Diag.log("Diagnóstico exportado: ${zip.name} (${bytes / 1024} KB, $images imagens)" + if (zipUri == null) " — só no cache" else "")
-        return Result(zip.name, zipUri, jsonName, jsonUri, fallback, images, bytes, where)
+        return Result(zip.name, zipUri, jsonName, jsonUri, fallback, images, bytes, where, engineName.takeIf { engineUri != null }, engineUri)
     }
 
     /** Abre o "Compartilhar" do Android com o arquivo já salvo. */
@@ -317,7 +329,8 @@ object DiagExport {
         val size = if (r.bytes >= 1024 * 1024) "%.1f MB".format(r.bytes / 1048576.0) else "${r.bytes / 1024} KB"
         return if (r.zipUri != null) {
             "Salvo no celular em ${r.where}:\n• ${r.zipName} ($size, ${r.images} imagens)" +
-                (if (r.jsonUri != null) "\n• ${r.jsonName} (só o texto)" else "")
+                (if (r.jsonUri != null) "\n• ${r.jsonName} (só o texto)" else "") +
+                (if (r.engineName != null) "\n• ${r.engineName} (motor de táticas)" else "")
         } else "Não consegui salvar no celular; o arquivo ficou no app ($size). Use Compartilhar para enviar."
     }
 }
@@ -325,6 +338,8 @@ object DiagExport {
 /**
  * Restaura os dados dos slots a partir de um diagnóstico exportado (elenco, calendário, campos e planos).
  * Serve para desfazer uma perda de dados: o que foi lido DEPOIS do diagnóstico (mais novo) é mantido.
+ * NÃO destrutivo (auditoria 527): só ACRESCENTA/atualiza o que está mais velho que o diagnóstico; nunca apaga campo, plano ou arquivo de
+ * temporada mais nova; tudo numa transação (erro = nada muda) e há PRÉVIA por slot antes de gravar ([preview]).
  */
 object DiagRestore {
     data class SlotInfo(val slot: Int, val team: String, val players: Int, val matches: Int)
@@ -359,11 +374,96 @@ object DiagRestore {
         return out.filter { it.slot in 1..4 }
     }
 
+    /** Regras puras (testáveis): só grava quando o dado atual não existe ou é mais VELHO que o diagnóstico. */
+    fun writeField(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
+    fun writeRow(curAt: Long?, diagAt: Long): Boolean = curAt == null || curAt <= diagAt
+
+    class Preview(val slot: Int, val fields: Int, val players: Int, val matches: Int, val plans: Int, val keptNewer: Int, val legacy: Int = 0, val historyOnly: Boolean = false)
+
+    /** Edição do diagnóstico: o plano `edition` do arquivo; sem ele, a edição carimbada (`eid`) nos relatórios/táticas, se UMA só e consistente. */
+    private fun diagEdition(s: JSONObject): String {
+        val plans = s.optJSONObject("plans") ?: return ""
+        plans.opt("edition")?.toString()?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }?.takeIf { it.isNotBlank() }?.let { return it }
+        val ids = HashSet<String>()
+        for (k in plans.keys()) if (ReportKey.isReport(k) || k.startsWith("tlog_R") || k.startsWith("tlog_Q")) {
+            runCatching { JSONObject(plans.opt(k)?.toString().orEmpty()).optString("eid") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+        }
+        return if (ids.size == 1) ids.first() else ""
+    }
+
+    /**
+     * Só ATIVA (campos, jogadores, jogos e planos nas chaves ativas) quando o destino está vazio (nada a contaminar) ou a edição
+     * do diagnóstico é IGUAL à atual. Edição diferente ou desconhecida de qualquer lado = só histórico (`legacy_diag_<hora>`).
+     */
+    suspend fun activates(dao: CoachDao, slot: Int, s: JSONObject): Boolean {
+        val empty = dao.fieldsOf(slot).isEmpty() && dao.matchesOf(slot).isEmpty()
+        if (empty) return true
+        val src = diagEdition(s)
+        val cur = currentEdition(dao, slot)
+        return src.isNotBlank() && cur.isNotBlank() && src == cur
+    }
+
+    /** Guarda o slot inteiro do diagnóstico como histórico consultável (uma vez; importar de novo não muda nada). */
+    private suspend fun keepAsHistory(dao: CoachDao, slot: Int, s: JSONObject, diagAt: Long): Boolean {
+        val kind = "legacy_diag_$diagAt"
+        if (dao.plan(slot, kind) != null) return false
+        dao.putPlan(PlanEntity(slot, kind, s.toString(), diagAt))
+        return true
+    }
+
+    /** Relatório/tática de OUTRA edição: volta só como histórico (`legacy_<chave>`), nunca na chave ativa nem na fila de reconciliação. */
+    fun otherEdition(kind: String, json: String, curEd: String): Boolean {
+        if (!(ReportKey.isReport(kind) || kind.startsWith("tlog_R") || kind.startsWith("tlog_Q")) || curEd.isBlank()) return false
+        val eid = runCatching { JSONObject(json).optString("eid") }.getOrDefault("")
+        return eid.isNotBlank() && eid != curEd
+    }
+    private suspend fun currentEdition(dao: CoachDao, slot: Int): String =
+        dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optString("id") }.getOrNull() }.orEmpty()
+
+    /** Prévia por slot: quanto seria gravado e quanto é mantido por ser mais novo. Não escreve nada. */
+    suspend fun preview(ctx: Context, root: JSONObject, slots: Set<Int>): List<Preview> {
+        val dao = Repo(ctx).dao
+        val diagAt = root.optLong("at", System.currentTimeMillis())
+        val arr = root.optJSONArray("slots") ?: return emptyList()
+        val out = ArrayList<Preview>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val slot = s.optInt("slot"); if (slot !in slots) continue
+            if (!activates(dao, slot, s)) {
+                out.add(Preview(slot, 0, 0, 0, 0, 0, if (dao.plan(slot, "legacy_diag_$diagAt") == null) 1 else 0, historyOnly = true)); continue
+            }
+            val cur = dao.fieldsOf(slot).associateBy { it.fkey }
+            var f = 0; var kept = 0
+            val fields = s.optJSONObject("fields") ?: JSONObject()
+            for (k in fields.keys()) { val o = fields.optJSONObject(k) ?: continue; if (str(o, "v") == null) continue
+                if (writeField(cur[k]?.updatedAt, o.optLong("at", diagAt))) f++ else kept++ }
+            val have = dao.plansOf(slot).map { it.kind }.toSet()
+            val curEd = currentEdition(dao, slot)
+            var plans = 0; var legacy = 0
+            s.optJSONObject("plans")?.let { pj -> for (k in pj.keys()) {
+                val od = otherEdition(k, pj.opt(k)?.toString().orEmpty(), curEd)
+                if (od) { if (("legacy_$k") !in have) legacy++ } else if (k !in have) plans++ } }
+            // jogadores e jogos: a MESMA conta da gravação (só o que seria de fato escrito)
+            val curP = dao.playersOf(slot).associateBy { it.owner + "|" + it.nameKey }
+            val curM = dao.matchesOf(slot).associateBy { it.mkey }
+            var np = 0; var nm = 0
+            s.optJSONArray("players")?.let { a2 -> for (j in 0 until a2.length()) { val p = a2.optJSONObject(j) ?: continue; val k = str(p, "key") ?: continue
+                if (writeRow(curP[(str(p, "owner") ?: "MY") + "|" + k]?.updatedAt, p.optLong("updatedAt", diagAt))) np++ else kept++ } }
+            s.optJSONArray("matches")?.let { a2 -> for (j in 0 until a2.length()) { val m = a2.optJSONObject(j) ?: continue; val k = str(m, "key") ?: continue
+                if (writeRow(curM[k]?.updatedAt, m.optLong("at", diagAt))) nm++ else kept++ } }
+            out.add(Preview(slot, f, np, nm, plans, kept, legacy))
+        }
+        return out
+    }
+
     private fun str(o: JSONObject, k: String): String? = if (!o.has(k) || o.isNull(k)) null else o.optString(k)
     private fun int(o: JSONObject, k: String): Int? = if (!o.has(k) || o.isNull(k)) null else o.optInt(k)
     private fun bool(o: JSONObject, k: String): Boolean? = if (!o.has(k) || o.isNull(k)) null else o.optBoolean(k)
 
-    suspend fun restore(ctx: Context, root: JSONObject, slots: Set<Int>): String {
+    suspend fun restore(ctx: Context, root: JSONObject, slots: Set<Int>): String =
+        try { Repo(ctx).tx { restoreInner(ctx, root, slots) } } catch (e: Exception) { "Restauração cancelada, nada foi alterado: " + (e.message ?: e.javaClass.simpleName) }
+
+    private suspend fun restoreInner(ctx: Context, root: JSONObject, slots: Set<Int>): String {
         val dao = Repo(ctx).dao
         val diagAt = root.optLong("at", System.currentTimeMillis())
         val arr = root.optJSONArray("slots") ?: return "Arquivo sem slots: escolha um diagnóstico do OSM Coach (.json)."
@@ -372,6 +472,11 @@ object DiagRestore {
             val s = arr.optJSONObject(i) ?: continue
             val slot = s.optInt("slot")
             if (slot !in slots) continue
+            if (!activates(dao, slot, s)) {
+                val kept = keepAsHistory(dao, slot, s, diagAt)
+                parts.add("S$slot: edição diferente/desconhecida — " + (if (kept) "guardado só como histórico, nada ativado" else "histórico já guardado, nada mudou"))
+                continue
+            }
             var nf = 0
             var np = 0
             var nm = 0
@@ -383,17 +488,19 @@ object DiagRestore {
                 val v = str(o, "v") ?: continue
                 val at = o.optLong("at", diagAt)
                 val c = cur[k]
-                // mantém o que foi lido depois do diagnóstico, menos o que veio da central (foi a central que apagou)
-                if (c != null && c.updatedAt > at && c.source != "hub") continue
+                // mantém o que foi lido depois do diagnóstico (nunca sobrescreve dado mais novo)
+                if (!writeField(c?.updatedAt, at)) continue
                 dao.putField(FieldEntity(slot, k, v, o.optDouble("conf", 0.8), at, str(o, "src") ?: "restaurado"))
                 nf++
             }
-            // estado do slot que não existia no diagnóstico (veio da leitura errada da central) sai
-            for (k in listOf(K.SLOT_STATE, K.SLOT_PENDING)) if (!fields.has(k)) dao.deleteField(slot, k)
+            val curPlayers = dao.playersOf(slot).associateBy { it.owner + "|" + it.nameKey }   // chave do banco = dono + nome
+            val curMatches = dao.matchesOf(slot).associateBy { it.mkey }
             val players = s.optJSONArray("players") ?: JSONArray()
             for (j in 0 until players.length()) {
                 val p = players.optJSONObject(j) ?: continue
                 val key = str(p, "key") ?: continue
+                val owner = str(p, "owner") ?: "MY"
+                if (!writeRow(curPlayers[owner + "|" + key]?.updatedAt, p.optLong("updatedAt", diagAt))) continue
                 dao.putPlayer(
                     PlayerEntity(
                         slot, str(p, "owner") ?: "MY", key, str(p, "name") ?: key, int(p, "age"), str(p, "pos"), str(p, "cat"),
@@ -406,6 +513,7 @@ object DiagRestore {
             for (j in 0 until ms.length()) {
                 val m = ms.optJSONObject(j) ?: continue
                 val key = str(m, "key") ?: continue
+                if (!writeRow(curMatches[key]?.updatedAt, m.optLong("at", diagAt))) continue
                 val sc = str(m, "score")?.split("-")
                 dao.putMatch(
                     MatchEntity(
@@ -416,18 +524,15 @@ object DiagRestore {
                 )
                 nm++
             }
-            // arquivos criados pela perda (depois do diagnóstico) saem; os planos do diagnóstico voltam
-            val tag = Regex("X(\\d{9,11})")
-            for (p in dao.plansOf(slot)) {
-                val t = tag.find(p.kind)?.groupValues?.get(1)?.toLongOrNull() ?: continue
-                if (t * 1000L > diagAt) dao.deletePlan(slot, p.kind)
-            }
+            // planos/arquivos mais novos que o diagnóstico NUNCA são apagados (temporada nova fica); só voltam os planos que faltam
             val plans = s.optJSONObject("plans") ?: JSONObject()
             val have = dao.plansOf(slot).map { it.kind }.toSet()
+            val curEd = currentEdition(dao, slot)
             for (k in plans.keys()) {
-                if (k in have) continue
                 val v = plans.opt(k) ?: continue
-                dao.putPlan(PlanEntity(slot, k, v.toString(), diagAt))
+                val target = if (otherEdition(k, v.toString(), curEd)) "legacy_$k" else k
+                if (target in have) continue
+                dao.putPlan(PlanEntity(slot, target, v.toString(), diagAt))
                 nl++
             }
             parts.add("S$slot: $np jogadores, $nm jogos, $nf campos, $nl planos")

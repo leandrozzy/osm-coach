@@ -1,6 +1,7 @@
 package com.osmaicoach.collector
 
 import android.content.Context
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,7 +34,17 @@ object Diag {
     @Volatile var readState = 0
     @Volatile var readType = ""
     @Volatile var readAt = 0L
-    fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis() }
+    /** Texto próprio da bolha para leituras que não são lista (Resultados, Classificação): diz o que foi lido ou por que não deu. */
+    @Volatile var readMsg: String? = null
+    /** Carrossel de clubes do Calendário (rolagem lateral): mensagem própria, não some quando a lista do Calendário termina. */
+    @Volatile var carouselMsg: String? = null
+    @Volatile var carouselAt = 0L
+    @Volatile var carouselDone = false
+    fun setCarousel(done: Boolean, msg: String) { carouselMsg = msg; carouselAt = System.currentTimeMillis(); carouselDone = done; Overlay.remember(msg); log("Bolha: $msg") }
+    fun setRead(state: Int, type: String) { readState = state; readType = type; readAt = System.currentTimeMillis(); readMsg = null }
+    fun setReadMsg(state: Int, type: String, msg: String) { setRead(state, type); readMsg = msg; Overlay.remember(msg); log("Bolha: $msg") }
+    /** Botão "✅ Terminei" da bolha: o usuário diz que a leitura da tela atual (lista rolada) chegou ao fim. */
+    @Volatile var finishReq = 0L
     @Volatile var currentType = "—"
     @Volatile var currentSlot = 0
     @Volatile var lastUpdateAt = 0L
@@ -208,6 +219,12 @@ object GenState {
         return started
     }
 
+    /** Última tática gerada por slot (texto para a bolha/aba: "nova tática gerada", com ou sem IA). */
+    data class Done(val at: Long, val text: String)
+    private val done = java.util.concurrent.ConcurrentHashMap<Int, Done>()
+    fun lastDone(slot: Int): Done? = done[slot]
+    fun markDone(slot: Int, text: String) { done[slot] = Done(System.currentTimeMillis(), text) }
+
     fun finish(kind: String, slot: Int, ok: Boolean, error: String?) {
         val j = get(kind, slot) ?: return
         jobs["$kind:$slot"] = j.copy(finishedAt = System.currentTimeMillis(), ok = ok, error = error)
@@ -220,6 +237,7 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
     if (kind == "tactic" || kind == "tactic_ai") MetaRefresh.refreshIfStale(app)
     EventsRefresh.ifStale(app)
     AppScope.scope.launch(Dispatchers.IO) {
+        var aiFail: String? = null
         val r = try {
             when (kind) {
                 "tactic" -> {
@@ -232,8 +250,9 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
                     val local = Director.generateTacticLocal(Repo(app), slot)
                     if (local.ok && AiClient.hasAnyKey(app)) {
                         AiStatus.set("Consultando a IA para revisar a tática…")
-                        val ai = runCatching { Director.refineTactic(app, Repo(app), slot) }.getOrNull()
+                        val ai = runCatching { Director.refineTactic(app, Repo(app), slot) }.onFailure { aiFail = "erro ao consultar a IA (${it.javaClass.simpleName})" }.getOrNull()
                         AiStatus.set("")
+                        if (ai != null && !ai.ok) aiFail = ai.error ?: "a IA não respondeu"
                         if (ai != null && ai.ok) ai else local
                     } else local
                     }
@@ -243,6 +262,26 @@ fun startGeneration(ctx: Context, kind: String, slot: Int, force: Boolean = fals
             }
         } catch (e: Exception) {
             Director.Outcome(false, null, e.message ?: e.javaClass.simpleName)
+        }
+        if (r.ok && (kind == "tactic" || kind == "tactic_ai")) runCatching {
+            // geração à mão (bolha/aba) também "confere" as leituras de agora: sem isto o cartão ficava eternamente em "recalculando"
+            val repo = Repo(app)
+            val f = repo.fieldMap(slot)
+            val old = repo.dao.plan(slot, "autogen")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val now = System.currentTimeMillis()
+            repo.dao.putPlan(PlanEntity(slot, "autogen", JSONObject().put("sig", TacticDecision.sigOf(f)).put("at", now)
+                .apply { old?.optLong("chk", 0L)?.takeIf { it > 0L }?.let { put("chk", it) } }.toString(), now))
+            // a IA fica em `ai` {used, by, problem} do plano (o "aiBy" é do registro do jogo, não do plano: antes o aviso dizia SEMPRE "a IA não foi usada")
+            val ai = r.json?.let { runCatching { JSONObject(it).optJSONObject("ai") }.getOrNull() }
+            val by = ai?.takeIf { it.optBoolean("used") }?.optString("by")?.takeIf { it.isNotBlank() } ?: if (ai?.optBoolean("used") == true) "IA" else null
+            val why = when {
+                by != null -> null
+                !AiClient.hasAnyKey(app) -> "sem chave de IA configurada em Ajustes"
+                aiFail != null -> aiFail
+                ai?.optString("problem").orEmpty().isNotBlank() -> ai!!.optString("problem")
+                else -> "a IA respondeu, mas nenhuma opção dela passou nas regras do OSM"
+            }
+            GenState.markDone(slot, if (by != null) "✅ Nova tática gerada e revisada pela IA ($by)." else "✅ Nova tática gerada pela simulação — IA não usada: ${why!!.take(140)}.")
         }
         GenState.finish(kind, slot, r.ok, r.error)
     }

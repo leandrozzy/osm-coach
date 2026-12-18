@@ -147,7 +147,7 @@ object Director {
             SlotRules.promptExtra(r, SlotRules.gather(repo, slot, r, f, System.currentTimeMillis())).takeIf { it.isNotBlank() }?.let { ctx.put("situacao_nas_regras", it) }
         }
         if (mustWin(f)) {
-            ctx.put("batalha", "SIM: só a VITÓRIA conta (empate quase não ajuda). Busque vencer: mais gente na frente e mentalidade mais ofensiva, sem se expor a ponto de perder.")
+            ctx.put("batalha", "Batalha de grupos: a regra de pontuação e os jogos pendentes dos demais NÃO foram lidos pelo app; não presuma que só a vitória serve (vencer é só preferência).")
         }
         if (SecretTraining.on(f)) {
             ctx.put(
@@ -246,8 +246,8 @@ object Director {
     suspend fun history(repo: Repo, slot: Int): List<HistRow> =
         repo.dao.tacticLogs(slot).mapNotNull { p ->
             runCatching {
-                val j = JSONObject(p.json)
-                if (!PlayedTactic.attributable(j)) return@runCatching null   // tática jogada não confirmada: não atribui o resultado à sugerida
+                val j = JSONObject(p.json).also { if (p.kind.startsWith("tlog_X")) it.put("archived", true) }
+                if (!PlayedTactic.learnable(j)) return@runCatching null   // só partida inequívoca com a tática jogada INTEIRA confirmada alimenta o aprendizado
                 HistRow(
                     j.getString("formation"), j.optString("playStyle"), if (j.isNull("result")) null else j.optString("result"),
                     if (j.isNull("human")) null else j.optBoolean("human"), if (j.isNull("home")) null else j.optBoolean("home"),
@@ -256,7 +256,10 @@ object Director {
             }.getOrNull()
         }
 
-    /** Batalha: só a vitória serve (o empate quase não ajuda a passar de fase). */
+    /**
+     * Batalha: PREFERÊNCIA do usuário por buscar a vitória (peso menor ao empate no simulador). NÃO é fato matemático: sem regra de pontos, placar oficial e
+     * jogos pendentes confirmados (BattleScenario) o app não afirma "só a vitória serve" nem "empate basta".
+     */
     fun mustWin(f: Map<String, StoredField>): Boolean = f[K.COMP_TYPE]?.value == "Batalha"
     const val BATTLE_DRAW = 0.4
 
@@ -312,7 +315,7 @@ object Director {
         (1..4).flatMap { s ->
             repo.dao.tacticLogs(s).mapNotNull { p ->
                 runCatching { JSONObject(p.json).also { it.put("genAt", p.at); if (p.kind.startsWith("tlog_X")) it.put("archived", true) } }.getOrNull()
-            }.filter { PlayedTactic.attributable(it) }
+            }.filter { PlayedTactic.learnable(it) }
         }
 
     /** Conhecimento dos seus jogos contra humanos + a lição da IA do último jogo deste slot (vale por poucos jogos). */
@@ -369,9 +372,9 @@ object Director {
     /** Jogos do slot para o treinador: táticas usadas + análises do jogo lidas. */
     suspend fun coachGames(repo: Repo, slot: Int): List<Coach.Game> = Coach.games(
         // só os jogos da competição atual (os arquivados "tlog_X…" continuam no aprendizado da IA pelos 4 slots)
-        repo.dao.tacticLogs(slot).filter { it.kind.startsWith("tlog_R") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }.filter { PlayedTactic.attributable(it) },
+        repo.dao.tacticLogs(slot).filter { it.kind.startsWith("tlog_R") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }.filter { PlayedTactic.learnable(it) },
         repo.dao.matchReports(slot).mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }
     )
 
@@ -463,6 +466,19 @@ object Director {
     }
 
     /** Previsão do próximo jogo com a tática gerada (ou só com as forças, se ainda não há tática). */
+    /** Avalia VÁRIOS planos com UM único contexto congelado (leituras, forças, calibragem, histórico): nenhuma leitura nova entra entre as contas. */
+    suspend fun winProbs(repo: Repo, slot: Int, plans: List<JSONObject>): List<WinModel.Prob?> {
+        val base = simInput(repo, slot)
+        val hist = history(repo, slot)
+        val cal = if (base.rivalHuman == true) Calibration.fit(allLogs(repo)) else null
+        return plans.map { pl ->
+            val sp = simPlan(pl)
+            val p = WinModel.predict(base.copy(plan = sp, tacticRecord = record(hist, sp)))
+            val my = base.myStrength; val rv = base.rivalStrength
+            if (p != null && cal != null && my != null && rv != null) Calibration.blend(p, my - rv, cal) else p
+        }
+    }
+
     suspend fun winProb(repo: Repo, slot: Int, plan: JSONObject? = null): WinModel.Prob? {
         val sp = plan?.let { simPlan(it) }
         val base = simInput(repo, slot)
@@ -476,6 +492,23 @@ object Director {
     }
 
     /** Preenche o resultado das táticas já usadas quando o jogo daquela rodada aparece no calendário. */
+    /**
+     * Jogo do Calendário a que a tática pertence: MESMO tipo (Liga/Copa/Batalha gravado no tlog) e mesmo rival; nunca "o primeiro jogo da rodada".
+     * Tipo desconhecido (tlog antigo) só vale se o rival distingue um único jogo; ambíguo = null (fica sem resultado, fora do aprendizado).
+     */
+    internal fun tacticMatch(j: JSONObject, round: Int, matches: List<MatchEntity>): MatchEntity? {
+        var c = matches.filter { it.round == round && it.result != null }
+        val t = j.optString("mtype")
+        if (t.isNotBlank()) c = c.filter { Fixtures.isCup(it) == (t == MatchIdentity.COPA) }
+        val rv = Txt.key(j.optString("rival")).takeIf { it.length >= 3 }
+        if (rv != null) {
+            val same = c.filter { m -> Fixtures.opponent(m)?.let { SlotMatcher.nameSim(Txt.key(it), rv) >= 0.8 } == true }
+            if (same.size == 1) return same[0]
+            c = c.filter { Fixtures.opponent(it) == null }   // rival do jogo desconhecido: só vale se for o único candidato
+        }
+        return if (t.isNotBlank() || c.size == 1) c.singleOrNull() else null
+    }
+
     suspend fun resolveTacticLogs(repo: Repo, slot: Int) {
         val logs = repo.dao.tacticLogs(slot)
         if (logs.isEmpty()) return
@@ -485,7 +518,7 @@ object Director {
             if (!j.isNull("result")) continue
             val r = j.optInt("round", -1)
             if (r < 0) continue
-            val m = matches.firstOrNull { it.round == r && it.result != null } ?: continue
+            val m = tacticMatch(j, r, matches) ?: continue
             j.put("result", m.result)
             j.put("scoreMine", m.scoreMine ?: JSONObject.NULL)
             j.put("scoreOpp", m.scoreOpp ?: JSONObject.NULL)
@@ -571,7 +604,7 @@ object Director {
     suspend fun recentReports(repo: Repo, slot: Int): List<String> {
         val out = ArrayList<String>()
         val reps = repo.dao.matchReports(slot).mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }.filter { it.has("sh") && it.has("sa") }.sortedByDescending { it.optInt("round") }.take(5)
         for (j in reps) {
             try {
@@ -628,7 +661,7 @@ object Director {
         repo.learn(slot, "resultado", "Tática ${j.optString("formation")} (${j.optString("playStyle")}) contra ${j.optString("rival")} → $res $mine-$opp (informado)")
     }
 
-    private fun lineupJson(rows: List<List<PlayerEntity?>>): JSONArray {
+    internal fun lineupJson(rows: List<List<PlayerEntity?>>): JSONArray {
         val out = JSONArray()
         for (row in rows) {
             val r = JSONArray()
@@ -648,6 +681,9 @@ object Director {
         val curAt = f[K.MATCH_AT]?.value?.toLongOrNull()
         if (curAt != null && curAt <= now) return false
         val planMatch = if (j.has("matchAt") && !j.isNull("matchAt")) j.optLong("matchAt") else null
+        // rodada ANTES do horário: plano da J23 contra o mesmo rival não vale na J24 (horário parecido não prova a mesma partida)
+        val roundNow = f[K.ROUND]?.value?.toIntOrNull()
+        if (roundNow != null && j.has("forRound") && !j.isNull("forRound") && j.optInt("forRound", -1) != roundNow) return false
         // mesmo horário de jogo (ainda no futuro): é o mesmo jogo, mesmo que a rodada tenha sido relida diferente
         // ou apagada por uma tela de outro slot
         if (planMatch != null && curAt != null && Math.abs(planMatch - curAt) <= 3L * 3600000L) return true
@@ -660,9 +696,21 @@ object Director {
 
     /** Só pede a tática nas últimas horas antes do jogo: antes disso o rival humano ainda pode mudar tudo. */
     /** Assinatura do que se monta no OSM (jogo + formação, estilo, desarme, marcação): regerar a mesma tática não desfaz o "já montei". */
-    fun mountSig(j: JSONObject): String = listOf(j.optString("forRound"), j.optString("matchAt"), j.optString("formation"), j.optString("playStyle"), j.optString("tackle"), j.optString("marking")).joinToString("|")
+    /**
+     * Selo da configuração a montar: jogo + formação, estilo, desarme, marcação, impedimento, instruções por setor e os 3 sliders em FAIXAS de 5
+     * (oscilação OCR de ±1–2 não invalida; mudança material de slider sim). Mudou o selo → "montada" some até a tela Tática ser lida de novo.
+     */
+    fun mountSig(j: JSONObject): String {
+        fun band(k: String) = if (j.has(k) && !j.isNull(k)) (Math.round(j.optInt(k) / 5.0) * 5).toString() else ""
+        return listOf(j.optString("forRound"), j.optString("matchAt"), j.optString("formation"), j.optString("playStyle"), j.optString("tackle"), j.optString("marking"),
+            j.optString("offside"), j.optString("advAttack"), j.optString("advMid"), j.optString("advDef"), "P" + band("pressure"), "M" + band("mentality"), "T" + band("tempo")).joinToString("|")
+    }
 
     const val TACTIC_WINDOW_MS = 8L * 3600_000L
+
+    /** Jogo ainda MAIS longe que a janela das 8 h: a tática feita antes (à mão) vale; só perto do jogo a leitura velha vira "reler". */
+    fun beyondWindow(f: Map<String, StoredField>, now: Long): Boolean =
+        f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it - now > TACTIC_WINDOW_MS } == true
 
     /**
      * Árbitro DESTE jogo: só vale se foi lido há pouco (3 h). Um árbitro lido num jogo anterior (30 h de validade do campo)
@@ -712,7 +760,7 @@ object Director {
             .filter { !FieldMerge.known(f[it.first]?.value) }.map { "setor ${it.second}" }
         return listOf(
             Group("Pré-jogo (forças e bônus)", "Central → toque no card do slot (Próximo jogo)", pre.isEmpty(), pre),
-            Group("Análise do rival", "Menu ☰ → Analista de Dados → Ver relatório", ana.isEmpty(), ana),
+            Group("Análise do rival", "Menu ☰ → Analista de Dados → Ver relatório" + (if ("formação" in ana) " → vire para a tela do CAMPO (a que escreve \"Formação: …\"); a tela da tática não traz a formação" else ""), ana.isEmpty(), ana),
             Group("Plantel do rival (setores e valor)", "Analista de Dados → time do rival (forças por setor e valor do elenco)", sq.isEmpty(), sq),
             Group("Seu plantel (setores)", "Menu ☰ → Plantel do seu time", mine.isEmpty(), mine)
         )
@@ -815,6 +863,22 @@ object Director {
     const val ENDED_MSG = "Competição encerrada: não há próximo jogo para gerar tática. Quando a nova temporada/batalha começar, " +
         "abra o pré-jogo no OSM e o app recomeça. As telas finais (classificação, valor do elenco, mensagens da diretoria) entram no aprendizado."
 
+    /** Diferença máxima (pontos esperados) entre as duas melhores para o teste controlado valer. */
+    const val EXPLORE_GAP = 0.04
+
+    /** Registra o teste (plano `exptest`, últimos 40): qual foi sugerida, contra quem e por quê; o resultado entra no aprendizado como qualquer jogo confirmado. */
+    private suspend fun recordExploration(repo: Repo, slot: Int, round: Int?, rival: String?, top: Cand, alt: Cand, usedTop: Int, usedAlt: Int, now: Long) {
+        val arr = repo.dao.plan(slot, "exptest")?.json?.let { runCatching { org.json.JSONArray(it) }.getOrNull() } ?: org.json.JSONArray()
+        // um registro por jogo (regerar a tática não duplica)
+        for (i in 0 until arr.length()) { val o = arr.optJSONObject(i) ?: continue; if (o.optInt("round", -1) == (round ?: -1) && o.optString("rival") == (rival ?: "")) return }
+        arr.put(JSONObject().put("at", now).put("round", round ?: -1).put("rival", rival ?: "")
+            .put("a", "${top.tactic.formation} • ${top.tactic.playStyle}").put("b", "${alt.tactic.formation} • ${alt.tactic.playStyle}")
+            .put("gap", Math.round((top.points - alt.points) * 1000) / 1000.0).put("usedA", usedTop).put("usedB", usedAlt).put("chosen", "b")
+            .put("why", "diferença ≤ $EXPLORE_GAP pts esperados, nenhuma na lista EVITE, rival humano, jogo não decisivo; a menos usada foi testada"))
+        val keep = org.json.JSONArray(); for (i in maxOf(0, arr.length() - 40) until arr.length()) keep.put(arr.get(i))
+        repo.dao.putPlan(PlanEntity(slot, "exptest", keep.toString(), now))
+    }
+
     suspend fun generateTacticLocal(repo: Repo, slot: Int): Outcome {
         resolveTacticLogs(repo, slot)
         repo.syncRound(slot)
@@ -848,14 +912,32 @@ object Director {
         // Exploração: com duas opções praticamente empatadas, testa a menos usada (assim o app aprende qual é melhor).
         fun used(c: Cand): Int = hist.count { Formations.base(it.formation) == Formations.base(c.tactic.formation) && it.playStyle == c.tactic.playStyle }
         val alt = top?.let { t -> cands.firstOrNull { it.tactic.formation != t.tactic.formation || it.tactic.playStyle != t.tactic.playStyle } }
-        val explore = top != null && alt != null && top.points - alt.points < 0.02 && used(alt) < used(top) && hist.size >= 3
+        // 2.3 (exploração CONTROLADA): só contra humano, nunca em jogo decisivo (Copa/Batalha) nem com opção na lista EVITE; diferença ≤ EXPLORE_GAP pts esperados.
+        val decisive = f[K.COMP_TYPE]?.value in setOf("Copa", "Batalha")
+        val gapOk = top != null && alt != null && top.points - alt.points <= EXPLORE_GAP
+        val noAvoid = top != null && alt != null && listOf(top, alt).none { HumanPrior.avoidsFormation(prior, it.tactic.formation) || HumanPrior.avoidsStyle(prior, it.tactic.playStyle) }
+        val explore = top != null && alt != null && inp.rivalHuman == true && !decisive && gapOk && noAvoid && (used(alt) < used(top) || (used(alt) == 0 && used(top) == 0)) && hist.size >= 2
+        // por que houve (ou não) teste nesta geração: mostrado no card "Teste controlado" (plano expwhy)
+        runCatching {
+            val why = if (explore) "TESTE aplicado: ${alt?.tactic?.formation} • ${alt?.tactic?.playStyle}" else listOfNotNull(
+                if (top == null || alt == null) "só uma opção de tática (sem alternativa para comparar)" else null,
+                if (inp.rivalHuman != true) "rival não identificado como humano (${inp.rivalHuman})" else null,
+                if (decisive) "jogo de ${f[K.COMP_TYPE]?.value} (decisivo)" else null,
+                if (top != null && alt != null && !gapOk) "diferença entre as 2 melhores = ${"%.2f".format(top.points - alt.points)} pts (> $EXPLORE_GAP)" else null,
+                if (top != null && alt != null && !noAvoid) "uma das duas está na lista EVITE" else null,
+                if (top != null && alt != null && !(used(alt) < used(top) || (used(alt) == 0 && used(top) == 0))) "a alternativa já foi jogada ${used(alt)}× (a principal ${used(top)}×): nada a testar" else null,
+                if (hist.size < 2) "só ${hist.size} jogo(s) no histórico (precisa de 2)" else null
+            ).joinToString("; ")
+            repo.dao.putPlan(PlanEntity(slot, "expwhy", JSONObject().put("at", now).put("round", round ?: -1).put("rival", rival ?: "").put("explore", explore).put("why", why).toString(), now))
+        }
         val best = if (explore) alt else top
+        if (explore && top != null && alt != null) runCatching { recordExploration(repo, slot, round, rival, top, alt, used(top), used(alt), now) }
         val provenDraft = proven(hist, rules.tactic)
         val margin = if (provenDraft != null) PROVEN_MARGIN else 0.03
         val res = if (best != null && draftPts != null && best.points > draftPts + margin) {
             val why = ArrayList<String>()
             if (explore && top != null) {
-                why.add("Testando ${best.tactic.formation} • ${best.tactic.playStyle}: empata com ${top.tactic.formation} • ${top.tactic.playStyle} na simulação e foi menos usada — o resultado ensina qual é melhor.")
+                why.add("🧪 Teste entre ${top.tactic.formation} • ${top.tactic.playStyle} (${used(top)} jogo(s)) e ${best.tactic.formation} • ${best.tactic.playStyle} (${used(best)} jogo(s)): diferença de ${"%.2f".format(top.points - best.points)} pts esperados, menos que $EXPLORE_GAP. Joguei a menos usada para o app aprender qual é melhor; nunca em Copa/Batalha nem com opção na lista EVITE.")
             }
             why.add(
                 "Simulação: ${best.tactic.formation} • ${best.tactic.playStyle} rende ${"%.2f".format(best.points)} pontos esperados " +
@@ -894,10 +976,11 @@ object Director {
         json.put("basis", RivalWatch.basis(f))
         repo.dao.putPlan(PlanEntity(slot, "tactic", json.toString(), now))
         runCatching { EngineLab.freeze(repo, slot, res2.tactic, res2.rows, now) }
+        runCatching { LabCandidates.freeze(repo, slot, res2.tactic, now) }
         repo.dao.deletePlan(slot, "rivalchange")
         val sp = simPlan(res2.tactic, res2.rows)
         val pp = WinModel.predict(base.copy(plan = sp, tacticRecord = record(hist, sp)))
-        repo.dao.putPlan(PlanEntity(slot, "tlog_R${round ?: 0}", logJson(res2.tactic, round, rival, inp, pp, base, f[K.RIVAL_NICK]?.value).toString(), now))
+        MatchIdentity.putTlog(repo, slot, round, MatchIdentity.stamp(logJson(res2.tactic, round, rival, inp, pp, base, f[K.RIVAL_NICK]?.value), slot, f, round, rival), now)
         // plano B para o painel "Por quê": a melhor simulação que difere da escolhida
         runCatching {
             val fin = res3.tactic
@@ -1054,8 +1137,9 @@ object Director {
         val rival = rivalName?.let { Txt.key(it) } ?: return out
         for (p in repo.dao.tacticLogs(slot)) {
             val j = try { JSONObject(p.json) } catch (e: Exception) { continue }
+            if (p.kind.startsWith("tlog_X")) j.put("archived", true)
             if (j.optString("result") != "D") continue
-            if (!PlayedTactic.attributable(j)) continue
+            if (!PlayedTactic.learnable(j)) continue
             if (Txt.sim(Txt.key(j.optString("rival")), rival) < 0.85) continue
             val k = Formations.base(j.optString("formation")) + "|" + (Osm.style(j.optString("playStyle")) ?: "")
             out[k] = (out[k] ?: 0) + 1
@@ -1084,8 +1168,20 @@ object Director {
         return robust - penalty + (prior?.let { HumanPrior.bonus(it, t.formation, t.playStyle, t.mentality) } ?: 0.0)
     }
 
+    /** Pontos esperados no cenário PRINCIPAL (o de maior peso) e no PIOR cenário plausível; null se algum cenário não puder ser simulado. */
+    internal fun scenStats(t: Tactic, rows: List<List<PlayerEntity?>>, scen: List<Pair<WinModel.Input, Double>>, hist: List<HistRow>): Pair<Double, Double>? {
+        val sp = simPlan(t, rows)
+        var main: Double? = null; var mw = -1.0; var worst = Double.MAX_VALUE
+        for ((inp, w) in scen) {
+            val ep = WinModel.expectedPoints(inp.copy(plan = sp, tacticRecord = record(hist, sp))) ?: return null
+            if (w > mw) { mw = w; main = ep }
+            if (ep < worst) worst = ep
+        }
+        return main?.let { Pair(it, worst) }
+    }
+
     /** As 3 melhores das regras e, contra rival bem mais fraco, sempre as formações de 3 atacantes. */
-    private fun candidateFormations(res: TacticEngine.Result, inp: TacticEngine.Input, prior: HumanPrior.Prior? = null): List<String> {
+    private fun candidateFormations(res: TacticEngine.Result, inp: TacticEngine.Input, prior: HumanPrior.Prior? = null, extra: List<String> = emptyList()): List<String> {
         val raw = (listOf(Formations.base(res.tactic.formation)) + res.ranking.take(3).map { it.first }).distinct()
         // contra humano: fora o que os seus jogos mostram que perde (4-5-1, 4-2-3-1…) e o 4-3-3 sempre entra no teste
         val out = raw.filter { !HumanPrior.avoidsFormation(prior, it) }.ifEmpty { raw }.toMutableList()
@@ -1094,6 +1190,8 @@ object Director {
         // contra-tática da comunidade para a formação do rival entra sempre no teste
         CounterBook.suggestion(inp.rivalFormation, diff ?: 0)?.let { Formations.base(it.first) }
             ?.takeIf { it in Formations.BASES && it !in out }?.let { out.add(it) }
+        // MODO DE TESTE: famílias extras só entram no conjunto comparado do laboratório (a geração padrão não passa `extra`)
+        for (e in extra) if (e in Formations.BASES && e !in out) out.add(e)
         if (diff != null && diff >= 8) {
             for (f in listOf("4-3-3", "3-4-3", "4-2-4")) {
                 if (f == "4-2-4" && diff < 20) continue
@@ -1105,7 +1203,7 @@ object Director {
 
     internal fun candidates(
         res: TacticEngine.Result, inp: TacticEngine.Input, scen: List<Pair<WinModel.Input, Double>>,
-        hist: List<HistRow>, lost: Map<String, Int>, prior: HumanPrior.Prior? = null
+        hist: List<HistRow>, lost: Map<String, Int>, prior: HumanPrior.Prior? = null, extra: List<String> = emptyList()
     ): List<Cand> {
         val out = ArrayList<Cand>()
         val t0 = res.tactic
@@ -1140,7 +1238,7 @@ object Director {
         val rowsBy = HashMap<String, List<List<PlayerEntity?>>>()
         data class Coarse(val f: String, val st: String, val dm: Int, val pts: Double)
         val coarse = ArrayList<Coarse>()
-        for (f in candidateFormations(res, inp, prior)) {
+        for (f in candidateFormations(res, inp, prior, extra)) {
             if (TacticEngine.strikers(f) < fl.minStrikers) continue
             val rows = TacticEngine.lineup(f, inp.players, inp.fitness)?.first ?: continue
             rowsBy[f] = rows
@@ -1179,10 +1277,10 @@ object Director {
             (if (trusted) "O OBJETIVO é VENCER. O app já aprendeu com os gols REAIS deste treinador (no HISTÓRICO: 'Aprendido nos seus N jogos'). " +
                 "Use esse aprendizado e o APRENDIZADO DOS 4 SLOTS como evidência principal: repita o que gerou gols e vitórias e evite o que travou " +
                 "o ataque ou levou gols, mesmo que contrarie o senso comum ou o rascunho. Não siga receitas fixas. " +
-                "Se DADOS.batalha existir, só a vitória conta (empate quase não vale). " +
+                "Se DADOS.batalha existir, a preferência do usuário é buscar a vitória (não é regra provada: não afirme que o empate não serve). " +
                 "Se DADOS.treino_secreto_rival existir, a tática e a força dele estão escondidas: não use linha de impedimento. "
             else (
-            "Se DADOS.batalha existir, o jogo é de BATALHA: só a vitória conta; prefira a tática com mais chance de VENCER, " +
+            "Se DADOS.batalha existir, o jogo é de BATALHA: a preferência é buscar a vitória (sem regra de pontos confirmada, não afirme que só a vitória serve); prefira a tática com mais chance de VENCER, " +
             "não a que só evita a derrota (avançados atacando, mentalidade acima de 55 se não for bem mais fraco). " +
             "Contra rival MAIS FORTE: NÃO se encolha demais (mentality >= 32, advAttack \"Atacar apenas\", de preferência 2 " +
             "atacantes como 5-3-2): o histórico mostra 0 gols em 7 jogos com 5-4-1/4-5-1, estilo 18-30 e atacante ajudando a defender. " +
@@ -1195,7 +1293,7 @@ object Director {
             "contra-golpe ao estilo dele (ele é desconhecido). "
             )) +
             "REGRAS: formation uma de $allowed; pressure, mentality e tempo de 0 a 100; tackle SÓ entre $tackles " +
-            "(árbitro pela cor do termômetro: azul Extremo, verde Agressivo, amarelo Normal, laranja/vermelho Cuidadoso). " +
+            "(árbitro pela cor do termômetro: azul Agressivo ou Extremo, verde Extremo, amarelo Normal, laranja/vermelho Cuidadoso). " +
             (if (trusted) "" else "Contra rival BEM MAIS FRACO use 3 atacantes, mentalidade ofensiva e estilo de ataque. ") +
             "Nomes EXATOS do OSM: playStyle ${Osm.STYLES}; marking ${Osm.MARKING}; tackle ${Osm.TACKLES}; " +
             "advAttack ${Osm.ATTACK}; advMid ${Osm.MIDFIELD}; advDef ${Osm.DEFENSE}. " +
@@ -1240,7 +1338,7 @@ object Director {
         val best = cands.firstOrNull()
         val table = cands.distinctBy { it.tactic.formation + it.tactic.playStyle }.take(8).joinToString("\n") { c ->
             val p = prob(c.tactic, c.rows)
-            "${c.tactic.formation} • ${c.tactic.playStyle} • mentalidade ${c.tactic.mentality} • ${c.tactic.marking} • impedimento ${c.tactic.offside} " +
+            "${c.tactic.formation} • ${c.tactic.playStyle} • Estilo (controle) ${c.tactic.mentality} • ${c.tactic.marking} • impedimento ${c.tactic.offside} " +
                 "• desarme ${c.tactic.tackle} => ${pct(p)} (pontos esperados ${"%.2f".format(c.points)})"
         }
         val statLines = ArrayList<String>()
@@ -1254,7 +1352,9 @@ object Director {
         }
         inp.lessons?.plan?.forEach { statLines.add("LIÇÃO OBRIGATÓRIA do treinador: $it") }
         learnedNote(base)?.let { statLines.add("$it (a simulação já usa isso; confie mais nisso do que em regras genéricas)") }
-        for (b in repo.boardMessages(slot).take(3)) statLines.add("mensagem da diretoria / fim de temporada: $b")
+        // mensagem de FIM de temporada (campeão, posição final, valor no fim) só vai à IA quando o fim deste slot/edição é comprovado
+        val endOk = Hints.competitionOver(repo, slot)
+        for (b in repo.boardMessages(slot).filter { endOk || !Repo.isEndMessage(it) }.take(3)) statLines.add("mensagem da diretoria / fim de temporada: $b")
         val stats = statLines.joinToString("\n").ifBlank { "sem jogos registrados ainda" }
         // a IA pode escolher qualquer formação que o elenco consiga montar (antes só as 3 do cálculo)
         val allowed = Formations.BASES.filter { TacticEngine.lineup(it, inp.players, inp.fitness) != null }
@@ -1415,8 +1515,9 @@ object Director {
         out.put("basis", RivalWatch.basis(repo.fieldMap(slot)))
         repo.dao.putPlan(PlanEntity(slot, "tactic", out.toString(), now))
         runCatching { EngineLab.freeze(repo, slot, pick.tactic, pick.rows, now) }
+        runCatching { LabCandidates.freeze(repo, slot, pick.tactic, now) }
         repo.dao.deletePlan(slot, "rivalchange")
-        repo.dao.putPlan(PlanEntity(slot, "tlog_R${round ?: 0}", logJson(pick.tactic, round, rival, inp, pickProb, base, f[K.RIVAL_NICK]?.value, aiInfo).toString(), now))
+        MatchIdentity.putTlog(repo, slot, round, MatchIdentity.stamp(logJson(pick.tactic, round, rival, inp, pickProb, base, f[K.RIVAL_NICK]?.value, aiInfo), slot, f, round, rival), now)
         AiStatus.set("")
         return Outcome(true, out.toString(), null)
     }

@@ -34,6 +34,15 @@ object Hints {
 
     fun asHint(t: Playbook.Tip): Hint = Hint(t.icon, t.title, t.why, t.icon in ACTION_ICONS && !(t.icon == "🤝" && t.priority < 88))
 
+    suspend fun valueRates(repo: Repo): Map<String, Pair<Double, Int>> = runCatching {
+        val ages = HashMap<String, Int?>()
+        val hists = (1..4).mapNotNull { sl ->
+            repo.playersOf(sl).forEach { ages[it.nameKey] = it.age }
+            repo.dao.plan(sl, "phist")?.json?.let { JSONObject(it) }
+        }
+        TrainValue.rates(hists, ages)
+    }.getOrDefault(emptyMap())
+
     suspend fun trainRates(repo: Repo): Map<String, Pair<Double, Int>> = runCatching {
         val ages = HashMap<String, Int?>()
         val hists = (1..4).mapNotNull { sl ->
@@ -53,7 +62,9 @@ object Hints {
     suspend fun competitionOver(repo: Repo, slot: Int, f: Map<String, StoredField> = emptyMap(), now: Long = System.currentTimeMillis()): Boolean {
         val fields = f.ifEmpty { repo.fieldMap(slot) }
         if (Fixtures.seasonEnded(fields, repo.dao.matchesOf(slot), now)) return true
-        return repo.dao.plan(slot, "season")?.json?.let { runCatching { JSONObject(it).optBoolean("over") }.getOrNull() } == true
+        // marcador legado: só manda sem prova de jogo futuro da mesma edição e se for desta edição (SeasonGate)
+        val season = repo.dao.plan(slot, "season")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        return SeasonGate.legacyOverValid(season, SeasonGate.peekEdition(repo, slot), fields, repo.dao.matchesOf(slot), now)
     }
 
     suspend fun needsFor(repo: Repo, slot: Int, matchAt: Long?, active: Boolean, now: Long = System.currentTimeMillis()): List<Fresh.Need> {
@@ -65,8 +76,7 @@ object Hints {
         val (inj, susp) = repo.outByDoctorOrLawyer(slot)
         val noAppealK = repo.noAppealKeys(slot)
         val reds = repo.redsOf(slot).count { r -> r !in noAppealK }
-        val noAppeal = repo.dao.plan(slot, "noappeal")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?.let { it.optInt("round", -2) == (repo.fieldMap(slot)[K.ROUND]?.value?.toIntOrNull() ?: -1) } == true
+        val noAppeal = false // o aviso vale por jogador (noAppealKeys), nunca para o slot inteiro
         return Fresh.needs(Fresh.In(slot, repo.seenMap(slot), repo.timers(slot), matchAt, sp.any { it.games <= 1 }, now, active, lastMatch, reds, inj.size, noAppeal,
             repo.fieldMap(slot)[K.PREP_LEVEL]?.takeIf { now - it.updatedAt <= 6L * 3_600_000L }?.value,
             FormRead.lag(repo.dao.matchesOf(slot), repo.fieldMap(slot)[K.ROUND_DONE]?.value?.toIntOrNull())))
@@ -95,8 +105,7 @@ object Hints {
         val prep = repo.dao.plan(slot, "prep")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().associateWith { k -> o.optJSONObject(k)?.optBoolean("done") ?: false } } } ?: emptyMap()
         val prepAt = repo.dao.plan(slot, "prep")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().mapNotNull { k -> o.optJSONObject(k)?.optLong("at") }.maxOrNull() } }
         val (inj, susp) = repo.outByDoctorOrLawyer(slot)
-        val noAppeal = repo.dao.plan(slot, "noappeal")?.json?.let { j -> runCatching { JSONObject(j).optInt("round", -2) }.getOrDefault(-2) }
-            ?.let { r -> r != -2 && r == (f[K.ROUND]?.value?.toIntOrNull() ?: -1) } ?: false
+        val noAppeal = false // o aviso vale por jogador (noAppealKeys), nunca para o slot inteiro
         val yellow = repo.dao.plan(slot, "cards")?.json?.let { j -> JSONObject(j).let { o -> o.keys().asSequence().filter { o.optBoolean(it) }.toSet() } } ?: emptySet()
         val spec = repo.dao.plan(slot, "spec")?.json?.let { j -> JSONObject(j).let { o -> Screens.SPEC_ROLES.filter { o.has(it) }.associateWith { o.optString(it) } } } ?: emptyMap()
         val state = f[K.SLOT_STATE]?.value
@@ -109,7 +118,7 @@ object Hints {
                 stadiumStatus = f[K.MY_STAD_STATUS]?.value.orEmpty().split(" • ").mapNotNull { p -> val k = p.indexOf(": "); if (k <= 0) null else Pair(p.substring(0, k), p.substring(k + 2)) }.toMap(), injured = inj, suspended = susp, yellow = yellow, spec = spec, needs = needs, spendBc = spendBc,
                 ceiling = repo.dao.plan(slot, "ceiling")?.json?.let { JSONObject(it).optDouble("r", Playbook.MAX_PRICE) } ?: Playbook.MAX_PRICE,
                 paid = SellPrices.learnedRatio(Ledger.parse(repo.dao.plan(slot, "ledger")?.json), repo.dao.plan(slot, "phist")?.json?.let { JSONObject(it) } ?: JSONObject()),
-                trainRates = rates,
+                trainRates = rates, valueRates = valueRates(repo),
                 sponsorDeals = sponsor?.first.orEmpty(),
                 sponsorReadAt = sponsor?.second,
                 nations = nations,
@@ -134,7 +143,14 @@ object Hints {
         val late2 = kv(f, K.ROUND)?.toIntOrNull()?.let { r -> kv(f, K.ROUND_TOTAL)?.toIntOrNull()?.let { t -> r > t / 2 } } == true
         // 2º turno sem transferências: some com as dicas de vender/listar (a liga proíbe)
         val baseOk = if (rules?.noTransferSecondHalf == true && late2) base.filter { it.icon !in setOf("💰", "🔁", "📉") } else base
-        baseOk + ruleTips + todoTips(repo.dao.plan(slot, "todolist")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, now, repo.dao.plan(slot, "tacmounted")?.at ?: 0L, repo.dao.plan(slot, "sponsor")?.at ?: 0L, repo.dao.plan(slot, "lineup")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optBoolean("full") }?.optLong("at") ?: 0L) + leagueTips(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, f, repo.playersOf(slot).count { it.owner == "MY" }, now)
+        // a regra de rebaixamento UZM é da liga "Brasileirão Uzm": nunca em outro slot só porque a tabela dele tem o selo
+        val relTip = runCatching {
+            if (!Relegation.appliesTo(f[K.COMPETITION]?.value)) return@runCatching emptyList<Playbook.Tip>()
+            Relegation.analyze(League.table(repo.dao.plan(slot, "league")?.json?.let { JSONObject(it) }, "st"), f[K.TEAM]?.value, kv(f, K.ROUND_TOTAL)?.toIntOrNull())?.let { listOf(Relegation.tip(it)) }
+        }.getOrNull().orEmpty()
+        val finalTip = runCatching { FinalCheck.state(repo, slot, now)?.let { listOf(FinalCheck.hint(it)) } }.getOrNull().orEmpty()
+        val resaleTip = runCatching { Resale.tips(repo, slot, f, events, used, now) }.getOrNull().orEmpty()
+        baseOk + finalTip + resaleTip + ruleTips + relTip + todoTips(repo.dao.plan(slot, "todolist")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, now, repo.dao.plan(slot, "tacmounted")?.at ?: 0L, repo.dao.plan(slot, "sponsor")?.at ?: 0L, repo.dao.plan(slot, "lineup")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optBoolean("full") }?.optLong("at") ?: 0L) + leagueTips(repo.dao.plan(slot, "league")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }, f, repo.playersOf(slot).count { it.owner == "MY" }, now)
     }.getOrDefault(emptyList())
 
     /** O que a aba "Lista de Afazeres" do OSM pediu na última leitura (vale 24 h): 11 inicial incompleto e patrocinador à espera. */
@@ -260,6 +276,18 @@ object Hints {
         val gaps = if (activeSlot && gameSoon) Director.tacticGaps(f, now) else emptyList()
         if (gaps.isNotEmpty()) pend.add(Hint("🔎", "Leia o rival antes da tática", Director.checklist(f, now) + " → " + gaps.first().second, true))
         else if (activeSlot && tacticOk.not() && gameSoon) pend.add(Hint("⚡", "Gere a tática deste jogo no app", "Toque em 📱 App → Slots → Tática → Gerar.", true))
+        // leituras que faltam fora da tática: resultado do último jogo e série do rival desatualizada (diz QUAIS rodadas ler)
+        if (activeSlot) runCatching {
+            val all = repo.dao.matchesOf(slot)
+            val due = Fixtures.resultDue(all, repo.scoredRounds(slot), now, f[K.ROUND]?.value?.toIntOrNull(), null)
+            if (due != null) pend.add(Hint("📊", "Leia o resultado do último jogo", "OSM → Resultados/Relatório do jogo (rodada ${due.round ?: "?"}): o app aprende com o placar.", true))
+            val rf = slotForms(repo, slot, f, all, now).rival
+            if (rf != null && rf.stale) pend.add(Hint("📊", "Leia os Resultados da liga", rf.note, true))
+            // Classificação desatualizada (jogou depois da leitura) e próxima rodada ainda não lida: a aba Classificação precisa dos dois
+            val (sv, nr) = loadNextRound(repo, slot, all)
+            if (sv != null && sv.stale) pend.add(Hint("🏆", "Leia a Classificação", "Você jogou depois da última leitura: OSM → Classificação e role a tabela inteira.", true))
+            if (nr != null && nr.missing && sv != null && !sv.stale) pend.add(Hint("🗓", "Leia a rodada ${nr.round ?: ""} em Resultados", (nr.note?.let { "$it " } ?: "") + "OSM → Resultados → bolinha ${nr.round ?: ""} (liga ou copa): o app calcula o que pode acontecer.", true))
+        }
         if (activeSlot && ch.isNotEmpty()) pend.add(Hint("⚠", "O rival mudou: gere a tática de novo", RivalWatch.headline(ch), true))
 
         // tática gerada: montar no OSM é pendência até a tela de tática do jogo confirmar que está igual

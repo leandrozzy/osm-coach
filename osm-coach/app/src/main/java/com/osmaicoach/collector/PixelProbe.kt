@@ -57,6 +57,10 @@ object PixelProbe {
         return if (n == 0) 0f else hit.toFloat() / n.toFloat()
     }
 
+    /** Selo "UZM" (azul, verde ou laranja, bem saturado) da coluna Grupo, centrado em [cx], na altura [yc]; clube sem selo mostra cinza/nada (print real: 0,52 com selo, 0,00 sem). */
+    fun groupBadge(img: Img, cx: Float, yc: Float): Boolean =
+        frac(img, cx - 0.019f, cx + 0.019f, yc - 0.02f, yc + 0.02f) { _, s, v -> s > 0.6f && v > 0.45f } >= 0.2f
+
     /** Fração de pixels verdes vivos na caixa (polegar "feito" da lista de afazeres). */
     fun greenBox(img: Img, x0: Float, x1: Float, y0: Float, y1: Float): Float = frac(img, x0, x1, y0, y1, GREEN)
 

@@ -92,7 +92,9 @@ class StateMachineTest {
         )
         // entrou no slot por uma tela sem nome do time: o plantel do rival (nome completo) diz que é o S3
         assertEquals(3, m.onScreen(ScreenType.SQUAD, emptyList(), null, "FK Surkhan", known).slot)
-        assertEquals(3, m.onScreen(ScreenType.REPORT, emptyList(), null, null, known).slot)
+        // Análise do rival: sem identificação do rival não herda o slot (75ª rodada); com o rival do cabeçalho acha o S3
+        assertNull(m.onScreen(ScreenType.REPORT, emptyList(), null, null, known).slot)
+        assertEquals(3, m.onScreen(ScreenType.REPORT, listOf("Surkhan", "Natan Bianque"), null, null, known).slot)
         m.onHub(Fx.hubCards())
         assertEquals(4, m.onScreen(ScreenType.SQUAD, emptyList(), null, "Colo-Colo", known).slot)
         // time desconhecido: não inventa slot

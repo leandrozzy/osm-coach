@@ -1,6 +1,7 @@
 package com.osmaicoach.collector
 
 import org.json.JSONArray
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -11,6 +12,8 @@ import org.json.JSONObject
  */
 object Tips {
     const val KIND = "tips"
+    /** Uma gravação de dicas por vez (atualização manual, semanal e a de 12 h não se atropelam). */
+    val lock = kotlinx.coroutines.sync.Mutex()
     const val TTL_MS = 12L * 3_600_000L
     const val MAX_CALLS = 4
     const val STALE_DAYS = 30L
@@ -25,17 +28,19 @@ object Tips {
 
     class Tip(
         val url: String, val source: String, val title: String?, val author: String?, val publishedAt: String?, val verifiedAt: Long,
-        val formation: String?, val playStyle: String?, val context: String?, val excerpt: String?, val demonstrates: String
+        val formation: String?, val playStyle: String?, val context: String?, val excerpt: String?, val demonstrates: String,
+        /** oficial (regra/mudança do OSM) | relato (comunidade) | titulo (só título/descrição) */
+        val kind: String = "relato", /** marcada para revisão: uma mudança oficial mais nova pode invalidá-la */ val review: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject().put("url", url).put("source", source).put("title", title ?: JSONObject.NULL).put("author", author ?: JSONObject.NULL)
             .put("published", publishedAt ?: JSONObject.NULL).put("verifiedAt", verifiedAt).put("formation", formation ?: JSONObject.NULL)
-            .put("style", playStyle ?: JSONObject.NULL).put("context", context ?: JSONObject.NULL).put("excerpt", excerpt ?: JSONObject.NULL).put("demonstrates", demonstrates)
+            .put("style", playStyle ?: JSONObject.NULL).put("context", context ?: JSONObject.NULL).put("excerpt", excerpt ?: JSONObject.NULL).put("demonstrates", demonstrates).put("kind", kind).put("review", review)
 
         companion object {
             fun fromJson(j: JSONObject): Tip? {
                 val url = j.optString("url").takeIf { it.startsWith("https://") } ?: return null   // sem link não existe dica verificada
                 fun s(k: String) = if (j.isNull(k)) null else j.optString(k).takeIf { it.isNotBlank() }
-                return Tip(url, j.optString("source"), s("title"), s("author"), s("published"), j.optLong("verifiedAt", 0L), s("formation"), s("style"), s("context"), s("excerpt"), j.optString("demonstrates"))
+                return Tip(url, j.optString("source"), s("title"), s("author"), s("published"), j.optLong("verifiedAt", 0L), s("formation"), s("style"), s("context"), s("excerpt"), j.optString("demonstrates"), j.optString("kind", "relato").ifBlank { "relato" }, j.optBoolean("review", false))
             }
         }
     }
@@ -90,7 +95,8 @@ object Tips {
         val pub = published(html); val au = author(html)
         return extract(text).map { (form, style, ex) ->
             Tip(canon, source, title, au, pub, fetchedAt, form, style, null, ex,
-                if (style != null) "A página cita $form com ${style}; é candidato, sem prova de resultado" else "A página cita a formação $form; estilo não indicado na mesma frase")
+                if (style != null) "A página cita $form com ${style}; é candidato, sem prova de resultado" else "A página cita a formação $form; estilo não indicado na mesma frase",
+                if (source.startsWith("Suporte OSM")) "oficial" else "relato")
         }
     }
 
@@ -100,7 +106,7 @@ object Tips {
         val title = j.optString("title").takeIf { it.isNotBlank() } ?: return null
         val id = Regex("[?&]v=([\\w-]{6,})").find(url)?.groupValues?.get(1) ?: return null
         return Tip("https://www.youtube.com/watch?v=$id", "YouTube", title, j.optString("author_name").takeIf { it.isNotBlank() }, null, fetchedAt, null, null, null, null,
-            "Só título e canal foram acessados; o conteúdo do vídeo NÃO foi visto nem transcrito")
+            "Só título e canal foram acessados; o conteúdo do vídeo NÃO foi visto nem transcrito", "titulo")
     }
 
     // ------------------------------------------------------------------ armazenamento e fusão
@@ -121,7 +127,7 @@ object Tips {
         return Pair(tips, st)
     }
 
-    private fun save(tips: List<Tip>, st: Map<String, SourceStatus>, now: Long) = JSONObject()
+    internal fun save(tips: List<Tip>, st: Map<String, SourceStatus>, now: Long) = JSONObject()
         .put("items", JSONArray(tips.map { it.toJson() }))
         .put("sources", JSONObject().also { o -> st.forEach { (k, v) -> o.put(k, JSONObject().put("try", v.lastTry).put("ok", v.lastOk ?: JSONObject.NULL).put("err", v.error ?: JSONObject.NULL)) } })
         .put("at", now).toString()
@@ -146,7 +152,7 @@ object Tips {
     }
 
     /** Atualiza em segundo plano: no máximo [MAX_CALLS] chamadas, no máximo 1×/12 h, nunca lança erro. `fetch` injetável nos testes. */
-    suspend fun refresh(repo: Repo, now: Long = System.currentTimeMillis(), force: Boolean = false, fetch: (String) -> Pair<Int, String?> = { WebKnow.httpGet(it) }): Boolean = try {
+    suspend fun refresh(repo: Repo, now: Long = System.currentTimeMillis(), force: Boolean = false, fetch: (String) -> Pair<Int, String?> = { WebKnow.httpGet(it) }): Boolean = try { lock.withLock {
         val (oldTips, oldSt) = load(repo)
         val last = oldSt.maxOfOrNull { it.lastTry } ?: 0L
         if (!force && now - last < TTL_MS) false
@@ -173,5 +179,5 @@ object Tips {
             repo.dao.putPlan(PlanEntity(0, KIND, save(merged, st, now), now))
             true
         }
-    } catch (e: Exception) { false }
+    } } catch (e: Exception) { false }
 }

@@ -1,5 +1,6 @@
 package com.osmaicoach.collector
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.text.style.TextOverflow
@@ -16,6 +17,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -170,18 +175,34 @@ internal fun BattleCard(slot: Int, d: SlotData) {
             Battle.state(j, null, repo.setting(Battle.SETTING, Battle.DEFAULT_TEAM))
         }.getOrNull()
     }
-    Fold("⚔", "Central da batalha", st?.let { if (it.aggA != null) "${it.aggA}×${it.aggB}" else null }, startOpen = true) {
+    val myTeamSetting = remember(slot) { Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM) }
+    Fold("⚔", "Central da batalha", st?.let { if (it.aggA != null) "${it.aggA}×${it.aggB}" else null }, startOpen = true, iconContent = { BattleCrest(myTeamSetting, 40) }) {
+        // Minha equipe (nome configurado + escudo) sempre visível, mesmo antes de achar o lado na tela lida
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BattleCrest(myTeamSetting, 40)
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(Battle.myNames(myTeamSetting).first().let { n -> if (Txt.key(n) == "uzmitaofc") "UZMITÃO FC" else n }, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Text("Minha equipe de batalha • " + Battle.myNames(myTeamSetting).joinToString(", "), fontSize = 11.5.sp, color = C.MUTED)
+            }
+        }
         if (st == null || st.aggA == null) { Text("Placar oficial ainda não lido: abra os resultados da batalha no OSM com a captura ligada.", fontSize = 13.sp, color = C.MUTED); return@Fold }
         val mineA = st.mine == "A"
         val me = if (mineA) st.teamA else st.teamB; val opp = if (mineA) st.teamB else st.teamA
         val ma = if (mineA) st.aggA else st.aggB; val oa = if (mineA) st.aggB else st.aggA
+        st.newerUnmatched?.let { Text("⚠ A leitura mais nova (${it}) não casa com o nome da sua equipe; mostrando a anterior. Confira Ajustes → Minha equipe de batalha.", fontSize = 12.5.sp, color = C.WARN) }
         if (st.mine == null) Text("Não achei sua equipe pelo nome (Ajustes → Minha equipe de batalha). Mostrando o placar real.", fontSize = 12.5.sp, color = C.WARN)
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).dsHero(C.INFO).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(me, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (st.mine != null) BattleCrest(myTeamSetting, 44)
+                Text(me, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
             Box(Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp)).background(C.INFO.copy(alpha = 0.2f)).padding(horizontal = 14.dp, vertical = 6.dp)) {
                 Text("${if (st.mine != null) ma else st.aggA} × ${if (st.mine != null) oa else st.aggB}", fontWeight = FontWeight.ExtraBold, fontSize = 28.sp, color = C.INFO)
             }
-            Text(opp, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                OpponentCrest(opp, 44)
+                Text(opp, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
         }
         Text("Placar oficial acumulado${st.aggRound?.let { " (J$it)" } ?: ""} • lido ${fmtAt(st.aggAt)}. As linhas não são somadas de novo.", fontSize = 12.sp, color = C.MUTED)
         if (st.contribA != null) {
@@ -189,7 +210,11 @@ internal fun BattleCard(slot: Int, d: SlotData) {
             Text("Rodada: ${if (st.mine != null) ca else st.contribA} × ${if (st.mine != null) cb else st.contribB} pts (${st.contribSource})", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         st.myRow?.let { Text("Meu jogo: ${it.name} • ${it.games} jogo(s) • ${it.pts} pts", fontSize = 13.sp) }
-        Text("Jogos pendentes: não lidos • sem regra de pontuação lida, não calculo \"empate basta\" nem \"precisa vencer\".", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        // Cenários: regra de pontuação e jogos pendentes dos demais ainda não são lidos pelo app → "Dados insuficientes" com o que falta (nunca chuta)
+        val myPending = d.matches.count { it.result == null && !Fixtures.isCup(it) }.takeIf { d.matches.isNotEmpty() }
+        val oc = BattleScenario.analyze(ma, oa, null, myPending, null, null)
+        Text("Cenários: ${oc.headline}" + if (oc.insufficient) " — falta: ${oc.missing.joinToString(", ")}." else "", fontSize = 12.5.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        Text("Não troco a tática sozinho no jogo.", fontSize = 11.5.sp, color = C.MUTED)
     }
 }
 
@@ -200,7 +225,9 @@ internal suspend fun loadStandings(repo: Repo, slot: Int, matches: List<MatchEnt
     val my = f[K.TEAM]?.value?.takeIf { FieldMerge.known(it) } ?: f[K.HUB_TITLE]?.value
     val leagueDone = matches.count { it.result != null && it.round != null && !Fixtures.isCup(it) }.takeIf { it > 0 }
     val hasNext = f[K.MATCH_AT]?.value?.toLongOrNull()?.let { it > System.currentTimeMillis() } == true
-    return Standings.build(League.table(lg, "st"), lg.optLong("stAt", 0L), my, leagueDone, hasNext, f[K.COMP_TYPE]?.value == "Batalha")
+    val reg = Clubs.parse(repo.dao.plan(slot, "clubs")?.json?.let { runCatching { JSONObject(it) }.getOrNull() })
+    val exp0 = Clubs.expected(f, reg)
+    return Standings.build(Clubs.fixRows(reg, League.table(lg, "st"), exp0), lg.optLong("stAt", 0L), my, leagueDone, hasNext, f[K.COMP_TYPE]?.value == "Batalha", if (Clubs.carouselActive(reg, exp0)) exp0 else null)
 }
 
 /** Posição na liga: do jeito que a Classificação do OSM mostra (posição, pontos, jogos, V/E/D, gols), com o escudo de cada clube. */
@@ -211,7 +238,7 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
     if (v == null) {
         Panel {
             Text("Posição na liga: ainda não li a Classificação.", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text("No jogo: menu → Classificação, e role a tabela inteira (uma vez).", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+            Text("No jogo: menu → Classificação, e role a tabela inteira. Leia de novo depois de cada jogo para atualizar.", fontSize = 13.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
         }
         return
     }
@@ -229,6 +256,7 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
             }
         } else Text("Não achei o seu clube na tabela lida. Confira o nome do time no slot.", fontSize = 14.sp, color = C.WARN)
         if (v.stale) Text("⚠ Você já jogou mais depois desta leitura: abra a Classificação no OSM para atualizar.", fontSize = 12.5.sp, color = C.WARN, modifier = Modifier.padding(top = 8.dp))
+        if (v.suspects.isNotEmpty()) Text("⚠ Leitura duvidosa em ${v.suspects.joinToString(", ")} (pontos fora de ordem ou contas que não fecham). Releia a Classificação; sem simulação enquanto isso.", fontSize = 12.5.sp, color = C.BAD, modifier = Modifier.padding(top = 6.dp))
         if (v.missingRanks.isNotEmpty()) Text("⚠ Faltam as posições ${v.missingRanks.joinToString(", ") { "${it}º" }}: role a Classificação até o fim.", fontSize = 12.5.sp, color = C.WARN, modifier = Modifier.padding(top = 6.dp))
         else if (!v.complete) Text("⚠ Posições 1º a ${v.rows.size}º lidas em sequência, mas vitórias (${v.sumV ?: "?"}) ≠ derrotas (${v.sumD ?: "?"}): alguma linha pode ter sido lida errado. Não dá para afirmar que falta clube; releia a Classificação para conferir.", fontSize = 12.5.sp, color = C.WARN, modifier = Modifier.padding(top = 6.dp))
         else if (v.sumsMismatch) Text("✓ Posições 1º a ${v.rows.size}º lidas (Batalha de Grupos: vitórias ${v.sumV ?: "?"} × derrotas ${v.sumD ?: "?"} não precisam fechar).", fontSize = 12.5.sp, color = C.OK, modifier = Modifier.padding(top = 6.dp))
@@ -247,8 +275,9 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
             Text("#", Modifier.width(28.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold)
             Text("CLUBE", Modifier.weight(1f).padding(start = 34.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold)
-            Text("J", Modifier.width(30.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Text("PTS", Modifier.width(40.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            for (h in listOf("J", "V", "E", "D")) Text(h, Modifier.width(24.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("SG", Modifier.width(34.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text("PTS", Modifier.width(36.dp), fontSize = 11.5.sp, color = C.MUTED, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         for (r in v.rows) {
             val mine = r === me
@@ -259,10 +288,38 @@ internal fun StandingsCard(slot: Int, d: SlotData) {
                 Text("${r.rank}", Modifier.width(28.dp), fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = if (mine) C.GOLD else C.MUTED)
                 RivalShield(r.club, 26.dp)
                 Spacer(Modifier.width(8.dp))
-                Text(r.club, Modifier.weight(1f), fontSize = 14.sp, fontWeight = if (mine) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (mine) C.GOLD else C.TEXT)
-                Text("${r.j ?: ""}", Modifier.width(30.dp), fontSize = 13.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Text("${r.pts}", Modifier.width(40.dp), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                Text(r.club, Modifier.weight(1f), fontSize = 13.sp, fontWeight = if (mine) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (mine) C.GOLD else C.TEXT)
+                for (x in listOf(r.j, r.v, r.e, r.d)) Text("${x ?: ""}", Modifier.width(24.dp), fontSize = 12.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(if (r.gf != null && r.ga != null) (r.gf - r.ga).let { if (it > 0) "+$it" else "$it" } else "", Modifier.width(34.dp), fontSize = 12.sp, color = C.MUTED, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("${r.pts}", Modifier.width(36.dp), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             }
         }
+    }
+}
+
+
+/** Escudo da MINHA equipe de batalha: o do UZMITÃO FC quando o nome configurado é dele; senão um espaço reservado com a inicial (sem inventar escudo). */
+@Composable
+internal fun BattleCrest(configured: String, size: Int) {
+    val ctx = LocalContext.current
+    val ver = UiBus.version
+    val custom = remember(ver) { BattleCrops.myBitmap(ctx) }
+    val isUz = Txt.key(configured.split(',', ';', '|', '/').firstOrNull().orEmpty()).let { it.isBlank() || it == "uzmitaofc" }
+    if (custom != null) Image(custom.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size.dp))
+    else if (isUz) Image(painterResource(R.drawable.uzmitao_crest), contentDescription = null, modifier = Modifier.size(size.dp))
+    else Box(Modifier.size(size.dp).clip(RoundedCornerShape(50)).background(C.INFO.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+        Text(Battle.myNames(configured).first().take(1).uppercase(), fontWeight = FontWeight.ExtraBold, fontSize = (size / 2.2).sp, color = C.INFO)
+    }
+}
+
+/** Escudo do ADVERSÁRIO da batalha: o recortado do cabeçalho do OSM; sem recorte, a inicial do nome. */
+@Composable
+internal fun OpponentCrest(team: String, size: Int) {
+    val ctx = LocalContext.current
+    val ver = UiBus.version
+    val bm = remember(team, ver) { BattleCrops.teamBitmap(ctx, team) }
+    if (bm != null) Image(bm.asImageBitmap(), contentDescription = null, modifier = Modifier.size(size.dp))
+    else Box(Modifier.size(size.dp).clip(RoundedCornerShape(50)).background(C.WARN.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+        Text(team.trim().take(1).uppercase(), fontWeight = FontWeight.ExtraBold, fontSize = (size / 2.2).sp, color = C.WARN)
     }
 }

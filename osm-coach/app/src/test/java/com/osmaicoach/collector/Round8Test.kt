@@ -11,14 +11,16 @@ class Round8Test {
 
     private fun alerts(vararg ps: PlayerEntity) = SlotRules.tips(r, ps.toList(), emptySet(), 5, 22, null, 0L).filter { it.title.startsWith("🚫") }
 
-    @Test fun at94WarnsItCannotPass95() {
-        val a = alerts(p("Alfa", 94))
-        assertTrue(a.any { it.title.contains("NÃO PODE PASSAR DE 95") && it.title.contains("Alfa") })
-        assertTrue(a.all { it.icon == "🚨" })                        // 🚨 conta como pendência (selo vermelho na bolha)
+    private fun warns(vararg ps: PlayerEntity) = SlotRules.tips(r, ps.toList(), emptySet(), 5, 22, null, 0L).filter { it.title.startsWith("ATENÇÃO") }
+
+    @Test fun at94IsOnlyAttentionNotRed() {
+        assertTrue(alerts(p("Alfa", 94)).isEmpty())                    // ninguém passou de 95: nada de 🚫/anel vermelho
+        assertTrue(warns(p("Alfa", 94)).any { it.title.contains("a 1 ponto do limite de over 95") && it.title.contains("Alfa") })
     }
 
-    @Test fun at95NeverPutInTraining() {
-        assertTrue(alerts(p("Beta", 95)).any { it.title.contains("NÃO COLOQUE NO TREINO DE MANEIRA NENHUMA") && it.title.contains("Beta") })
+    @Test fun at95ParkedIsAttentionYellow() {
+        assertTrue(alerts(p("Beta", 95)).isEmpty())
+        assertTrue(warns(p("Beta", 95)).any { it.title.contains("no limite de over 95") && it.title.contains("Beta") })
     }
 
     @Test fun trainingAt94Or95MustBeRemovedNow() {
@@ -33,7 +35,8 @@ class Round8Test {
     }
 
     @Test fun starAtLimitAndAbove() {
-        assertTrue(alerts(p("Eta", 97)).any { it.title.contains("CRAQUE NO LIMITE") })
+        assertTrue(alerts(p("Eta", 97)).isEmpty())
+        assertTrue(warns(p("Eta", 97)).any { it.title.contains("craque no limite") })
         assertTrue(alerts(p("Teta", 98)).any { it.title.contains("ACIMA DO LIMITE DE CRAQUE") })
     }
 

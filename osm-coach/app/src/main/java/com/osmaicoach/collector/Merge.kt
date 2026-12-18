@@ -10,7 +10,9 @@ object FieldMerge {
     fun teamClash(old: String, new: String): Int {
         val a = Txt.key(old); val b = Txt.key(new)
         if (a == b || a.length < 6 || b.length < 6) return 0
-        return when { b.length > a.length && b.endsWith(a) -> 1; a.length > b.length && a.endsWith(b) -> 2; else -> 0 }
+        // guardado sujo com texto dos DOIS lados (número/jogador antes e outro clube depois: "Ídolo 363 817 Fortuna Düsseldorf Europa Point"): contém o nome limpo e tem 2+ palavras a mais
+        val dirtyMiddle = a.length > b.length && a.contains(b) && (old.trim().split(Regex("\\s+")).size >= new.trim().split(Regex("\\s+")).size + 2)
+        return when { b.length > a.length && b.endsWith(a) -> 1; a.length > b.length && a.endsWith(b) -> 2; dirtyMiddle -> 2; else -> 0 }
     }
 
     private val VOLATILE = setOf(

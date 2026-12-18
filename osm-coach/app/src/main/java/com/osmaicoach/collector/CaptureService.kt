@@ -121,14 +121,17 @@ class CaptureService : AccessibilityService() {
                     // deles (antes lia "Encerrar"/"App" colado nos nomes, estatísticas e notas).
                     val hid = withContext(Dispatchers.Main) {
                         val b = overlayBox
-                        if (b != null && b.alpha > 0f) { b.alpha = 0f; true } else false
+                        if (b != null && b.alpha > 0f) { b.alpha = 0f; overlayPanel?.alpha = 0f; true } else false
                     }
                     if (hid) delay(60L)
                     val bmp = try { takeShot() } finally {
-                        if (hid) withContext(Dispatchers.Main) { overlayBox?.alpha = 0.95f }
+                        if (hid) withContext(Dispatchers.Main) { overlayBox?.alpha = 0.95f; overlayPanel?.alpha = 0.95f }
                     }
                     if (bmp != null) {
                         Overlay.shotClean = hid
+                        // Texto exato do OSM pela acessibilidade, tirado logo após o screenshot (mesma tela).
+                        pipeline.a11yNodes = if (A11yReader.mode(applicationContext) != "use") null
+                            else runCatching { A11yReader.snapshot(rootInActiveWindow, packageName) }.getOrNull()
                         try {
                             pipeline.onShot(sid, bmp)
                         } finally {
@@ -138,6 +141,12 @@ class CaptureService : AccessibilityService() {
                     }
                 } catch (e: Exception) {
                     Diag.lastError = "Captura: " + (e.message ?: e.javaClass.simpleName)
+                    // o erro que aborta o quadro antes de a bolha ler (antes só ficava em lastError e ninguém via)
+                    val t0 = System.currentTimeMillis()
+                    if (t0 - lastCaptureErrLog > 30_000L) {
+                        lastCaptureErrLog = t0
+                        Diag.log("ERRO ao processar o quadro: ${e.javaClass.simpleName}: ${e.message?.take(100)} @ ${e.stackTrace.firstOrNull()?.let { it.fileName + ":" + it.lineNumber }}")
+                    }
                 }
                 delay(pipeline.nextDelayMs())
             }
@@ -145,6 +154,8 @@ class CaptureService : AccessibilityService() {
     }
 
     private var overlayBox: LinearLayout? = null
+    /** 2ª janela (status + cartão + aviso): a bolha tem janela SÓ dela, então a área transparente em volta nunca engole toque do OSM (paisagem). */
+    private var overlayPanel: LinearLayout? = null
     private var toggleView: TextView? = null
     private var rulesBtn: TextView? = null
     @Volatile private var rulesHas = false
@@ -186,7 +197,12 @@ class CaptureService : AccessibilityService() {
         val sw = resources.displayMetrics.widthPixels.toFloat()
         val sh = resources.displayMetrics.heightPixels.toFloat()
         if (sw <= 0f || sh <= 0f) return
-        Overlay.bounds = floatArrayOf(loc[0] / sw, loc[1] / sh, (loc[0] + v.width) / sw, (loc[1] + v.height) / sh)
+        var l = loc[0]; var t = loc[1]; var r = loc[0] + v.width; var b = loc[1] + v.height
+        overlayPanel?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it !== v }?.let { p ->   // junta a bolha e o painel (2 janelas) num retângulo só
+            val pl = IntArray(2); p.getLocationOnScreen(pl)
+            l = minOf(l, pl[0]); t = minOf(t, pl[1]); r = maxOf(r, pl[0] + p.width); b = maxOf(b, pl[1] + p.height)
+        }
+        Overlay.bounds = floatArrayOf(l / sw, t / sh, r / sw, b / sh)
     }
 
     private val hideNotice = Runnable { noticeView?.visibility = View.GONE }
@@ -212,6 +228,25 @@ class CaptureService : AccessibilityService() {
     }
 
     @Volatile private var cardSlot = 0
+
+    /** Print de referência na hora (tela qualquer): esconde o cartão, tira o print, lê e guarda em Ajustes → Dados → Banco de prints. */
+    private fun onPrintTap() {
+        scope.launch {
+            kotlinx.coroutines.delay(450)
+            val bmp = takeShot()
+            if (bmp == null) { withContext(Dispatchers.Main) { Toast.makeText(applicationContext, "Não consegui tirar o print agora.", Toast.LENGTH_LONG).show() }; return@launch }
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val ocr = OcrEngine.read(bmp)
+                    val type = runCatching { ScreenType.valueOf(Diag.currentType) }.getOrDefault(ScreenType.OTHER_OSM)
+                    val r = RefBank.capture(applicationContext, bmp, ocr, type, manual = true)
+                    if (r != null) "📌 Print guardado (${RefBank.label(r.type)}, ${r.read.size} campo(s)). Veja em Ajustes → Dados → Banco de prints." else "Não guardou o print."
+                } catch (e: Exception) { "Falhou: " + (e.message ?: e.javaClass.simpleName) } finally { bmp.recycle() }
+            }
+            UiBus.bump()
+            withContext(Dispatchers.Main) { Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show() }
+        }
+    }
 
     private fun onRulesTap() {
         scope.launch {
@@ -244,7 +279,7 @@ class CaptureService : AccessibilityService() {
             comp?.takeIf { FieldMerge.known(it) }?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 13f, true)) }
             if (checks.isEmpty()) lv.addView(tv("O app não reconheceu regras com número neste texto.", 0xFFC3D3EE.toInt(), 12.5f))
             for (c in checks) {
-                val (mark, col) = when (c.st) { SlotRules.St.OK -> "✅" to 0xFF22C55E.toInt(); SlotRules.St.BAD -> "❌" to 0xFFFF5252.toInt(); SlotRules.St.UNKNOWN -> "❔" to 0xFFC3D3EE.toInt() }
+                val (mark, col) = when (c.st) { SlotRules.St.OK -> "✅" to 0xFF22C55E.toInt(); SlotRules.St.WARN -> "⚠️" to 0xFFF5B942.toInt(); SlotRules.St.BAD -> "❌" to 0xFFFF5252.toInt(); SlotRules.St.UNKNOWN -> "❔" to 0xFFC3D3EE.toInt() }
                 lv.addView(tv("$mark ${c.text}", if (c.st == SlotRules.St.BAD) 0xFFFF5252.toInt() else android.graphics.Color.WHITE, 15f, true))
                 c.detail?.split("\n")?.forEach { d ->
                     val dc = when { d.startsWith("✅") -> 0xFF22C55E.toInt(); d.startsWith("❌") || d.startsWith("👉") -> 0xFFF5B942.toInt(); else -> col }
@@ -263,6 +298,24 @@ class CaptureService : AccessibilityService() {
             val slot = TacticDecision.slotNow() ?: pickedSlot
             val v = TacticDecision.load(Repo(applicationContext), slot)
             withContext(Dispatchers.Main) { cardSlot = v.slot ?: 0; showDecision(v) }
+        }
+    }
+
+    /** ⚡ Gerar tática a qualquer momento (fora das 8 h também). Sem as leituras do rival, o motivo aparece no cartão. */
+    private fun generateFromBubble(slot: Int) {
+        if (GenState.running("tactic", slot) || GenState.running("tactic_ai", slot)) { Toast.makeText(this, "Já estou gerando a tática do S$slot…", Toast.LENGTH_SHORT).show(); return }
+        Toast.makeText(this, "Gerando a tática do S$slot…", Toast.LENGTH_SHORT).show()
+        startGeneration(applicationContext, "tactic", slot)
+        refreshDecision()
+        scope.launch {
+            var waited = 0
+            while (waited < 150_000 && (GenState.running("tactic", slot) || GenState.running("tactic_ai", slot))) { kotlinx.coroutines.delay(1500); waited += 1500 }
+            val j = GenState.get("tactic", slot)
+            withContext(Dispatchers.Main) {
+                if (j != null && j.ok == false) Toast.makeText(this@CaptureService, j.error ?: "Não consegui gerar a tática.", Toast.LENGTH_LONG).show()
+                else if (j != null && j.ok == true) Toast.makeText(this@CaptureService, GenState.lastDone(slot)?.text ?: "✅ Nova tática gerada.", Toast.LENGTH_LONG).show()
+                refreshDecision()
+            }
         }
     }
 
@@ -292,10 +345,16 @@ class CaptureService : AccessibilityService() {
             TacticDecision.State.FALTA -> 0xFF39BDF8.toInt(); TacticDecision.State.SLOT_DESCONHECIDO -> 0xFFEF5350.toInt()
         }
         lv.addView(tv(v.state.label, col, 13f, true))
-        for (l in v.lines) lv.addView(if (l.startsWith("🚫")) tv(l, 0xFFFF5252.toInt(), 13.5f, true) else tv(l, 0xFFC3D3EE.toInt(), 12f))
-        for (c in v.changes) lv.addView(tv("• ${c.label}: ${c.read} → ${c.rec}", android.graphics.Color.WHITE, 13f))
+        v.slot?.let { sl -> GenState.lastDone(sl)?.takeIf { System.currentTimeMillis() - it.at < 6 * 3600_000L && !v.recomputing }?.let { d -> lv.addView(tv(d.text, 0xFF22C55E.toInt(), 13f, true)) } }
+        for (l in TacticDecision.alertLines(v)) lv.addView(tv(l, 0xFFFF5252.toInt(), 13.5f, true))
+        for (c in v.changes) lv.addView(tv("• ${c.label}: ${c.read} → ${c.rec}", android.graphics.Color.WHITE, 13.5f, true))
+        v.reason?.takeIf { v.state == TacticDecision.State.AJUSTE || v.state == TacticDecision.State.MANTENHA }?.let { lv.addView(tv("Motivo: $it", 0xFFC3D3EE.toInt(), 12f)) }
         v.action?.let { lv.addView(tv("➜ $it", 0xFFB9F363.toInt(), 12.5f, true)) }
-        v.tableNote?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 11.5f)) }
+        if (v.state == TacticDecision.State.FALTA && !showFullTable) TacticDecision.detailLines(v).firstOrNull()?.let { lv.addView(tv(it, 0xFFC3D3EE.toInt(), 12f)) }
+        if (showFullTable) {
+            for (l in TacticDecision.detailLines(v)) lv.addView(tv(l, 0xFFC3D3EE.toInt(), 12f))
+            v.tableNote?.let { lv.addView(tv(it, 0xFFF5B942.toInt(), 11.5f)) }
+        }
         if (showFullTable && v.table != null) for (r in v.table) {
             lv.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; setPadding((8 * dp).toInt(), (2 * dp).toInt(), (8 * dp).toInt(), (2 * dp).toInt())
@@ -308,8 +367,10 @@ class CaptureService : AccessibilityService() {
         if (v.slot == null) {
             for (n in 1..4) btns.addView(chip("S$n", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { pickedSlot = n; refreshDecision() } }, lp())
         } else {
-            if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar tática" else "Ver tática completa", 0xFF1C2938.toInt(), dp).apply {
+            if (v.table != null) btns.addView(chip(if (showFullTable) "Ocultar detalhes" else "Ver detalhes", 0xFF1C2938.toInt(), dp).apply {
                 setOnClickListener { showFullTable = !showFullTable; refreshDecision() } }, lp())
+            btns.addView(chip(if (v.recomputing) "⚙ Gerando…" else if (GenState.lastDone(v.slot)?.let { System.currentTimeMillis() - it.at < 6 * 3600_000L } == true) "✅ Gerada · gerar de novo" else "⚡ Gerar tática", 0xFF2563EB.toInt(), dp).apply { setOnClickListener { generateFromBubble(v.slot) } }, lp())
+            btns.addView(chip("🔎 Ver jogos parecidos", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, v.chartFilter) } }, lp())
             btns.addView(chip("📈 Gráficos do slot", 0xFF1C2938.toInt(), dp).apply { setOnClickListener { openAppAt(v.slot, 9, null) } }, lp())
         }
         lv.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(btns) })
@@ -319,6 +380,8 @@ class CaptureService : AccessibilityService() {
 
     private fun removeOverlay() {
         val v = overlayBox ?: return
+        overlayPanel?.let { p -> try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(p) } catch (e: Exception) { } }
+        overlayPanel = null
         hintJob?.cancel()
         hintJob = null
         hintKey = ""
@@ -458,11 +521,14 @@ class CaptureService : AccessibilityService() {
         // lendo/capturando: arco giratório (dá para ver que está trabalhando e quanto tempo ficar na tela); parado: anel cheio; terminou: anel verde + "pulinho"
         r.background = if (spinning) ArcRing(col, 3.5f * dp) else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x00000000); setStroke((3.5f * dp).toInt(), col) }
         statusView?.let { s ->
-            s.visibility = if (capturing || done || partial) View.VISIBLE else View.GONE
+            val carMsg = Diag.carouselMsg?.takeIf { nowMs - Diag.carouselAt < 25_000L && Diag.currentType == "CALENDAR" && ((nowMs / 4000L) % 2L == 0L || !recentRead) }
+            s.visibility = if (capturing || done || partial || carMsg != null) View.VISIBLE else View.GONE
+            val msg = Diag.readMsg?.takeIf { recentRead }
             val (txt, bg) = when {
-                done -> "✓ Capturado" to 0xF2B9F363.toInt()
-                partial -> "⚠ Incompleto" to 0xF2F5B942.toInt()
-                reading -> "● Lendo… fique e role" to 0xF239BDF8.toInt()
+                carMsg != null -> carMsg to (if (Diag.carouselDone) 0xF2B9F363.toInt() else 0xF239BDF8.toInt())
+                done -> (msg ?: "✓ Capturado") to 0xF2B9F363.toInt()
+                partial -> (msg ?: "⚠ Incompleto") to 0xF2F5B942.toInt()
+                reading -> (msg ?: "● Lendo… fique e role") to 0xF239BDF8.toInt()
                 else -> "● Capturando" to 0xF239BDF8.toInt()
             }
             s.text = txt
@@ -482,6 +548,7 @@ class CaptureService : AccessibilityService() {
     }
 
     private var lastDonePop = 0L
+    private var lastCaptureErrLog = 0L
 
     /** Anel com um arco de 270° (o resto apagado): girando vira o indicador de "lendo". */
     private class ArcRing(private val color: Int, private val stroke: Float) : android.graphics.drawable.Drawable() {
@@ -498,10 +565,29 @@ class CaptureService : AccessibilityService() {
     }
 
     /** Recalcula o que fazer quando a tela/slot muda ou chega leitura nova; dica que sumiu = feito. */
+    private var swAt = 0L; private var swValid = 0; private var swOcr = 0; private var swParsed = 0; private var swUnassigned = 0
+    /** Etapas separadas no log (capturou → leu → extraiu → sem slot): a cada 60 s diz em qual etapa a leitura parou (auditoria 544–566). */
+    private fun stageWatch() {
+        val now = System.currentTimeMillis()
+        if (swAt == 0L) { swAt = now; return }
+        if (now - swAt < 60_000L) return
+        val valid = Diag.valid.get(); val ocr = Diag.ocr.get(); val parsed = Diag.parsed.get(); val un = Diag.unassigned.get()
+        val dv = valid - swValid; val dO = ocr - swOcr; val dP = parsed - swParsed; val dU = un - swUnassigned
+        swAt = now; swValid = valid; swOcr = ocr; swParsed = parsed; swUnassigned = un
+        if (dv > 0 || dO > 0) Diag.log("Etapas (60 s): capturou $dv quadro(s) • leu por OCR $dO • extraiu $dP • sem slot $dU" + when {
+            dv > 0 && dO == 0 -> " → PAROU antes do OCR (quadros iguais ou descartados)"
+            dO > 0 && dP == 0 -> " → leu mas não extraiu nada (tela sem leitor ou descartada)"
+            dP > 0 && dU >= dP -> " → extraiu mas nenhum slot foi provado (nada gravado)"
+            else -> ""
+        })
+    }
+
     private fun startHints() {
         if (hintJob != null) return
         hintJob = scope.launch {
             while (isActive) {
+              try {
+                stageWatch()
                 val type = Diag.currentType
                 val slot = Diag.currentSlot
                 val key = "$type|$slot|${Diag.lastUpdateAt}"
@@ -531,6 +617,13 @@ class CaptureService : AccessibilityService() {
                     if (cardView?.visibility == View.VISIBLE && (h.startsWith("Regras") || h.startsWith("Tática")) && slot > 0 && cardSlot > 0 && slot != cardSlot) { cardView?.visibility = View.GONE; cardSlot = 0 }
                     updateRing()
                 }
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (e: Throwable) {
+                // um erro numa dica/cartão não pode parar o laço: era ele que atualiza o anel e a mensagem da bolha
+                Diag.log("Bolha: erro ao atualizar (${e.javaClass.simpleName}: ${e.message?.take(80)}); segue")
+                runCatching { withContext(Dispatchers.Main) { updateRing() } }
+              }
                 delay(1500L)
             }
         }
@@ -559,7 +652,7 @@ class CaptureService : AccessibilityService() {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val dp = resources.displayMetrics.density
         val sw = resources.displayMetrics.widthPixels
-        val bubbleSize = (58 * dp).toInt()
+        val bubbleSize = (46 * dp).toInt()
         val maxW = minOf((340 * dp).toInt(), (sw * 0.78f).toInt())
 
         // bola: só o logo do app (sem círculo de fundo) + contador vermelho
@@ -594,11 +687,13 @@ class CaptureService : AccessibilityService() {
         val tactic = chip("📋 Tática", 0xFF1C2938.toInt(), dp)
         val rules = chip("📜 Regras", 0xFFB45309.toInt(), dp).apply { visibility = View.GONE; setTypeface(typeface, android.graphics.Typeface.BOLD) }
         rulesBtn = rules
+        val printBtn = chip("📌 Print", 0xFF1C2938.toInt(), dp)
+        val doneBtn = chip("✅ Terminei", 0xFF16A34A.toInt(), dp).apply { setTypeface(typeface, android.graphics.Typeface.BOLD) }
         val statusPill = chip("● Capturando", 0xF239BDF8.toInt(), dp).apply { setTextColor(0xFF0B111B.toInt()); setTypeface(typeface, android.graphics.Typeface.BOLD); visibility = View.GONE }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             fun lp() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = (6 * dp).toInt() }
-            addView(toggle, lp()); addView(tactic, lp()); addView(rules, lp()); addView(end, lp())
+            addView(doneBtn, lp()); addView(toggle, lp()); addView(tactic, lp()); addView(printBtn, lp()); addView(rules, lp()); addView(end, lp())
         }
         val scroll = android.widget.ScrollView(this).apply { addView(list) }
         val card = LinearLayout(this).apply {
@@ -618,7 +713,9 @@ class CaptureService : AccessibilityService() {
         // a lista não passa de ~55% da tela (o resto rola)
         scroll.layoutParams = LinearLayout.LayoutParams(maxW, LinearLayout.LayoutParams.WRAP_CONTENT)
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
-            val cap = (resources.displayMetrics.heightPixels * 0.38f).toInt()
+            // a bolha NÃO sobe: o cartão é que encolhe para caber no espaço abaixo dela (a lista do cartão rola)
+            val free = resources.displayMetrics.heightPixels - (overlayLp?.y ?: 0) - bubbleSize - (6 * dp).toInt() - (150 * dp).toInt()
+            val cap = minOf((resources.displayMetrics.heightPixels * 0.38f).toInt(), free).coerceAtLeast((80 * dp).toInt())
             if (scroll.height > cap) scroll.layoutParams = scroll.layoutParams.apply { height = cap }
         }
         val notice = chip("", 0xF2F5B942.toInt(), dp).apply {
@@ -633,7 +730,15 @@ class CaptureService : AccessibilityService() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             alpha = 0.97f
+            // o OSM do usuário roda DEITADO (celular em paisagem): rank, escudo e nome ficam na esquerda, J/V/E/D/Pts/Gols na direita e o carrossel/placar no centro.
+            // A bolha fica no canto SUPERIOR DIREITO (sob os ícones do OSM, onde só há cabeçalho de coluna); cartão/aviso/estado crescem para BAIXO dela.
+            gravity = Gravity.END
             addView(bubble, LinearLayout.LayoutParams(bubbleSize + (6 * dp).toInt(), bubbleSize + (6 * dp).toInt()))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            alpha = 0.97f
+            gravity = Gravity.END
             addView(statusPill, gap())
             addView(card, gap())
             addView(notice, gap())
@@ -641,14 +746,20 @@ class CaptureService : AccessibilityService() {
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,   // toque fora da bolha/cartão vai SEMPRE para o OSM
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.END
             x = 0
-            y = (resources.displayMetrics.heightPixels * 0.30f).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.13f).toInt()   // posição FIXA: canto superior direito, abaixo dos ícones do OSM (52ª; em paisagem a esquerda tem rank/escudo/nome)
         }
         overlayLp = lp
+        val panelLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 0; y = lp.y + bubbleSize + (6 * dp).toInt() }
         fun dragOrTap(v: View, snap: Boolean, onTap: () -> Unit) {
             var downX = 0f
             var downY = 0f
@@ -663,7 +774,7 @@ class CaptureService : AccessibilityService() {
                     MotionEvent.ACTION_MOVE -> {
                         val dx = e.rawX - downX
                         val dy = e.rawY - downY
-                        if (kotlin.math.abs(dx) > 12 * dp || kotlin.math.abs(dy) > 12 * dp) moved = true
+                        // bolha FIXA: não arrasta (arrasto cai como toque)
                         if (moved) {
                             lp.x = (startX + if (lp.gravity and Gravity.END == Gravity.END) -dx.toInt() else dx.toInt()).coerceAtLeast(0)
                             lp.y = (startY + dy.toInt()).coerceAtLeast(0)
@@ -687,6 +798,7 @@ class CaptureService : AccessibilityService() {
             }
         }
         dragOrTap(bubble, snap = true) {
+            runCatching { A11yProbe.run(this, rootInActiveWindow) }   // melhoria 1.2: só registra se o OSM expõe texto pela acessibilidade
             if (card.visibility == View.VISIBLE) {
                 card.visibility = View.GONE
                 box.post { markBounds(box) }
@@ -700,14 +812,20 @@ class CaptureService : AccessibilityService() {
         dragOrTap(toggle, snap = false) { onToggleTap() }
         dragOrTap(tactic, snap = false) { onTacticTap() }
         dragOrTap(rules, snap = false) { onRulesTap() }
+        dragOrTap(doneBtn, snap = false) { Diag.finishReq = System.currentTimeMillis(); card.visibility = View.GONE; box.post { markBounds(box) }; Toast.makeText(applicationContext, "✅ Leitura encerrada: o que foi lido fica guardado.", Toast.LENGTH_SHORT).show() }
+        dragOrTap(printBtn, snap = false) { card.visibility = View.GONE; box.post { markBounds(box) }; onPrintTap() }
         dragOrTap(notice, snap = false) { notice.visibility = View.GONE }
         box.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> markBounds(v) }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> markBounds(box) }
         try {
             wm.addView(box, lp)
+            wm.addView(panel, panelLp)
+            overlayPanel = panel
             // o painel nunca passa da tela: se o conjunto (bola + cartão + aviso) ficar mais baixo que o espaço, sobe até caber (botões sempre visíveis)
+            // posição FIXA: a bolha nunca é empurrada para cima (antes o clamp mudava lp.y e ela "subia" ao abrir a Tática)
+            val fixedY = lp.y
             box.viewTreeObserver.addOnGlobalLayoutListener {
-                val maxY = (resources.displayMetrics.heightPixels - box.height - (56 * dp).toInt()).coerceAtLeast(0)
-                if (lp.y > maxY) { lp.y = maxY; try { wm.updateViewLayout(box, lp) } catch (ex: Exception) { } }
+                if (lp.y != fixedY) { lp.y = fixedY; try { wm.updateViewLayout(box, lp) } catch (ex: Exception) { } }
             }
             overlayBox = box
             overlay = end

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -56,6 +57,10 @@ internal fun PlayedTable(slot: Int, plan: JSONObject) {
         Text("Sugerida × jogada", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         Text(chip, color = col, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
         Text(verdict.text(), fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(bottom = 6.dp))
+        if (verdict.usage != PlayedTactic.SEGUIU) {
+            Button(onClick = { scope.launch { val m = withContext(Dispatchers.IO) { PlayedTactic.confirmSuggested(Repo(ctx), slot) }; android.widget.Toast.makeText(ctx, m, android.widget.Toast.LENGTH_LONG).show() } },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) { Text("✅ Joguei a sugerida inteira") }
+        }
         val sug = PlayedTactic.suggestedFields(plan)
         // tabela compacta: uma linha por campo (Campo | Sugerida | Jogada); toque na linha para confirmar/corrigir à mão
         Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp)) {

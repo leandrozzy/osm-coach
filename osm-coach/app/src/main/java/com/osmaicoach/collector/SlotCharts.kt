@@ -25,16 +25,19 @@ object SlotCharts {
 
     class Filter(
         val archived: Boolean = false, val mode: String? = null, val home: Boolean? = null, val humanOnly: Boolean = false,
-        val bucket: String? = null, val rivalFormation: String? = null, val rivalStyle: String? = null
+        val bucket: String? = null, val rivalFormation: String? = null, val rivalStyle: String? = null,
+        /** nome da competição/edição (só rótulo: os jogos mostrados são sempre os da edição atual do slot) */
+        val comp: String? = null
     ) {
-        fun active(): List<String> = listOfNotNull(if (archived) "edições anteriores" else null, mode, home?.let { if (it) "casa" else "fora" }, if (humanOnly) "humanos" else null, bucket, rivalFormation?.let { "rival $it" }, rivalStyle?.let { "estilo $it" })
+        fun active(): List<String> = listOfNotNull(if (archived) "edições anteriores" else "edição atual" + (comp?.let { " ($it)" } ?: ""), mode, home?.let { if (it) "casa" else "fora" }, if (humanOnly) "humanos" else null, bucket, rivalFormation?.let { "rival $it" }, rivalStyle?.let { "estilo $it" })
         companion object {
             /** Filtro vindo da bolha: só o que foi confirmado no confronto (nada é preenchido no chute). */
             fun fromJson(s: String?): Filter? {
                 val j = s?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
                 fun str(k: String) = if (j.has(k) && !j.isNull(k)) j.optString(k).takeIf { it.isNotBlank() } else null
                 return Filter(mode = str("mode"), home = if (j.has("home") && !j.isNull("home")) j.optBoolean("home") else null,
-                    humanOnly = j.optString("mode") == "Batalha", rivalFormation = str("rivalFormation"), rivalStyle = str("rivalStyle"))
+                    humanOnly = j.optString("mode") == "Batalha" || (j.has("human") && !j.isNull("human") && j.optBoolean("human")), bucket = str("bucket"),
+                    rivalFormation = str("rivalFormation"), rivalStyle = str("rivalStyle"), comp = str("comp"))
             }
         }
     }
@@ -57,12 +60,14 @@ object SlotCharts {
     class RawLog(val kind: String, val json: JSONObject, val archived: Boolean)
 
     /** Monta os jogos: partidas do Calendário/Resultados (edição atual) + tlogs; tlog arquivado só entra em "edições anteriores". */
-    fun build(slotMode: String, matches: List<MatchEntity>, logs: List<RawLog>, slot: Int = 0): List<Game> {
+    fun build(slotMode: String, matches: List<MatchEntity>, logs0: List<RawLog>, slot: Int = 0, eid: String? = null): List<Game> {
+        // log de OUTRA edição (eid gravado diferente da atual) nunca vincula a partida atual: vira "edição anterior"
+        val logs = logs0.map { l -> val le = l.json.optString("eid"); if (!l.archived && eid != null && le.isNotBlank() && le != eid) RawLog(l.kind, l.json, true) else l }
         val out = ArrayList<Game>()
         val usedLogs = HashSet<RawLog>()
         fun sameRival(a: String?, b: String?) = a != null && b != null && Txt.sim(Txt.key(a), Txt.key(b)) >= 0.8
-        fun game(key: String, round: Int?, rival: String?, mode: String, home: Boolean?, res: String?, gf: Int?, ga: Int?, log: JSONObject?, archived: Boolean, matchKey: String? = null): Game {
-            val applied = log != null && PlayedTactic.fullyConfirmed(log)
+        fun game(key: String, round: Int?, rival: String?, mode: String, home: Boolean?, res: String?, gf: Int?, ga: Int?, log: JSONObject?, archived: Boolean, matchKey: String? = null, linkOk: Boolean = true): Game {
+            val applied = log != null && linkOk && PlayedTactic.fullyConfirmed(log)
             val diff = log?.takeIf { it.has("myStrength") && !it.isNull("myStrength") && it.has("rivalStrength") && !it.isNull("rivalStrength") }?.let { it.optInt("myStrength") - it.optInt("rivalStrength") }
             return Game(key, round, rival, mode, home ?: log?.takeIf { it.has("home") && !it.isNull("home") }?.optBoolean("home"), log?.takeIf { it.has("human") && !it.isNull("human") }?.optBoolean("human"), res, gf, ga,
                 intOrNull(log, "myShots"), intOrNull(log, "oppShots"),
@@ -74,18 +79,32 @@ object SlotCharts {
         for (m in matches) {
             val cup = Fixtures.isCup(m)
             val mode = if (cup) "Copa" else if (slotMode == "Batalha") "Batalha" else "Liga"
-            val log = logs.firstOrNull { !it.archived && it !in usedLogs && it.json.optInt("round", -1) == (m.round ?: -2) && sameRival(it.json.optString("rival"), m.opponent) &&
-                (it.json.optBoolean("battle", false) == (mode == "Batalha")) }
+            // vínculo estrito (slot da lista + tipo + rodada + rival): log antigo ambíguo (Liga e Copa na mesma rodada/rival) NÃO vincula
+            val log = logs.firstOrNull { !it.archived && it !in usedLogs && MatchIdentity.link(it.json, m, matches, slotMode) == MatchIdentity.Link.CONFIRMED }
             log?.let { usedLogs.add(it) }
             out.add(game("m|${m.mkey}", m.round, m.opponent, mode, m.home, m.result?.takeIf { it in listOf("V", "E", "D") }, m.scoreMine, m.scoreOpp, log?.json, false, m.mkey))
         }
         // tlog sem partida no Calendário (atual) e tlogs arquivados
+        val seenLeft = HashSet<String>()
         for (l in logs) {
             if (l in usedLogs) continue
             val j = l.json
+            if (!l.archived) {
+                // UM jogo = UMA linha: log sobrando da mesma partida (rodada+rival) que já tem placar no Calendário, ou repetido, fica só consultável (sem 2ª vitória)
+                val mt = j.optString("mtype")
+                val cands = MatchIdentity.candidates(j, matches).filter { mt.isBlank() || MatchIdentity.typeOfMatch(it, slotMode) == mt }
+                val k = j.optString("mtype") + "|" + j.optInt("round", -1) + "|" + Txt.key(j.optString("rival"))
+                val dup = cands.any { it.result != null || it.scoreMine != null } || (j.optInt("round", -1) > 0 && !seenLeft.add(k))
+                if (dup) {
+                    // fica CONSULTÁVEL (linha própria), mas sem resultado nem tática comparável: não duplica o placar da partida nem entra em "aplicada"
+                    out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, j.optString("mtype").ifBlank { "Sem marca" }, null, null, null, null, null, false, linkOk = false))
+                    continue
+                }
+            }
             val res = j.optString("result").takeIf { it in listOf("V", "E", "D") }
-            val mode = if (j.has("battle") && !j.isNull("battle")) (if (j.optBoolean("battle")) "Batalha" else "Liga") else "Sem marca"
-            out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, mode, null, res, null, null, j, l.archived))
+            val mode = j.optString("mtype").takeIf { it.isNotBlank() } ?: if (j.has("battle") && !j.isNull("battle")) (if (j.optBoolean("battle")) "Batalha" else "Liga") else "Sem marca"
+            val amb = !l.archived && j.optString("mtype").isBlank() && matches.any { MatchIdentity.link(j, it, matches, slotMode) == MatchIdentity.Link.AMBIGUOUS }
+            out.add(game("t|${l.kind}", j.optInt("round", -1).takeIf { it > 0 }, j.optString("rival").takeIf { it != NI && it.isNotBlank() }, mode, null, res, null, null, j, l.archived, linkOk = !amb))
         }
         return out
     }
@@ -131,7 +150,7 @@ object SlotCharts {
         val f = repo.fieldMap(slot)
         val logs = repo.dao.tacticLogs(slot).mapNotNull { p -> runCatching { RawLog(p.kind, JSONObject(p.json), p.kind.startsWith("tlog_X")) }.getOrNull() }
         val slotMode = if (f[K.COMP_TYPE]?.value == "Batalha") "Batalha" else "Liga"
-        return Pair(slotMode, build(slotMode, repo.dao.matchesOf(slot), logs, slot))
+        return Pair(slotMode, build(slotMode, repo.dao.matchesOf(slot), logs, slot, SeasonGate.peekEdition(repo, slot)))
     }
 }
 
@@ -180,6 +199,16 @@ object SlotBi {
         val p = g.filter { it.result != null && it.tactic != null }
         return Pair(rows(p.filter { it.applied }.groupBy { it.tactic!! }, true), rows(p.filter { !it.applied }.groupBy { it.tactic!! }, false))
     }
+    /** Desempenho de cada tática (formação • estilo) separado por rival HUMANO × CPU; `conf` = jogos com a tática jogada confirmada. Rival não identificado fica fora. */
+    class OppRow(val tactic: String, val human: Boolean, val n: Int, val w: Int, val e: Int, val d: Int, val conf: Int) {
+        val ppg get() = if (n == 0) 0.0 else (3.0 * w + e) / n
+    }
+    fun tacticsByOpponent(g: List<SlotCharts.Game>): List<OppRow> {
+        val p = g.filter { it.result != null && it.tactic != null && it.human != null }
+        return p.groupBy { Pair(it.tactic!!, it.human == true) }.map { (k, l) ->
+            OppRow(k.first, k.second, l.size, l.count { it.result == "V" }, l.count { it.result == "E" }, l.count { it.result == "D" }, l.count { it.applied })
+        }.sortedWith(compareByDescending<OppRow> { it.human }.thenByDescending { it.n })
+    }
     fun homeAway(g: List<SlotCharts.Game>): List<Row> {
         val p = g.filter { it.result != null && it.home != null }
         return rows(p.groupBy { if (it.home == true) "Em casa" else "Fora" }, true)
@@ -216,6 +245,43 @@ object SlotBi {
         if (unconf > 0 && conf.isNotEmpty()) out.add(Insight("info", "$unconf jogo(s) sem tática jogada confirmada ficam fora do ranking de táticas confirmadas (continuam no placar)."))
         return out
     }
+
+    /** Distribuição V/E/D (só jogos com resultado lido). */
+    fun distribution(g: List<SlotCharts.Game>): Triple<Int, Int, Int> { val k = kpi(g); return Triple(k.w, k.e, k.d) }
+
+    /** Gols por rodada e saldo acumulado: SÓ jogos com placar lido (sem placar = fora, nunca zero). */
+    class GoalsRound(val round: Int, val gf: Int, val ga: Int)
+    fun goalsByRound(g: List<SlotCharts.Game>): List<GoalsRound> =
+        g.filter { it.result != null && it.round != null && it.gf != null && it.ga != null }.sortedBy { it.round }.map { GoalsRound(it.round!!, it.gf!!, it.ga!!) }
+    fun cumulativeGoalDiff(l: List<GoalsRound>): List<Int> { var a = 0; return l.map { a += it.gf - it.ga; a } }
+
+    /** Jogos marcando / sem sofrer gol, sobre os jogos COM placar lido. */
+    class GoalRates(val n: Int, val scored: Int, val cleanSheets: Int, val avgFor: Double, val avgAgainst: Double)
+    fun goalRates(g: List<SlotCharts.Game>): GoalRates? {
+        val p = g.filter { it.result != null && it.gf != null && it.ga != null }
+        if (p.isEmpty()) return null
+        return GoalRates(p.size, p.count { it.gf!! > 0 }, p.count { it.ga!! == 0 }, p.sumOf { it.gf!! }.toDouble() / p.size, p.sumOf { it.ga!! }.toDouble() / p.size)
+    }
+
+    /** Média de remates a favor/contra e gols por remate, SÓ nos jogos com os dois lados lidos. */
+    class ShotAvg(val n: Int, val forAvg: Double, val againstAvg: Double, val goalsPerShot: Double?)
+    fun shotAverages(g: List<SlotCharts.Game>): ShotAvg? {
+        val p = g.filter { it.result != null && it.shotsFor != null && it.shotsAgainst != null }
+        if (p.isEmpty()) return null
+        val sf = p.sumOf { it.shotsFor!! }
+        val gl = p.filter { it.gf != null }
+        val gps = if (gl.isNotEmpty() && gl.sumOf { it.shotsFor!! } > 0) gl.sumOf { it.gf!! }.toDouble() / gl.sumOf { it.shotsFor!! } else null
+        return ShotAvg(p.size, sf.toDouble() / p.size, p.sumOf { it.shotsAgainst!! }.toDouble() / p.size, gps)
+    }
+
+    /** Pts/jogo por força relativa do rival (favorito/parelho/azarão) e por formação do rival lida; jogos sem leitura ficam de fora. */
+    fun byStrength(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && it.bucket.isNotBlank() }.groupBy { it.bucket }, true)
+    fun byRivalFormation(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && !it.rivalFormation.isNullOrBlank() }.groupBy { it.rivalFormation!! }, true)
+    /** Pts/jogo por formação MINHA (jogada confirmada × só sugerida não se misturam: aqui só confirmada). */
+    fun byMyFormation(g: List<SlotCharts.Game>): List<Row> =
+        rows(g.filter { it.result != null && it.applied && it.tactic != null }.groupBy { it.tactic!!.substringBefore(" • ") }, true)
 
     fun mainMode(g: List<SlotCharts.Game>): String? = g.filter { it.result != null }.groupBy { it.mode }.maxByOrNull { it.value.size }?.key
 }

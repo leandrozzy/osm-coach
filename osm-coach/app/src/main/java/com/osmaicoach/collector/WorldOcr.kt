@@ -14,15 +14,17 @@ object WorldOcr {
 
     /** Fila própria (1 thread, prioridade baixa, no máx. 40 pendentes — descarta as mais antigas): o OCR/captura NUNCA espera o banco da Base. */
     private val exec = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(40), { r -> Thread(r, "world-ocr").apply { priority = Thread.MIN_PRIORITY; isDaemon = true } }, java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
-    fun submit(ctx: Context, slot: Int, ex: Extraction, now: Long) { val app = ctx.applicationContext; exec.execute { runCatching { fromExtraction(app, slot, ex, now) } } }
+    fun submit(ctx: Context, slot: Int, ex: Extraction, now: Long, canon: ((String, String) -> String?)? = null) { val app = ctx.applicationContext; exec.execute { runCatching { fromExtraction(app, slot, ex, now, canon) } } }
 
     /** Roda na fila de [submit]: barato, sem rede, falha isolada. */
-    fun fromExtraction(ctx: Context, slot: Int, ex: Extraction, now: Long) {
+    /** [canon] (nome, papel) → nome canônico do cadastro de clubes do slot; null = lixo/clube que não é da liga (não vira observação). */
+    fun fromExtraction(ctx: Context, slot: Int, ex: Extraction, now: Long, canon: ((String, String) -> String?)? = null) {
         val db: WorldSql = AndroidSql(WorldDb.get(ctx).w)
         val capture = "${ex.type}:${now / 3_600_000L}"           // mesma tela na mesma hora = a MESMA evidência
         val league = ex.fields[K.COMPETITION]?.value
         fun obs(kind: String, raw: String?, ctxJson: JSONObject) {
-            val r = raw?.trim()?.takeIf { it.length >= 2 } ?: return
+            var r = raw?.trim()?.takeIf { it.length >= 2 } ?: return
+            if (kind == KIND_CLUB && canon != null) r = canon(r, ctxJson.optString("role"))?.trim()?.takeIf { it.length >= 2 } ?: return
             val norm = WorldNorm.fold(r).takeIf { it.isNotEmpty() } ?: return
             if (WorldCatalog.isIgnored(db, kind, norm)) return
             db.exec("INSERT OR IGNORE INTO football_ocr_observations(slot,screen,kind,raw,norm,context,capture_key,at,league) VALUES(?,?,?,?,?,?,?,?,?)", arrayOf(slot, ex.type.name, kind, r, norm, ctxJson.put("league", league).toString(), capture, now, league))

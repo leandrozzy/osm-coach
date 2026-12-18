@@ -126,7 +126,7 @@ class TrainingRefereeTest {
         assertEquals("Agressivo", Osm.clampTackle("Agressivo", "Brando"))
         // a regra dos 5 árbitros
         assertEquals("Extremo", Referee.tackle("Muito brando"))
-        assertEquals("Agressivo", Referee.tackle("Brando"))
+        assertEquals("Extremo", Referee.tackle("Brando"))
         assertEquals("Normal", Referee.tackle("Normal"))
         assertEquals("Cuidadoso", Referee.tackle("Rigoroso"))
         assertEquals("Cuidadoso", Referee.tackle("Muito rigoroso"))

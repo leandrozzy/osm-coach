@@ -692,27 +692,7 @@ internal fun SettingsTab() {
         val exportScope = rememberCoroutineScope()
         var exportMsg by remember { mutableStateOf("") }
         var metaMsg by remember { mutableStateOf("") }
-        KnowledgeFold(exportScope)
-        Fold("🌐", "Táticas da comunidade (avançado)", startOpen = false) {
-            val metaTick = rememberTick(5000L)
-            val mv = rememberLoaded<MetaRefresh.View?>(null, metaTick, metaMsg) { MetaRefresh.view(Repo(ctx)) }
-            CommunityView(mv)
-            OutlinedButton(
-                onClick = {
-                    metaMsg = ""
-                    exportScope.launch { metaMsg = withContext(Dispatchers.IO) { MetaRefresh.refresh(ctx) } }
-                },
-                enabled = !MetaRefresh.running,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) { Text(if (MetaRefresh.running) "🔎 Pesquisando…" else "🌐 Atualizar agora pela internet") }
-            if (metaMsg.isNotBlank()) Text(metaMsg, fontSize = 13.sp, color = C.WARN)
-            Hint(
-                "A IA pesquisa (fórum do OSM, osmnextlevel, osmcoach, YouTube…) qual tática a comunidade usa em cada situação: quando você é mais fraco, " +
-                    "parelho ou mais forte que o rival. O app usa isso como PONTO DE PARTIDA da tática; depois os resultados dos seus 4 slots ajustam por cima. " +
-                    "Regras com mais de 30 dias deixam de valer. Atualiza sozinho uma vez por dia.",
-                "como o app usa"
-            )
-        }
+        TipsWeeklyFold(exportScope)
         SectionLabel("Dados", "Capturas guardadas, leitura com IA e diagnóstico")
         Fold("📼", "Capturas e leitura com IA") { SessionsBody() }
         Fold("📜", "Log ao vivo (o que o app leu, avisou e pediu)", startOpen = false) {
@@ -776,6 +756,11 @@ internal fun SettingsTab() {
                 }
             }
         }
+        Fold("📌", "Banco de prints e leitura", startOpen = false) {
+            RefBankBlock()
+            A11yCard()
+            AiJudgeBlock()
+        }
         Fold("📦", "Exportar diagnóstico") {
             Hint(
                 "Gera um arquivo com TUDO o que o app tem (campos, elenco, calendário, análises do fim do jogo, táticas, telas lidas, " +
@@ -828,6 +813,58 @@ internal fun SettingsTab() {
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("📥 Exportar diagnóstico completo") }
             if (exportMsg.isNotBlank()) Text(exportMsg, fontSize = 13.sp, color = if (exported?.zipUri != null) C.OK else C.WARN)
+            // bloco SEPARADO: diagnóstico do motor de táticas, com pasta própria
+            Title("Diagnóstico do motor de táticas")
+            Hint("Texto com todos os jogos lidos (táticas que funcionaram ou não, estilos, formações, lições da IA). Salvo em pasta própria, separada do diagnóstico completo.", "o que vai no texto")
+            var engineText by remember { mutableStateOf("") }
+            var engineMsg by remember { mutableStateOf("") }
+            var engineFolder by remember { mutableStateOf(EngineReport.folderLabel(ctx)) }
+            val pickEngineFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri != null) {
+                    engineMsg = try { EngineReport.setFolder(ctx, uri); "Pasta do motor escolhida." } catch (e: Exception) { "Essa pasta não deixou gravar: escolha outra." }
+                    engineFolder = EngineReport.folderLabel(ctx)
+                }
+            }
+            KV("📁 Salvar em", engineFolder)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { pickEngineFolder.launch(EngineReport.folder(ctx)) }, modifier = Modifier.weight(1f)) { Text("📁 Escolher pasta", fontSize = 13.sp) }
+                if (EngineReport.folder(ctx) != null) OutlinedButton(onClick = { EngineReport.setFolder(ctx, null); engineFolder = EngineReport.folderLabel(ctx) }, modifier = Modifier.weight(1f)) { Text("Voltar ao padrão", fontSize = 13.sp) }
+            }
+            OutlinedButton(
+                onClick = {
+                    engineMsg = "Gerando…"
+                    exportScope.launch {
+                        val t = withContext(Dispatchers.IO) { runCatching { EngineReport.load(ctx) }.getOrElse { "Não consegui gerar: " + (it.message ?: it.javaClass.simpleName) } }
+                        engineText = t
+                        val saved = withContext(Dispatchers.IO) { EngineReport.save(ctx, t) }
+                        engineMsg = if (saved != null) "Salvo em ${saved.second}" else "Não consegui salvar no celular; use Enviar."
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) { Text("🧠 Gerar e salvar diagnóstico do motor") }
+            if (engineMsg.isNotBlank()) Text(engineMsg, fontSize = 13.sp, color = if (engineMsg.startsWith("Salvo")) C.OK else C.WARN)
+            if (engineText.isNotBlank()) {
+                Text(engineText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                OutlinedButton(onClick = { EngineReport.share(ctx, engineText) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("📤 Enviar este diagnóstico") }
+            }
+            // envio automático dos 2 diagnósticos para um repositório PRIVADO do GitHub (sobrescreve sempre os mesmos 2 arquivos)
+            Title("Enviar diagnósticos ao GitHub")
+            Hint("Manda sozinho (a cada ~3 h, com internet) o diagnóstico completo (diagnostico.json), o do motor (diagnostico-motor.txt) e o .zip com tudo (diagnostico.zip, com as telas mais recentes até ~20 MB) para um repositório PRIVADO seu, sempre sobrescrevendo os 3 arquivos (o histórico do git guarda as versões antigas). Crie um repositório PRIVADO e um token com permissão só de Contents (leitura e escrita) nele. NÃO use repositório público: o diagnóstico tem seus dados.", "como configurar")
+            var gOn by remember { mutableStateOf(Settings.get(ctx, DiagGit.ON, "0") == "1") }
+            var gRepo by remember { mutableStateOf(Settings.get(ctx, DiagGit.REPO, "")) }
+            var gTok by remember { mutableStateOf(Settings.get(ctx, DiagGit.TOKEN, "")) }
+            var gMsg by remember { mutableStateOf(Settings.get(ctx, DiagGit.STATUS, "")) }
+            OutlinedTextField(gRepo, { gRepo = it }, label = { Text("Repositório privado (dono/nome)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            OutlinedTextField(gTok, { gTok = it }, label = { Text("Token do GitHub") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            SwitchRow("Enviar automaticamente", gOn) { gOn = it; Settings.put(ctx, DiagGit.REPO, gRepo); Settings.put(ctx, DiagGit.TOKEN, gTok); Settings.put(ctx, DiagGit.ON, if (it) "1" else "0"); DiagGit.schedule(ctx) }
+            OutlinedButton(
+                onClick = {
+                    Settings.put(ctx, DiagGit.REPO, gRepo); Settings.put(ctx, DiagGit.TOKEN, gTok); gMsg = "Enviando…"
+                    exportScope.launch { gMsg = withContext(Dispatchers.IO) { runCatching { DiagGit.run(ctx, force = true) }.getOrElse { "Não enviou: " + (it.message ?: it.javaClass.simpleName) } }; DiagGit.schedule(ctx) }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) { Text("⬆ Enviar agora") }
+            if (gMsg.isNotBlank()) Text(gMsg, fontSize = 13.sp, color = if (gMsg.startsWith("Enviado") || gMsg.startsWith("Nada mudou")) C.OK else C.WARN)
             // desfazer perda de dados: volta elenco, calendário, campos e planos de um diagnóstico salvo
             var restoreRoot by remember { mutableStateOf<JSONObject?>(null) }
             var restoreMsg by remember { mutableStateOf("") }
@@ -849,12 +886,14 @@ internal fun SettingsTab() {
                 val infos = remember(root) { DiagRestore.slotsIn(root) }
                 val chosen = remember(root) { mutableStateMapOf<Int, Boolean>().apply { for (i in infos) put(i.slot, i.players > 0 || i.matches > 0) } }
                 val fmtD = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+                var prev by remember(root) { mutableStateOf<List<DiagRestore.Preview>>(emptyList()) }
+                LaunchedEffect(root) { prev = withContext(Dispatchers.IO) { runCatching { DiagRestore.preview(ctx, root, setOf(1, 2, 3, 4)) }.getOrDefault(emptyList()) } }
                 AlertDialog(
                     onDismissRequest = { restoreRoot = null },
                     title = { Text("Restaurar do diagnóstico de ${fmtD.format(Date(root.optLong("at")))}") },
                     text = {
                         Column {
-                            Text("Escolha os slots. O que foi lido depois desse diagnóstico continua valendo.", fontSize = 13.sp, color = C.MUTED)
+                            Text("Escolha os slots. O que foi lido depois desse diagnóstico continua valendo e nada é apagado; se der erro, nada muda.", fontSize = 13.sp, color = C.MUTED)
                             for (i in infos) {
                                 Row(
                                     Modifier.fillMaxWidth().clickable { chosen[i.slot] = !(chosen[i.slot] ?: false) }.padding(vertical = 4.dp),
@@ -862,7 +901,10 @@ internal fun SettingsTab() {
                                 ) {
                                     Switch(checked = chosen[i.slot] ?: false, onCheckedChange = { chosen[i.slot] = it })
                                     Spacer(Modifier.width(8.dp))
-                                    Text("S${i.slot} ${i.team} • ${i.players} jogadores • ${i.matches} jogos", fontSize = 14.sp)
+                                    Column {
+                                        Text("S${i.slot} ${i.team} • ${i.players} jogadores • ${i.matches} jogos", fontSize = 14.sp)
+                                        prev.firstOrNull { it.slot == i.slot }?.let { p -> if (p.historyOnly) Text("Prévia: edição diferente ou desconhecida — nada é ativado; o diagnóstico fica guardado só como histórico; nada é apagado.", fontSize = 11.5.sp, color = C.MUTED) else Text("Prévia: grava ${p.fields} campos e ${p.plans} planos que faltam; mantém ${p.keptNewer} dados mais novos${if (p.legacy > 0) "; guarda ${p.legacy} relatório(s) de outra edição só como histórico" else ""}; nada é apagado.", fontSize = 11.5.sp, color = C.MUTED) }
+                                    }
                                 }
                             }
                         }
@@ -1057,10 +1099,24 @@ internal fun GptGuideFold() {
 internal fun BattleLabPanel() {
     val ctx = LocalContext.current
     var bTeam by remember { mutableStateOf(Settings.get(ctx, Battle.SETTING, Battle.DEFAULT_TEAM)) }
+    var crestMsg by remember { mutableStateOf<String?>(null) }
     Fold("⚔", "Minha equipe de batalha", bTeam.ifBlank { Battle.DEFAULT_TEAM }) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            BattleCrest(bTeam, 56)
+            Text("  " + Battle.myNames(bTeam).first().let { if (Txt.key(it) == "uzmitaofc") "UZMITÃO FC • uzMitaofc" else it }, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+        }
         Text("O nome com que você aparece nas batalhas. O app usa para achar o seu lado (esquerda ou direita) na tela de resultados da batalha. Vale para as próximas leituras; o histórico de batalhas já lidas não muda. Uma batalha nova com outras equipes é reconhecida sozinha.", fontSize = 13.sp, color = C.MUTED)
         OutlinedTextField(bTeam, { bTeam = it; Settings.put(ctx, Battle.SETTING, it.trim()) }, label = { Text("Minha equipe de batalha") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        Text("Padrão: ${Battle.DEFAULT_TEAM}", fontSize = 12.sp, color = C.MUTED)
+        val pickCrest = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) crestMsg = if (BattleCrops.setMine(ctx, uri)) "✅ Escudo trocado." else "Não consegui abrir essa imagem."
+        }
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { pickCrest.launch(arrayOf("image/*")) }) { Text("🖼 Trocar escudo") }
+            OutlinedButton(onClick = { BattleCrops.resetMine(ctx); crestMsg = "Voltou ao escudo padrão." }) { Text("Padrão") }
+        }
+        crestMsg?.let { Text(it, fontSize = 12.sp, color = C.MUTED) }
+        Text("Mudou de equipe? Troque o nome acima e o escudo aqui. O escudo do adversário é recortado sozinho da tela da batalha.", fontSize = 12.sp, color = C.MUTED, modifier = Modifier.padding(top = 4.dp))
+        Text("Pode digitar mais de um nome, separados por vírgula. O app já reconhece sozinho: ${Battle.DEFAULT_NAMES.joinToString(", ")}.", fontSize = 12.sp, color = C.MUTED)
     }
     var labOn by remember { mutableStateOf(Settings.get(ctx, "lab_on", "0") == "1") }
     Fold("🧪", "Modo de teste do motor novo", if (labOn) "ligado" else "desligado") {

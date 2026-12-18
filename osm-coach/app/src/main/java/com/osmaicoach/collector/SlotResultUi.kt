@@ -150,8 +150,9 @@ internal fun playedRows(d: SlotData): List<PlayedRow> {
     }
     val reports = HashMap<Int, JSONObject>()
     for (p in d.reports) {
-        val r = p.kind.removePrefix("mr_R").toIntOrNull() ?: continue
-        try { reports[r] = JSONObject(p.json) } catch (e: Exception) { }
+        val r = ReportKey.round(p.kind) ?: continue
+        if (ReportKey.isCupKind(p.kind)) continue   // Resultados da liga: relatório de Copa tem chave própria e não entra aqui
+        try { val j = JSONObject(p.json); if (j.optString("mtype") != MatchIdentity.COPA) reports[r] = j } catch (e: Exception) { }
     }
     val league = d.matches.filter { it.mkey.startsWith("L") && it.round != null }.associateBy { it.round!! }
     val pendingOk: (MatchEntity) -> Boolean = { it.result != null || it.scoreMine != null }
@@ -360,6 +361,7 @@ internal fun SlotResult(slot: Int, d: SlotData, goCharts: () -> Unit = {}, goTac
             if (m != null) Text(m, color = C.OK, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
         }
     }
+    ResultArts(slot, cur.round, cur.result != null)
 }
 
 /** Fim da competição (posição, pontos, campeão, valor) e o que a direção disse — entra no aprendizado e na IA. */
@@ -466,7 +468,7 @@ internal fun SlotLearning(slot: Int, d: SlotData) {
     val games = Coach.games(
         d.logs.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() },
         d.reports.mapNotNull { p ->
-            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) p.kind.removePrefix("mr_R").toIntOrNull()?.let { j.put("round", it) } } }.getOrNull()
+            runCatching { JSONObject(p.json).also { j -> if (!j.has("round")) ReportKey.round(p.kind)?.let { j.put("round", it) } } }.getOrNull()
         }
     )
     val ended = Fixtures.seasonEnded(d.fields, d.matches, System.currentTimeMillis())
@@ -521,7 +523,7 @@ internal fun SlotLearning(slot: Int, d: SlotData) {
         Title("Jogo a jogo")
         for (g in games.take(8)) GameCard(g, Coach.review(g))
         // conferência do que foi LIDO da tela de Resultado do último jogo (para achar gol/evento que o OCR perdeu)
-        val lastRep = d.reports.mapNotNull { p -> p.kind.removePrefix("mr_R").toIntOrNull()?.let { r -> r to p } }.maxByOrNull { it.first }
+        val lastRep = d.reports.mapNotNull { p -> ReportKey.round(p.kind)?.let { r -> r to p } }.maxByOrNull { it.first }
         if (lastRep != null) {
             val rj = runCatching { JSONObject(lastRep.second.json) }.getOrNull()
             val evs = rj?.optJSONArray("events")
@@ -588,3 +590,28 @@ internal fun SlotLearning(slot: Int, d: SlotData) {
     }
 }
 
+
+
+/** Artes DESTE jogo (depois do placar e das estatísticas): imagem, jornal e vídeo usam a mesma partida (candidato "post|slot|rodada"). Só com resultado lido. */
+@Composable
+private fun ResultArts(slot: Int, round: Int, hasResult: Boolean) {
+    if (!hasResult) return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var msg by remember(slot, round) { mutableStateOf<String?>(null) }
+    val cand = rememberLoaded<Arts.Cand?>(null, UiBus.version, "resArt$slot$round") {
+        runCatching { Arts.candidates(Repo(ctx), slot, true).firstOrNull { it.id == "post|$slot|$round" } }.getOrNull()
+    }
+    Panel {
+        PanelTitle("Artes deste jogo (J$round)")
+        if (cand == null) { Text("Sem arte disponível: faltam dados lidos do jogo.", color = C.MUTED, fontSize = 12.5.sp); return@Panel }
+        Text(cand.title, fontSize = 12.5.sp, color = C.MUTED)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { scope.launch { val t = withContext(Dispatchers.IO) { runCatching { ArtsGpt.prompt(ctx, Repo(ctx), cand) }.getOrNull() }
+                msg = if (t == null) "Faltam dados lidos para montar o prompt desta arte." else ArtsGpt.sendToApp(ctx, t, cand) } }, modifier = Modifier.weight(1f)) { Text("🖼 Imagem", fontSize = 12.5.sp, maxLines = 1) }
+            OutlinedButton(onClick = { scope.launch { val b = withContext(Dispatchers.IO) { runCatching { ArtsVideo.build(ctx, Repo(ctx), cand) }.getOrNull() }
+                msg = if (b == null) "Faltam dados lidos para montar o vídeo desta arte." else ArtsVideo.sendToFlow(ctx, b.prompt) } }, modifier = Modifier.weight(1f)) { Text("🎬 Flow", fontSize = 12.5.sp, maxLines = 1) }
+        }
+        msg?.let { Text(it, color = C.GOLD, fontSize = 12.5.sp, modifier = Modifier.padding(top = 6.dp)) }
+    }
+}

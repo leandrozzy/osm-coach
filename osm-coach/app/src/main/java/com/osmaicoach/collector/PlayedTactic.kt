@@ -20,8 +20,10 @@ object PlayedTactic {
 
     /** Campos comparados, na ordem da tabela da aba Tática (sem "lados" nem "bolas paradas"). */
     val FIELDS = listOf("formation", "playStyle", "pressure", "mentality", "tempo", "marking", "offside", "tackle", "advAttack", "advMid", "advDef")
+    /** Campos que a sugestão precisa TER (e o jogo confirmar) para valer "seguiu": formação, estilo de jogo e os 3 controles (auditoria 544–566: só a formação não basta). */
+    val CORE = listOf("formation", "playStyle", "pressure", "mentality", "tempo")
     val LABEL = mapOf(
-        "formation" to "Formação", "playStyle" to "Estilo de jogo", "pressure" to "Pressão", "mentality" to "Mentalidade", "tempo" to "Temporização",
+        "formation" to "Formação", "playStyle" to "Estilo de jogo", "pressure" to "Pressão", "mentality" to "Estilo", "tempo" to "Temporização",
         "marking" to "Marcação", "offside" to "Impedimento", "tackle" to "Desarme", "advAttack" to "Avançados", "advMid" to "Médios", "advDef" to "Defesas"
     )
     val SLIDERS = setOf("pressure", "mentality", "tempo")
@@ -63,8 +65,26 @@ object PlayedTactic {
 
     // ------------------------------------------------------------------ identidade da partida
     /** slot | competição | total de rodadas | rodada | rival. Competição nova (ou outro slot) = partida diferente, mesmo com a mesma rodada. */
-    fun matchId(slot: Int, comp: String?, total: String?, round: Int?, rival: String?): String =
-        listOf(slot.toString(), Txt.key(comp ?: "").take(40), total?.filter { it.isDigit() }.orEmpty(), (round ?: -1).toString(), Txt.key(rival ?: "").take(40)).joinToString("|")
+    fun matchId(slot: Int, comp: String?, total: String?, round: Int?, rival: String?): String {
+        // o sufixo do tipo (#copa/#batalha) NUNCA entra no corte de 40 letras: nome longo de competição não pode colidir Copa com Liga
+        val raw = comp ?: ""
+        val tag = TAGS.firstOrNull { raw.endsWith(it) } ?: ""
+        val name = raw.removeSuffix(tag)
+        return listOf(slot.toString(), Txt.key(name).take(40) + Txt.key(tag), total?.filter { it.isDigit() }.orEmpty(), (round ?: -1).toString(), Txt.key(rival ?: "").take(40)).joinToString("|")
+    }
+    private val TAGS = listOf("#copa", "#batalha")
+
+    /** O registro pertence à edição ATUAL? Com `eid` gravado vale a igualdade; legado (sem `eid`) só se foi escrito depois do início da edição. */
+    fun fits(rec: JSONObject?, eid: String?, since: Long): Boolean {
+        if (rec == null) return true
+        val re = rec.optString("eid")
+        if (re.isNotBlank()) return eid == null || re == eid
+        return since <= 0L || rec.optLong("at", 0L) >= since
+    }
+    private suspend fun edInfo(repo: Repo, slot: Int): Pair<String?, Long> {
+        val j = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        return (j?.optString("id")?.takeIf { it.isNotBlank() }) to (j?.optLong("since", 0L) ?: 0L)
+    }
 
     /** Sufixo do tipo de competição: Copa e Batalha nunca se misturam com a Liga contra o mesmo clube/rodada (Liga mantém o id antigo). */
     fun typeTag(f: Map<String, StoredField>): String = when (f[K.COMP_TYPE]?.value) { "Copa" -> "#copa"; "Batalha" -> "#batalha"; else -> "" }
@@ -97,9 +117,13 @@ object PlayedTactic {
         val f = repo.fieldMap(slot)
         val id = matchId(slot, f)
         val k = kind(id)
-        val old = repo.dao.plan(slot, k)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val (eid, since) = edInfo(repo, slot)
+        // mesmo time/competição/rodada/rival em OUTRA edição: registro novo (nunca mescla leitura de outra edição)
+        val old = repo.dao.plan(slot, k)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
         val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
-        repo.dao.putPlan(PlanEntity(slot, k, merge(old, id, round, f[K.RIVAL_TEAM]?.value, seen, src, now).toString(), now))
+        val merged = merge(old, id, round, f[K.RIVAL_TEAM]?.value, seen, src, now)
+        eid?.let { merged.put("eid", it) }
+        repo.dao.putPlan(PlanEntity(slot, k, merged.toString(), now))
         UiBus.bump()
     }
 
@@ -107,12 +131,13 @@ object PlayedTactic {
         val f = repo.fieldMap(slot)
         val id = matchId(slot, f)
         val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull()
-        val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val (eid, since) = edInfo(repo, slot)
+        val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
         return carryFrom(rec, id, round, otherRecords(repo, slot))
     }
 
     private suspend fun otherRecords(repo: Repo, slot: Int): List<JSONObject> =
-        repo.dao.plansOf(slot).filter { it.kind.startsWith("played_") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }
+        run { val (eid, since) = edInfo(repo, slot); repo.dao.plansOf(slot).filter { it.kind.startsWith("played_") }.mapNotNull { runCatching { JSONObject(it.json) }.getOrNull() }.filter { fits(it, eid, since) } }
 
     /**
      * REGRA (25/11, pedido do usuário): a tática fica como está até o usuário mudar. Campo que NÃO foi lido nesta partida vale o valor da ÚLTIMA LEITURA daquele campo
@@ -134,18 +159,98 @@ object PlayedTactic {
     }
 
     /** Registro da partida de um jogo já jogado (usa a identidade guardada no tlog: rodada, rival e a competição atual do slot). */
-    suspend fun forLog(repo: Repo, slot: Int, round: Int, rival: String?): JSONObject? {
+    suspend fun forLog(repo: Repo, slot: Int, round: Int, rival: String?, type: String? = null): JSONObject? {
         val f = repo.fieldMap(slot)
         val comp = f[K.COMPETITION]?.value ?: f[K.HUB_TITLE]?.value
-        // tenta o id com o tipo da competição atual (Copa/Batalha) e depois o id de Liga (sem sufixo)
-        for (tag in listOf(typeTag(f), "").distinct()) {
+        // O TIPO vem do jogo do relatório/tlog (não da tela aberta): Copa lê só o registro de Copa, Liga só o de Liga. Sem tipo informado (legado) vale o antigo.
+        val tags = if (!type.isNullOrBlank()) listOf(when (type) { MatchIdentity.COPA -> "#copa"; MatchIdentity.BATALHA -> "#batalha"; else -> "" })
+                   else listOf(typeTag(f), "").distinct()
+        for (tag in tags) {
             val id = matchId(slot, comp.orEmpty() + tag, f[K.ROUND_TOTAL]?.value, round, rival)
-            val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val (eid, since) = edInfo(repo, slot)
+            val rec = repo.dao.plan(slot, kind(id))?.json?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { fits(it, eid, since) }
             if (rec != null) return carryFrom(rec, id, round, otherRecords(repo, slot))
         }
-        val id = matchId(slot, comp.orEmpty() + typeTag(f), f[K.ROUND_TOTAL]?.value, round, rival)
-        return carryFrom(null, id, round, otherRecords(repo, slot))
+        val id = matchId(slot, comp.orEmpty() + tags.first(), f[K.ROUND_TOTAL]?.value, round, rival)
+        // A leitura foi gravada quando o nome da competição estava sujo pelo OCR ("Brasileirãão", vazio) e o id (que leva o nome) não bate mais:
+        // acha a MESMA partida pelo slot + rodada + rival + tipo (Liga/Copa/Batalha), na edição atual
+        val others = otherRecords(repo, slot)
+        for (tag in tags) fuzzyRecord(others, slot, round, rival, tag, comp.orEmpty())?.let { return carryFrom(it, id, round, others) }
+        return carryFrom(null, id, round, others)
     }
+
+    /**
+     * Confirmação em 1 toque ("Joguei a sugerida inteira"): grava como MANUAL todos os campos da tática sugerida (plano `tactic` deste jogo).
+     * Só vale se o plano é DESTE jogo (rodada e rival iguais aos lidos); senão não grava nada. Depois reavalia jogos já com resultado.
+     * Devolve a mensagem para o usuário (sempre diz se gravou ou por que não).
+     */
+    suspend fun confirmSuggested(repo: Repo, slot: Int): String {
+        val pe = repo.dao.plan(slot, "tactic") ?: return "Não há tática sugerida neste slot: nada foi confirmado."
+        val plan = runCatching { JSONObject(pe.json) }.getOrNull() ?: return "Não há tática sugerida neste slot: nada foi confirmado."
+        val f = repo.fieldMap(slot)
+        // MESMA partida (edição, rodada, rival e horário) conferida AGORA, imediatamente antes de gravar (auditoria 544–566)
+        val since = repo.dao.plan(slot, "edition")?.json?.let { runCatching { JSONObject(it).optLong("since", 0L) }.getOrNull() } ?: 0L
+        if (since > 0L && pe.at < since) return "A tática sugerida é de uma edição anterior: nada foi confirmado."
+        val round = f[K.ROUND]?.value?.filter { it.isDigit() }?.toIntOrNull() ?: return "Não li a rodada do jogo atual: nada foi confirmado."
+        val planRound = plan.optInt("forRound", -1).takeIf { it > 0 } ?: return "A tática sugerida não diz a rodada: nada foi confirmado."
+        if (round != planRound) return "A tática sugerida é da rodada $planRound e o jogo atual é a $round: nada foi confirmado."
+        val rv = f[K.RIVAL_TEAM]?.value ?: return "Não li o rival do jogo atual: nada foi confirmado."
+        val pr = plan.optString("rival")
+        if (pr.isBlank() || pr == "?" || SlotMatcher.nameSim(Txt.key(rv), Txt.key(pr)) < 0.8) return "A tática sugerida é contra $pr e o rival atual é $rv: nada foi confirmado."
+        val at = f[K.MATCH_AT]?.value?.toLongOrNull(); val pat = plan.optLong("matchAt", 0L)
+        if (at != null && pat > 0 && kotlin.math.abs(at - pat) > 3 * 3600_000L) return "A tática sugerida é de outro horário de jogo: nada foi confirmado."
+        val sug = suggestedFields(plan)
+        val missing = CORE.filter { !sug.containsKey(it) }
+        if (missing.isNotEmpty()) return "A tática sugerida não tem ${missing.joinToString { LABEL[it] ?: it }}: nada foi confirmado."
+        record(repo, slot, sug, "manual")
+        val fixed = runCatching { repairUnconfirmed(repo, slot) }.getOrDefault(0)
+        runCatching { Diag.log("Tática jogada S$slot: você confirmou a sugerida inteira (${sug.size} campos)" + if (fixed > 0) "; $fixed jogo(s) já com resultado reavaliado(s)" else "") }
+        return "✅ Confirmado: você jogou a tática sugerida inteira (${sug.size} campos)."
+    }
+
+    /**
+     * Reavalia os logs da edição atual que ficaram "não confirmado"/parcial porque a leitura da tela de Tática foi gravada com o nome da competição sujo (id diferente).
+     * Só MELHORA: o log só muda se agora a partida é achada e o veredito fica melhor (seguiu, ou alterou com todos os campos lidos). Idempotente; devolve quantos mudaram.
+     */
+    suspend fun repairUnconfirmed(repo: Repo, slot: Int): Int {
+        var n = 0
+        for (p in repo.dao.tacticLogs(slot)) {
+            if (!p.kind.startsWith("tlog_R")) continue
+            val t = runCatching { JSONObject(p.json) }.getOrNull() ?: continue
+            if (t.isNull("result") || !t.has("usage") || fullyConfirmed(t)) continue
+            val round = t.optInt("round", -1).takeIf { it > 0 } ?: continue
+            val played = forLog(repo, slot, round, t.optString("rival").ifBlank { null }, t.optString("mtype").ifBlank { null }) ?: continue
+            val copy = JSONObject(t.toString())
+            val v = applyToLog(copy, played, emptyMap())
+            if (v.usage == NAO || !v.fullApplied) continue
+            repo.dao.putPlan(PlanEntity(slot, p.kind, copy.toString(), p.at)); n++
+        }
+        if (n > 0) runCatching { Diag.log("Tática jogada S$slot: $n jogo(s) reavaliado(s) com a leitura da tela de Tática achada pelo rival/rodada (nome da competição lido sujo)") }
+        return n
+    }
+
+    private fun collapse(s: String) = Txt.key(s).replace(Regex("(.)\\1+"), "$1")
+
+    /** Registro da MESMA partida gravado com outro nome de competição (OCR): mesmo slot, rodada, rival e tipo. Vários = o mais parecido na competição, depois o com mais campos. */
+    internal fun fuzzyRecord(others: List<JSONObject>, slot: Int, round: Int, rival: String?, tag: String, comp: String): JSONObject? {
+        val rk = Txt.key(rival ?: "").take(40)
+        if (rk.isBlank()) return null
+        val want = collapse(comp)
+        val tk = Txt.key(tag)
+        val cands = others.filter { r ->
+            val parts = r.optString("id").split("|")
+            if (parts.size < 5 || parts[0] != slot.toString() || parts[3] != round.toString() || parts[4] != rk) return@filter false
+            val isTag = tk.isNotEmpty() && parts[1].endsWith(tk)
+            val otherTag = listOf("copa", "batalha").any { t -> parts[1].endsWith(t) } && !isTag
+            if (tk.isNotEmpty()) isTag else !otherTag
+        }
+        if (cands.isEmpty()) return null
+        return cands.maxWithOrNull(compareBy<JSONObject> { if (collapse(it.optString("id").split("|")[1]) == want + tk) 1 else 0 }
+            .thenBy { it.optJSONObject("fields")?.length() ?: 0 })
+    }
+
+    /** Atalho para testes de integração (chamada bloqueante de [forLog]). */
+    fun forLogBlocking(repo: Repo, slot: Int, round: Int, rival: String?, type: String?): JSONObject? = kotlinx.coroutines.runBlocking { forLog(repo, slot, round, rival, type) }
 
     /** Campos LIDOS neste jogo (herdados da leitura anterior ficam de fora: valem só como "última conhecida", nunca como aplicação confirmada). */
     fun readNow(played: JSONObject?): Map<String, String> = FIELDS.mapNotNull { f -> cell(played, f)?.takeIf { !it.optBoolean("carried") }?.optString("v")?.takeIf { it.isNotBlank() }?.let { f to it } }.toMap()
@@ -156,7 +261,7 @@ object PlayedTactic {
     class Diff(val field: String, val suggested: String, val played: String)
     class Verdict(val usage: String, val diffs: List<Diff>, val unknown: List<String>, val compared: Int) {
         /** Configuração INTEIRA lida neste jogo (nenhum campo desconhecido): só então o resultado pode ser creditado à aplicada. */
-        val fullApplied: Boolean get() = compared > 0 && unknown.isEmpty()
+        val fullApplied: Boolean get() = compared > 0 && unknown.isEmpty() && usage != NAO
         fun text(): String = when (usage) {
             SEGUIU -> "Seguiu a sugestão (todos os $compared campos confirmados)"
             ALTEROU -> "Alterou: " + diffs.joinToString("; ") { "${LABEL[it.field]} ${it.played} (sugerido ${it.suggested})" }
@@ -181,7 +286,8 @@ object PlayedTactic {
         }
         val usage = when {
             diffs.isNotEmpty() -> ALTEROU
-            want.isNotEmpty() && unknown.isEmpty() -> SEGUIU
+            // crédito integral só com a formação sugerida E lida neste jogo (sugestão parcial nunca vira "seguiu")
+            CORE.all { want.containsKey(it) } && unknown.isEmpty() -> SEGUIU
             else -> NAO
         }
         return Verdict(usage, diffs, unknown, want.size)
@@ -203,6 +309,24 @@ object PlayedTactic {
      * Registro antigo (sem `usage`) continua valendo como antes, para não apagar o histórico de aprendizado; ele só não conta como "seguiu".
      */
     fun attributable(log: JSONObject): Boolean = !(log.has("usage") && log.optString("usage") == NAO)
+
+    /**
+     * Pode ALIMENTAR o aprendizado (bonificar, punir ou vetar formação/estilo/slider)? Exige partida inequívoca (identidade `eid`+`cid`+`mtype`),
+     * resultado confirmado e configuração jogada INTEIRA confirmada neste jogo. Legado sem `usage`, parcial, herdada de outro jogo e só sugerida
+     * ficam de fora (continuam no total descritivo de resultados, via [attributable]).
+     */
+    fun learnable(log: JSONObject): Boolean =
+        MatchIdentity.hasIdentity(log) && !log.isNull("result") && log.optString("result") in listOf("V", "E", "D") && fullyConfirmed(log) && !log.optBoolean("ambiguous", false)
+
+    /** Motivo curto de exclusão do aprendizado (para o diagnóstico mostrar o denominador). null = entra. */
+    fun excludedReason(log: JSONObject): String? = when {
+        log.isNull("result") || log.optString("result") !in listOf("V", "E", "D") -> "sem resultado confirmado"
+        !MatchIdentity.hasIdentity(log) -> "partida sem identidade confirmada"
+        !log.has("usage") -> "registro legado (sem leitura da tática jogada)"
+        usageOf(log) == NAO -> "tática jogada não confirmada"
+        !fullyConfirmed(log) -> "configuração jogada só parcial"
+        else -> null
+    }
 
     /** Previsão registrada na geração só mede a SUGERIDA se o jogo foi "seguiu" (novo) ou é registro antigo sem usage (não conta como nada além do que já era). */
     fun confirmedOrLegacy(log: JSONObject): Boolean = !log.has("usage") || log.optString("usage") == SEGUIU

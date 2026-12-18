@@ -48,7 +48,7 @@ object HumanLab {
 
     fun table(t: Tactic): List<Row> = listOf(
         Row("Formação", t.formation), Row("Estilo de jogo", t.playStyle),
-        Row("Pressão", "${t.pressure} (0–100)"), Row("Mentalidade", "${t.mentality} (0–100)"), Row("Temporização", "${t.tempo} (0–100)"),
+        Row("Pressão", "${t.pressure} (0–100)"), Row("Estilo", "${t.mentality} (0–100)"), Row("Temporização", "${t.tempo} (0–100)"),
         Row("Marcação", t.marking), Row("Impedimento", t.offside), Row("Desarme", t.tackle),
         Row("Avançados", t.advAttack), Row("Médios", t.advMid), Row("Defesa", t.advDef)
     )
