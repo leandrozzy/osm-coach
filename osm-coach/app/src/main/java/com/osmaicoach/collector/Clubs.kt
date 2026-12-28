@@ -43,8 +43,18 @@ object Clubs {
         return n.count { it.isLetter() } < 3 || n.length > 40 || LeagueResults.junkName(n) || Overlay.own(n) || Overlay.isChip(n)
     }
 
+    /** Clube com ano no nome ("College 1975"): o OCR lê só os 2 últimos dígitos ("College 75"). Mesma base + ano de 4 dígitos que termina no número curto de 2. */
+    internal fun sameYearName(a: String, b: String): Boolean {
+        val rx = Regex("^(.*\\D)\\s*'?(\\d{2,4})$")
+        val x = rx.find(a.trim()) ?: return false; val y = rx.find(b.trim()) ?: return false
+        if (Txt.key(x.groupValues[1]) != Txt.key(y.groupValues[1]) || Txt.key(x.groupValues[1]).length < 4) return false
+        val (p, q) = x.groupValues[2] to y.groupValues[2]
+        return p != q && minOf(p.length, q.length) == 2 && maxOf(p.length, q.length) == 4 && (if (p.length == 4) p.endsWith(q) else q.endsWith(p))
+    }
+
     fun same(a: String, b: String): Boolean {
         if (Txt.key(a) == Txt.key(b)) return true
+        if (sameYearName(a, b)) return true
         if (CrestAdmin.sameReading(a, b) || CrestAdmin.droppedStroke(a, b) || CrestAdmin.droppedStroke(b, a)) return true
         val la = CrestAdmin.look(a); val lb = CrestAdmin.look(b)
         if (la.length < 6 || lb.length < 6) return false
@@ -55,6 +65,11 @@ object Clubs {
     fun find(l: List<Club>, name: String): Club? =
         l.firstOrNull { c -> same(c.name, name) || c.aliases.any { same(it, name) } }
             ?: stripStray(name)?.let { sn -> l.firstOrNull { c -> same(c.name, sn) || c.aliases.any { same(it, sn) } } }
+            ?: stripGluedDigits(name)?.let { sn -> l.firstOrNull { c -> same(c.name, sn) || c.aliases.any { same(it, sn) } } }
+
+    /** Número do brasão colado na frente do nome ("75College"): vale só para achar um clube JÁ conhecido. */
+    internal fun stripGluedDigits(n: String): String? =
+        Regex("^\\d{1,4}\\s*(?=[A-ZÀ-Ý][a-zà-ÿ]{3,})").find(n.trim())?.let { n.trim().substring(it.value.length).takeIf { r -> r.length >= 4 } }
 
     /** Letra solta colada na frente do nome ("D Europa", "DEuropa": o OCR lê o ícone/brasão ao lado como letra): vale só para achar um clube JÁ conhecido. */
     internal fun stripStray(n: String): String? =
@@ -207,8 +222,9 @@ object Clubs {
         val act = active(l, exp)
         val out = LinkedHashMap<String, League.Row>()
         for (r in rows) {
-            if (junk(r.club)) continue
-            val c = find(l, r.club)
+            val c0 = find(l, r.club)
+            if (junk(r.club) && c0 == null) continue
+            val c = c0
             if (c == null && act) continue
             val nm = c?.name ?: r.club
             val key = c?.id ?: Txt.key(nm)
