@@ -1413,7 +1413,10 @@ class FramePipeline private constructor(private val ctx: Context) {
                         val nk = Txt.key(newTeam)
                         val names = listOfNotNull(f[K.TEAM]?.value, f[K.HUB_TITLE]?.value).map { Txt.key(it) }.filter { it.length >= 3 }
                         val unrelated = names.isNotEmpty() && names.none { Txt.sim(it, nk) >= 0.6f }
-                        if (unrelated && st !in setOf("preepoca", "procurando", "vazio")) {
+                        // Slot de BATALHA cujo clube ainda não foi lido: o "time" guardado é o título da central ("Uzm Vs Pwr"), não um clube.
+                        // O clube da batalha (ex.: Prishtina) é diferente por natureza: a tela é DELE, nunca de um slot vazio (S4 30/12 caía no S3).
+                        val battleUnlearned = repo.battleClubUnlearned(f)
+                        if (unrelated && !battleUnlearned && st !in setOf("preepoca", "procurando", "vazio")) {
                             val open = repo.openSlotFor(newTeam, ocr.fullText)
                             if (open != null && open != sl) {
                                 repo.startCompetition(open, newTeam, now)

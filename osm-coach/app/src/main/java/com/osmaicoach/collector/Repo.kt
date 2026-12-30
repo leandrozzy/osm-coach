@@ -407,6 +407,7 @@ class Repo(private val ctx: Context) {
                     rows = dao.fieldsOf(c.slot).associateBy { it.fkey }
                 }
             }
+            runCatching { dropOrphanTrainTimers(c.slot, now) }
             val prev = rows[K.SLOT_STATE]?.fvalue
             // pré-época na central, mas o pré-jogo da competição nova já foi lido (jornada 1-2): o slot está ativo
             if (c.state == "preepoca" && prev == "ativo" && (rows[K.ROUND]?.fvalue?.toIntOrNull() ?: 0) <= 2) {   // rodada ainda não lida = competição recém-começada (batalha): não volta a "pré-época"
@@ -505,6 +506,15 @@ class Repo(private val ctx: Context) {
      * Slot que espera uma competição nova (pré-época, procurando adversário ou livre). Com mais de um, desempata
      * pelos grupos da batalha no título da central ("UZM VS UFN") que aparecem no pré-jogo.
      */
+    /** Slot de Batalha em que o time guardado ainda é o título da central ("Uzm Vs Pwr"): o clube da batalha ainda não foi lido. */
+    fun battleClubUnlearned(f: Map<String, StoredField>): Boolean {
+        val type = f[K.COMP_TYPE]?.value?.let { Txt.key(it) } ?: ""
+        val title = f[K.HUB_TITLE]?.value ?: return false
+        val team = f[K.TEAM]?.value
+        val isBattle = type.startsWith("batalha") || Regex("\\bvs\\b", RegexOption.IGNORE_CASE).containsMatchIn(title)
+        return isBattle && (team == null || Txt.sim(Txt.key(team), Txt.key(title)) >= 0.8f)
+    }
+
     suspend fun openSlotFor(team: String, screenText: String): Int? {
         val open = (1..4).filter { s -> fieldMap(s)[K.SLOT_STATE]?.value in setOf("preepoca", "procurando", "vazio") }
         if (open.size <= 1) return open.singleOrNull()
@@ -707,8 +717,23 @@ class Repo(private val ctx: Context) {
         if (clearClub) {
             dao.deleteFieldsOf(slot)
             dao.deletePlayersOf(slot)
-            for (k in listOf("trainscreen", "trainov", "board", "market")) dao.deletePlan(slot, k)
+            for (k in listOf("trainscreen", "trainov", "board", "market", "timers", "treating")) dao.deletePlan(slot, k)
         }
+    }
+
+    /**
+     * Cronômetros de treino de um slot SEM elenco (batalha nova/clube trocado) são do clube antigo: ficavam para sempre e a Hoje pedia
+     * "Atualizar: Treinamento — 4 treino(s) terminou" no S4 mesmo depois de ler o Treino várias vezes (30/12). Apaga só os treinos (train_*).
+     */
+    suspend fun dropOrphanTrainTimers(slot: Int, now: Long = System.currentTimeMillis()): Boolean {
+        if (dao.playersOf(slot).isNotEmpty()) return false
+        val j = planJson(slot, "timers")
+        val ks = j.keys().asSequence().filter { it.startsWith("train_") }.toList()
+        if (ks.isEmpty()) return false
+        ks.forEach { j.remove(it) }
+        dao.putPlan(PlanEntity(slot, "timers", j.toString(), now))
+        Diag.log("S$slot: ${ks.size} cronômetro(s) de treino de um elenco que não existe mais foram apagados")
+        return true
     }
 
     /**
