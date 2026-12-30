@@ -58,4 +58,11 @@ class Round66IntegrationTest {
         repo.dao.putPlan(PlanEntity(4, "timers", """{"train_ATA":{"at":1,"label":"treino: X"}}""", now))
         if (repo.dao.playersOf(4).isNotEmpty()) assertFalse(repo.dropOrphanTrainTimers(4, now))
     }
+
+    @Test fun freeSlotPregameGoesToUnlearnedBattleSlot() = run {
+        field(4, K.TEAM, "Uzm Vs Pwr"); field(4, K.HUB_TITLE, "Uzm Vs Pwr"); field(4, K.COMP_TYPE, "Batalha"); field(4, K.SLOT_STATE, "ativo")
+        field(3, K.SLOT_STATE, "vazio")
+        assertEquals(4, repo.battleSlotUnlearned(3))
+        assertNull(repo.battleSlotUnlearned(4))
+    }
 }

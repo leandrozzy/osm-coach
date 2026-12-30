@@ -1435,6 +1435,14 @@ class FramePipeline private constructor(private val ctx: Context) {
                             asg = Assignment(open, 0.8, "tela da competição nova")
                             Diag.log("Competição nova reconhecida por ${type.name.lowercase()}: $newTeam → S$open")
                         }
+                    } else if (sl != null && repo.fieldMap(sl)[K.SLOT_STATE]?.value in setOf("vazio", "procurando") && repo.battleSlotUnlearned(sl) != null) {
+                        // A central diz que o slot está LIVRE e há um slot de batalha cujo clube ainda não foi lido: o Pré-jogo é da batalha
+                        // (S3 "Começar nova liga" reativado a cada leitura do Prishtina, 30/12; o S4 ficava sem jogo).
+                        val b = repo.battleSlotUnlearned(sl)!!
+                        repo.startCompetition(b, newTeam, now)
+                        machine.adopt(b)
+                        asg = Assignment(b, 0.8, "pré-jogo da batalha (o S$sl está livre na central)")
+                        Diag.log("Pré-jogo de $newTeam é da batalha do S$b (o S$sl está livre na central)")
                     } else if (sl != null && repo.fieldMap(sl)[K.SLOT_STATE]?.value in setOf("preepoca", "procurando", "vazio")) {
                         repo.startCompetition(sl, newTeam, now)
                         Diag.log("Slot S$sl saiu da pré-época: ${type.name.lowercase()} de $newTeam lido")

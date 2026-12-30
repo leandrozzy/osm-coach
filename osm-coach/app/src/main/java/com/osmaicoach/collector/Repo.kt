@@ -515,6 +515,9 @@ class Repo(private val ctx: Context) {
         return isBattle && (team == null || Txt.sim(Txt.key(team), Txt.key(title)) >= 0.8f)
     }
 
+    /** Outro slot (≠ [except]) de Batalha cujo clube ainda não foi lido, ou null. */
+    suspend fun battleSlotUnlearned(except: Int): Int? = (1..4).firstOrNull { it != except && fieldMap(it)[K.SLOT_STATE]?.value == "ativo" && battleClubUnlearned(fieldMap(it)) }
+
     suspend fun openSlotFor(team: String, screenText: String): Int? {
         val open = (1..4).filter { s -> fieldMap(s)[K.SLOT_STATE]?.value in setOf("preepoca", "procurando", "vazio") }
         if (open.size <= 1) return open.singleOrNull()
