@@ -65,4 +65,14 @@ class Round66IntegrationTest {
         assertEquals(4, repo.battleSlotUnlearned(3))
         assertNull(repo.battleSlotUnlearned(4))
     }
+
+    /** 31/12: S4 de batalha (clube Prishtina, título "Uzm Vs Pwr", COMP_TYPE perdido) era apagado a cada leitura da central com outro slot livre. */
+    @Test fun hubDoesNotWipeBattleSlotWithoutCompType() = run {
+        field(3, K.SLOT_STATE, "vazio")
+        field(4, K.TEAM, "Prishtina"); field(4, K.SLOT_STATE, "ativo"); field(4, K.ROUND, "3")
+        val card = HubCard(4, "Uzm Vs Pwr", "", 2, 10, null)
+        repo.apply(null, Extraction(ScreenType.HUB, hubCards = listOf(card)), "ocr", now)
+        assertEquals("Prishtina", repo.fieldMap(4)[K.TEAM]?.value)
+        assertEquals("3", repo.fieldMap(4)[K.ROUND]?.value)
+    }
 }

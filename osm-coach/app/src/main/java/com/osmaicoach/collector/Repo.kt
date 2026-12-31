@@ -397,7 +397,8 @@ class Repo(private val ctx: Context) {
                 val team = rows[K.TEAM]?.fvalue
                 val title = c.team.takeIf { it.isNotBlank() }?.let { Txt.titleCase(it) }
                 val ctype = rows[K.COMP_TYPE]?.fvalue?.let { Txt.key(it) } ?: ""
-                if (team != null && title != null && c.state == null && !ctype.startsWith("batalha") &&
+                val battleTitle = Regex("\\bvs\\b", RegexOption.IGNORE_CASE).containsMatchIn(title ?: "")   // título "Uzm Vs Pwr" = batalha: o clube lido (Prishtina) é diferente do título por natureza
+                if (team != null && title != null && c.state == null && !ctype.startsWith("batalha") && !battleTitle &&
                     Txt.sim(Txt.key(team), Txt.key(title)) < 0.5f &&
                     (1..4).any { s -> s != c.slot && dao.fieldsOf(s).firstOrNull { it.fkey == K.SLOT_STATE }?.fvalue in setOf("preepoca", "procurando", "vazio") }) {
                     archiveSeason(c.slot, now, true)
