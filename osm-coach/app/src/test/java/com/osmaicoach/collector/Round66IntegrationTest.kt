@@ -75,4 +75,17 @@ class Round66IntegrationTest {
         assertEquals("Prishtina", repo.fieldMap(4)[K.TEAM]?.value)
         assertEquals("3", repo.fieldMap(4)[K.ROUND]?.value)
     }
+
+    /** 02/01: liga do S2 acabou e a nova começou no S2, mas o Pré-jogo ("Noah") ia ao S3 livre; a central já mostra o clube novo no título do S2. */
+    @Test fun newLeagueGoesToSlotWhoseHubTitleShowsIt() = run {
+        field(2, K.TEAM, "Europa Point"); field(2, K.HUB_TITLE, "Noah"); field(2, K.SLOT_STATE, "ativo")
+        field(3, K.SLOT_STATE, "vazio"); field(3, K.HUB_TITLE, "Slot livre")
+        assertEquals(2, repo.openSlotFor("Noah", "Noah vs Shirak"))
+    }
+
+    @Test fun newLeagueStillGoesToOnlyFreeSlot() = run {
+        field(2, K.TEAM, "Europa Point"); field(2, K.HUB_TITLE, "Europa Point"); field(2, K.SLOT_STATE, "ativo")
+        field(3, K.SLOT_STATE, "vazio"); field(3, K.HUB_TITLE, "Slot livre")
+        assertEquals(3, repo.openSlotFor("Noah", "x"))
+    }
 }

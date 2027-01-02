@@ -400,7 +400,8 @@ class Repo(private val ctx: Context) {
                 val battleTitle = Regex("\\bvs\\b", RegexOption.IGNORE_CASE).containsMatchIn(title ?: "")   // título "Uzm Vs Pwr" = batalha: o clube lido (Prishtina) é diferente do título por natureza
                 if (team != null && title != null && c.state == null && !ctype.startsWith("batalha") && !battleTitle &&
                     Txt.sim(Txt.key(team), Txt.key(title)) < 0.5f &&
-                    (1..4).any { s -> s != c.slot && dao.fieldsOf(s).firstOrNull { it.fkey == K.SLOT_STATE }?.fvalue in setOf("preepoca", "procurando", "vazio") }) {
+                    ((1..4).any { s -> s != c.slot && dao.fieldsOf(s).firstOrNull { it.fkey == K.SLOT_STATE }?.fvalue in setOf("preepoca", "procurando", "vazio") } ||
+                        (!Txt.key(title).contains("encerrad") && Hints.competitionOver(this, c.slot)))) {
                     archiveSeason(c.slot, now, true)
                     dao.putField(FieldEntity(c.slot, K.TEAM, title, 0.8, now, "hub"))
                     dao.putField(FieldEntity(c.slot, K.SLOT_STATE, "ativo", 0.9, now, "hub"))
@@ -520,7 +521,17 @@ class Repo(private val ctx: Context) {
     suspend fun battleSlotUnlearned(except: Int): Int? = (1..4).firstOrNull { it != except && fieldMap(it)[K.SLOT_STATE]?.value == "ativo" && battleClubUnlearned(fieldMap(it)) }
 
     suspend fun openSlotFor(team: String, screenText: String): Int? {
+        // A central já mostra o clube novo no título de UM slot (ex.: S2 "Noah" depois de encerrar a liga): a tela é dele, mesmo que outro slot esteja livre.
+        val tk = Txt.key(team)
+        val byHub = (1..4).filter { s ->
+            val f = fieldMap(s)
+            val ht = f[K.HUB_TITLE]?.value?.let { Txt.key(it) } ?: ""
+            ht.length >= 3 && Txt.sim(ht, tk) >= 0.85f && f[K.TEAM]?.value?.let { Txt.sim(Txt.key(it), tk) < 0.85f } != false
+        }
+        if (byHub.size == 1) return byHub.first()
         val open = (1..4).filter { s -> fieldMap(s)[K.SLOT_STATE]?.value in setOf("preepoca", "procurando", "vazio") }
+        // sem slot livre: o slot cuja competição ACABOU (liga encerrada) é o candidato a receber a liga nova
+        if (open.isEmpty()) return (1..4).filter { Hints.competitionOver(this, it) }.singleOrNull()
         if (open.size <= 1) return open.singleOrNull()
         val txt = Txt.norm(screenText)
         val byTag = open.filter { s ->
